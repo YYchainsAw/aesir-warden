@@ -47,6 +47,9 @@ __pycache__/
 !/Content/Aesir/Framework/
 !/Content/Aesir/Input/
 !/Content/Aesir/UI/
+!/Content/Aesir/VFX/
+/Content/Aesir/VFX/**
+!/Content/Aesir/VFX/M_AesirCombatGlow.uasset
 
 # Explicit safeguards for known non-public asset locations.
 /Content/ThirdParty/

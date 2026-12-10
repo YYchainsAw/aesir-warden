@@ -4,9 +4,12 @@
 
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "Combat/AesirCombatVFXSubsystem.h"
 #include "Components/PointLightComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/App.h"
 #include "Tags/AesirGameplayTags.h"
@@ -15,6 +18,8 @@
 
 namespace
 {
+	constexpr int32 MaxCachedFlashLights = 4;
+
 	void ConfigureCombatShakePattern(
 		UAesirCombatCameraShakePattern* Pattern,
 		float Duration,
@@ -136,23 +141,15 @@ void UAesirCombatFeedbackSubsystem::Deinitialize()
 				Actor->CustomTimeDilation = 1.0f;
 			}
 		}
-		for (FTimerHandle& Handle : FlashCleanupTimers)
+		for (TPair<TWeakObjectPtr<UPointLightComponent>, FTimerHandle>& Entry : ActiveFlashTimers)
 		{
-			TimerManager.ClearTimer(Handle);
+			TimerManager.ClearTimer(Entry.Value);
 		}
 	}
 
 	ActiveHitStopTimers.Reset();
-	FlashCleanupTimers.Reset();
-
-	for (const TWeakObjectPtr<UPointLightComponent>& WeakLight : ActiveFlashLights)
-	{
-		if (UPointLightComponent* Light = WeakLight.Get())
-		{
-			Light->DestroyComponent();
-		}
-	}
-	ActiveFlashLights.Reset();
+	ActiveFlashTimers.Reset();
+	CachedFlashLights.Reset();
 
 	if (AActor* Host = FlashHostActor.Get())
 	{
@@ -173,8 +170,54 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		FlashLocation = Target->GetActorLocation() + FVector(0.0f, 0.0f, 85.0f);
 	}
 
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown)
+	{
+		return;
+	}
+	UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>();
+
+	const bool bPlayerAttacked = IsPlayerActor(Attacker);
+	const bool bPlayerDefended = IsPlayerActor(Target);
+	const bool bPerfectGuard = Event.ImpactType == EAesirCombatImpactType::PerfectGuard;
+	if (VFX && (bPerfectGuard || Event.ImpactType == EAesirCombatImpactType::Blocked)
+		&& (bPlayerAttacked || bPlayerDefended) && IsValid(Target))
+	{
+		FVector GuardLocation = FlashLocation;
+		if (const ACharacter* Defender = Cast<ACharacter>(Target); Defender && bPlayerDefended)
+		{
+			static const FName ShieldOuter(TEXT("shield_outer"));
+			if (const USkeletalMeshComponent* Mesh = Defender->GetMesh(); Mesh && Mesh->DoesSocketExist(ShieldOuter))
+			{
+				GuardLocation = Mesh->GetSocketLocation(ShieldOuter);
+			}
+		}
+		const FVector FacingAttack = IsValid(Attacker)
+			? (Attacker->GetActorLocation() - GuardLocation).GetSafeNormal() : FVector::ZeroVector;
+		const FVector GuardNormal = FacingAttack.IsNearlyZero() ? Event.ImpactNormal : FacingAttack;
+		VFX->SpawnGuardImpact(GuardLocation, GuardNormal, bPerfectGuard);
+	}
+	const bool bHeavyHit = Event.ImpactType == EAesirCombatImpactType::HeavyHit;
+	if (VFX && bPlayerAttacked && Event.Damage > 0.0f &&
+		(bHeavyHit || Event.ImpactType == EAesirCombatImpactType::NormalHit))
+	{
+		VFX->SpawnPlayerWeaponHit(FlashLocation, Event.ImpactNormal, bHeavyHit);
+	}
+
 	switch (Event.ImpactType)
 	{
+	case EAesirCombatImpactType::CompanionBasicHit:
+		SpawnImpactFlash(FlashLocation, FLinearColor(0.30f, 0.66f, 1.0f), 5200.0f, 240.0f, 0.085f);
+		return;
+
+	case EAesirCombatImpactType::CompanionExplosionHit:
+		if (VFX && Event.Damage > 0.0f)
+		{
+			VFX->SpawnAliceExplosion(FlashLocation);
+		}
+		SpawnImpactFlash(FlashLocation, FLinearColor(0.60f, 0.38f, 1.0f), 11500.0f, 420.0f, 0.14f);
+		return;
+
 	case EAesirCombatImpactType::PerfectGuard:
 		ApplyActorHitStop(Attacker, 0.08f, 0.085f);
 		ApplyActorHitStop(Target, 0.15f, 0.07f);
@@ -188,6 +231,10 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		break;
 
 	case EAesirCombatImpactType::PoiseBroken:
+		if (VFX && IsValid(Target))
+		{
+			VFX->SpawnPoiseBreak(Target, FlashLocation);
+		}
 		ApplyActorHitStop(Target, 0.08f, 0.11f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.80f, 0.22f), 18000.0f, 480.0f, 0.16f);
 		break;
@@ -379,6 +426,7 @@ void UAesirCombatFeedbackSubsystem::SpawnImpactFlash(
 	AActor* Host = FlashHostActor.Get();
 	if (!IsValid(Host))
 	{
+		CachedFlashLights.Reset();
 		FActorSpawnParameters Params;
 		Params.ObjectFlags |= RF_Transient;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -393,38 +441,54 @@ void UAesirCombatFeedbackSubsystem::SpawnImpactFlash(
 		FlashHostActor = Host;
 	}
 
-	UPointLightComponent* Light = NewObject<UPointLightComponent>(Host);
-	Light->SetMobility(EComponentMobility::Movable);
-	Light->SetCastShadows(false);
+	UPointLightComponent* Light = nullptr;
+	while (!Light && !CachedFlashLights.IsEmpty())
+	{
+		Light = CachedFlashLights.Pop(EAllowShrinking::No).Get();
+	}
+	if (!Light)
+	{
+		Light = NewObject<UPointLightComponent>(Host);
+		Light->SetMobility(EComponentMobility::Movable);
+		Light->SetCastShadows(false);
+	}
 	Light->SetIntensity(Intensity);
 	Light->SetAttenuationRadius(Radius);
 	Light->SetLightColor(Color);
 	Light->SetWorldLocation(Location);
-	Light->RegisterComponent();
+	Light->SetVisibility(true);
+	if (!Light->IsRegistered())
+	{
+		Light->RegisterComponent();
+	}
 
 	const TWeakObjectPtr<UPointLightComponent> WeakLight(Light);
-	ActiveFlashLights.Add(WeakLight);
-
-	FTimerHandle Handle;
-	const TWeakObjectPtr<UAesirCombatFeedbackSubsystem> WeakSelf(this);
+	FTimerHandle& Handle = ActiveFlashTimers.Add(WeakLight);
 	World->GetTimerManager().SetTimer(
 		Handle,
-		[WeakSelf, WeakLight]()
-		{
-			if (UAesirCombatFeedbackSubsystem* Self = WeakSelf.Get())
-			{
-				Self->RemoveFlashLight(WeakLight);
-			}
-		},
+		FTimerDelegate::CreateUObject(this, &UAesirCombatFeedbackSubsystem::ReleaseFlashLight, WeakLight),
 		Duration,
 		false);
-	FlashCleanupTimers.Add(Handle);
 }
 
-void UAesirCombatFeedbackSubsystem::RemoveFlashLight(TWeakObjectPtr<UPointLightComponent> WeakLight)
+void UAesirCombatFeedbackSubsystem::ReleaseFlashLight(TWeakObjectPtr<UPointLightComponent> WeakLight)
 {
-	ActiveFlashLights.Remove(WeakLight);
-	if (UPointLightComponent* Light = WeakLight.Get(); IsValid(Light))
+	if (ActiveFlashTimers.Remove(WeakLight) == 0)
+	{
+		return;
+	}
+
+	UPointLightComponent* Light = WeakLight.Get();
+	if (!Light)
+	{
+		return;
+	}
+	if (Light->GetOwner() == FlashHostActor.Get() && CachedFlashLights.Num() < MaxCachedFlashLights)
+	{
+		Light->SetVisibility(false);
+		CachedFlashLights.Add(WeakLight);
+	}
+	else
 	{
 		Light->DestroyComponent();
 	}

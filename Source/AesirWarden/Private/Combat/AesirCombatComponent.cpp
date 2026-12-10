@@ -1,6 +1,7 @@
 #include "Combat/AesirCombatComponent.h"
 
 #include "Combat/AesirCombatFeedbackSubsystem.h"
+#include "Combat/AesirCombatVFXSubsystem.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "Abilities/GameplayAbilityTypes.h"
@@ -161,6 +162,15 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 	if (!World || !IsValid(OwnerActor) || TraceSampleCount < 2)
 	{
 		return;
+	}
+	if (const ACharacter* Player = Cast<ACharacter>(OwnerActor);
+		Player && Player->IsPlayerControlled() && Player->IsLocallyControlled() &&
+		(CurrentAttackType == EAesirAttackType::Light || CurrentAttackType == EAesirAttackType::Heavy))
+	{
+		if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		{
+			VFX->SamplePlayerSwing(OwnerActor, PreviousTraceStart, PreviousTraceEnd, CurrentTraceStart, CurrentTraceEnd);
+		}
 	}
 
 	FCollisionObjectQueryParams ObjectQueryParams;
@@ -1314,8 +1324,48 @@ void UAesirCombatComponent::BeginAttackTrace()
 	bAttackTraceActive = true;
 	SetComponentTickEnabled(true);
 
-	// UE_LOG(LogTemp, Log, TEXT("Attack trace started."));
 	HitActorsThisAttack.Reset();
+
+	UWorld* World = GetWorld();
+	UAesirCombatVFXSubsystem* VFX = World ? World->GetSubsystem<UAesirCombatVFXSubsystem>() : nullptr;
+	if (!VFX)
+	{
+		return;
+	}
+
+	AActor* Owner = GetOwner();
+	if (const ACharacter* Player = Cast<ACharacter>(Owner); Player && Player->IsPlayerControlled())
+	{
+		if (Player->IsLocallyControlled() &&
+			(CurrentAttackType == EAesirAttackType::Light || CurrentAttackType == EAesirAttackType::Heavy))
+		{
+			VFX->StartPlayerSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart,
+				CurrentAttackType == EAesirAttackType::Heavy);
+		}
+		return;
+	}
+
+	const bool bArea = CurrentAttackType == EAesirAttackType::UnblockableArea;
+	if (CurrentAttackWindowIndex != 0 || (!bArea && CurrentAttackType != EAesirAttackType::Heavy))
+	{
+		return;
+	}
+	const AAesirCombatPrototypeGameMode* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	if (!Mode || Mode->GetMatchBoss() != Owner || Mode->GetMatchResult() != EAesirMatchResult::None)
+	{
+		return;
+	}
+	// This is the authored strike window. The floor effect also plays on a missed swing.
+	const FVector Footprint = bArea ? Owner->GetActorLocation()
+		: Owner->GetActorLocation() + Owner->GetActorForwardVector() * 145.0;
+	FHitResult Floor;
+	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirBossImpactFloor), false, Owner);
+	const FCollisionObjectQueryParams FloorObjects(ECC_WorldStatic);
+	if (World->LineTraceSingleByObjectType(Floor, Footprint + FVector(0, 0, 70),
+		Footprint - FVector(0, 0, 480), FloorObjects, Query))
+	{
+		VFX->SpawnBossAttackImpact(Owner, CurrentAttackType, Floor.ImpactPoint + FVector(0, 0, 4));
+	}
 }
 
 void UAesirCombatComponent::EndAttackTrace()
@@ -1341,7 +1391,13 @@ void UAesirCombatComponent::EndAttackTrace()
 	}
 
 	bAttackTraceActive = false;
-	// UE_LOG(LogTemp, Log, TEXT("Attack trace ended."));
+	if (const ACharacter* Player = Cast<ACharacter>(GetOwner()); Player && Player->IsPlayerControlled())
+	{
+		if (UAesirCombatVFXSubsystem* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
+		{
+			VFX->StopPlayerSwing(GetOwner());
+		}
+	}
 	
 	SetComponentTickEnabled(false);
 	HitActorsThisAttack.Reset();
