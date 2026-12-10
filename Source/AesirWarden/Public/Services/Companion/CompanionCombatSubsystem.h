@@ -98,7 +98,7 @@ private:
 	bool IsLocalContextUsable() const;
 	bool BuildWorldContext(TSharedRef<FJsonObject>& OutWorld, FString& OutSnapshotId) const;
 	FHttpRequestPtr MakeRequest(const FString& Path, const TSharedPtr<FJsonObject>& Body) const;
-	bool ReadResponse(FHttpResponsePtr Response, bool bSucceeded, TSharedPtr<FJsonObject>& OutRoot, FString& Error) const;
+	static bool ReadResponse(FHttpResponsePtr Response, bool bSucceeded, TSharedPtr<FJsonObject>& OutRoot, FString& Error);
 	bool SendControl();
 	void PumpSteps();
 	void SendStep(TSharedPtr<FStep> Step);

@@ -87,9 +87,16 @@ float Percent(const UAesirHealthComponent* Health)
 // while already captured receipts retain their identity and order before the best-effort encounter end.
 struct FDetachedCombatClose : TSharedFromThis<FDetachedCombatClose>
 {
+	struct FOperation
+	{
+		FString Path;
+		TSharedRef<FJsonObject> Body;
+		TFunction<void(FHttpResponsePtr, bool)> OnComplete;
+	};
+
 	FString Origin;
 	FString Token;
-	TArray<TPair<FString, TSharedPtr<FJsonObject>>> Operations;
+	TArray<FOperation> Operations;
 	int32 Next = 0;
 	FHttpRequestPtr Request;
 	FHttpRequestPtr RunEndRequest;
@@ -101,25 +108,32 @@ struct FDetachedCombatClose : TSharedFromThis<FDetachedCombatClose>
 			if (RunEndRequest.IsValid()) { RunEndRequest->ProcessRequest(); RunEndRequest.Reset(); }
 			return;
 		}
-		const auto& Operation = Operations[Next++];
+		const int32 OperationIndex = Next++;
+		const FOperation& Operation = Operations[OperationIndex];
 		Request = FHttpModule::Get().CreateRequest();
-		Request->SetURL(Origin + TEXT("/v1/scoped") + Operation.Key);
+		Request->SetURL(Origin + TEXT("/v1/scoped") + Operation.Path);
 		Request->SetVerb(TEXT("POST"));
+		Request->SetHeader(TEXT("Accept"), TEXT("application/json"));
 		Request->SetHeader(TEXT("Content-Type"), TEXT("application/json; charset=utf-8"));
 		if (!Token.IsEmpty()) { Request->SetHeader(TEXT("Authorization"), TEXT("Bearer ") + Token); }
 		Request->SetTimeout(RequestBudgetSeconds);
+		Request->SetDelegateThreadPolicy(EHttpRequestDelegateThreadPolicy::CompleteOnGameThread);
 		FString Json;
-		FJsonSerializer::Serialize(Operation.Value.ToSharedRef(), TJsonWriterFactory<>::Create(&Json));
+		FJsonSerializer::Serialize(Operation.Body, TJsonWriterFactory<>::Create(&Json));
 		Request->SetContentAsString(Json);
 		Request->OnProcessRequestComplete().BindLambda(
-			[Self = AsShared()](FHttpRequestPtr, FHttpResponsePtr, bool)
+			[Self = AsShared(), OperationIndex](FHttpRequestPtr, FHttpResponsePtr Response, bool bSucceeded)
 			{
 				Self->Request.Reset();
+				const FOperation& Completed = Self->Operations[OperationIndex];
+				if (Completed.OnComplete) { Completed.OnComplete(MoveTemp(Response), bSucceeded); }
 				Self->Pump();
 			});
-		if (!Request->ProcessRequest())
+		const FHttpRequestPtr Started = Request;
+		// A synchronous failure can complete this request and advance the queue before returning.
+		if (!Started->ProcessRequest() && Request == Started)
 		{
-			Request->OnProcessRequestComplete().Unbind();
+			Started->OnProcessRequestComplete().Unbind();
 			Request.Reset();
 			Pump();
 		}
@@ -207,7 +221,7 @@ FHttpRequestPtr UCompanionCombatSubsystem::MakeRequest(const FString& Path, cons
 }
 
 bool UCompanionCombatSubsystem::ReadResponse(FHttpResponsePtr Response, bool bSucceeded,
-	TSharedPtr<FJsonObject>& OutRoot, FString& Error) const
+	TSharedPtr<FJsonObject>& OutRoot, FString& Error)
 {
 	if (!bSucceeded || !Response.IsValid())
 	{
@@ -745,17 +759,35 @@ void UCompanionCombatSubsystem::AbortCombatEncounter(const FString& Reason, FHtt
 	auto Flush = MakeShared<FDetachedCombatClose>();
 	Flush->Origin = ServiceBaseUrl;
 	Flush->Token = BearerToken;
+	const TWeakObjectPtr<UCompanionRecoverySubsystem> WeakRecovery = GetGameInstance()->GetSubsystem<UCompanionRecoverySubsystem>();
 	for (const TSharedPtr<FPendingReceipt>& Pending : PendingReceipts)
 	{
-		Flush->Operations.Emplace(TEXT("/tactical/executions"), CompanionCombat::BuildExecutionBody(
-			Pending->Binding, Pending->HttpRequestId, Pending->Receipt));
+		Flush->Operations.Add({TEXT("/tactical/executions"), CompanionCombat::BuildExecutionBody(
+			Pending->Binding, Pending->HttpRequestId, Pending->Receipt),
+			[WeakRecovery, Origin = Flush->Origin, ReceiptBinding = Pending->Binding,
+				HttpRequestId = Pending->HttpRequestId, Receipt = Pending->Receipt](FHttpResponsePtr Response, bool bSucceeded)
+			{
+				TSharedPtr<FJsonObject> Root;
+				FString Error;
+				if (!ReadResponse(MoveTemp(Response), bSucceeded, Root, Error) ||
+					!CompanionCombat::ValidateExecutionResponse(Root, ReceiptBinding, HttpRequestId, 1, Error))
+				{
+					return;
+				}
+				UE_LOG(LogAesirWarden, Display, TEXT("Companion combat detached receipt acknowledged: directive=%s result=%s sequence=%lld"),
+					*Receipt.DirectiveId, CompanionCombat::ReceiptResultName(Receipt.Result), Receipt.Sequence);
+				if (UCompanionRecoverySubsystem* Recovery = WeakRecovery.Get())
+				{
+					Recovery->ConfirmDetachedExecution(ReceiptBinding, Origin, Receipt);
+				}
+			}});
 	}
 	if (!bBeginning && !Binding.EncounterId.IsEmpty())
 	{
 		const bool bRetryEnd = PendingControl.IsValid() && PendingControl->ExpectedEncounterId.IsEmpty();
-		Flush->Operations.Emplace(TEXT("/encounters/control"), CompanionCombat::BuildEncounterBody(
+		Flush->Operations.Add({TEXT("/encounters/control"), CompanionCombat::BuildEncounterBody(
 			bRetryEnd ? PendingControl->Previous : Binding,
-			bRetryEnd ? PendingControl->RequestId : NewCombatId(), FString()));
+			bRetryEnd ? PendingControl->RequestId : NewCombatId(), FString()), {}});
 	}
 	if (Chat) { Chat->RetireAbortedCombatRun(); }
 	// Ending the run also fences its live receipts. Send the captured facts first.

@@ -155,9 +155,7 @@ bool UCompanionRecoverySubsystem::CaptureExecution(const CompanionScoped::FBindi
 void UCompanionRecoverySubsystem::ConfirmExecution(const CompanionScoped::FBinding& Binding, const FString& Origin,
 	const CompanionCombat::FReceipt& Receipt)
 {
-	FString NormalizedOrigin = Origin;
-	NormalizedOrigin.RemoveFromEnd(TEXT("/"));
-	if (!bSessionActive || !SameScope(CurrentBinding, Binding) || ServiceOrigin != NormalizedOrigin) { return; }
+	if (!bSessionActive || !Outbox.MatchesPartition(Origin, Binding)) { return; }
 	FString Error;
 	if (!Outbox.Acknowledge(Binding, Receipt, Error))
 	{
@@ -165,6 +163,25 @@ void UCompanionRecoverySubsystem::ConfirmExecution(const CompanionScoped::FBindi
 		LastErrorCode = TEXT("OUTBOX_ACK_WRITE_FAILED");
 	}
 	PublishStatus();
+}
+
+void UCompanionRecoverySubsystem::ConfirmDetachedExecution(const CompanionScoped::FBinding& Binding, const FString& Origin,
+	const CompanionCombat::FReceipt& Receipt)
+{
+	if (!bEnabled) { return; }
+	// Reuse the open journal for its partition to keep its loaded file hash current.
+	if (Outbox.MatchesPartition(Origin, Binding))
+	{
+		ConfirmExecution(Binding, Origin, Receipt);
+		return;
+	}
+
+	CompanionRecovery::FReceiptOutbox DetachedOutbox;
+	FString Error;
+	if (!DetachedOutbox.Open(StorageRoot, Origin, Binding, Error) || !DetachedOutbox.Acknowledge(Binding, Receipt, Error))
+	{
+		UE_LOG(LogAesirWarden, Warning, TEXT("Companion recovery could not acknowledge a detached receipt: %s"), *Error);
+	}
 }
 
 void UCompanionRecoverySubsystem::ReleaseEncounter(const CompanionScoped::FBinding& Binding)

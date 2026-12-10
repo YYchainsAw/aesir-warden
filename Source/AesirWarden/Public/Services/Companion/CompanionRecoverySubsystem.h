@@ -27,6 +27,9 @@ public:
 		const CompanionCombat::FReceipt& Receipt, const FString& LiveRequestId);
 	void ConfirmExecution(const CompanionScoped::FBinding& Binding, const FString& Origin,
 		const CompanionCombat::FReceipt& Receipt);
+	/** A validated live acknowledgement can arrive after travel closes or replaces the session. */
+	void ConfirmDetachedExecution(const CompanionScoped::FBinding& Binding, const FString& Origin,
+		const CompanionCombat::FReceipt& Receipt);
 	void ReleaseEncounter(const CompanionScoped::FBinding& Binding);
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion Recovery")

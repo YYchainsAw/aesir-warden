@@ -331,6 +331,16 @@ void FReceiptOutbox::Close()
 	Items.Empty(); FilePath.Empty(); ServiceOrigin.Empty(); LoadedFileHash.Empty(); Partition = {}; bOpen = false;
 }
 
+bool FReceiptOutbox::MatchesPartition(const FString& Origin, const CompanionScoped::FBinding& Scope) const
+{
+	FString NormalizedOrigin;
+	return bOpen && OutboxDetail::NormalizeOrigin(Origin, NormalizedOrigin) && ServiceOrigin == NormalizedOrigin &&
+		Partition.GameId.Equals(Scope.GameId, ESearchCase::CaseSensitive) &&
+		Partition.PlayerId.Equals(Scope.PlayerId, ESearchCase::CaseSensitive) &&
+		Partition.SaveId.Equals(Scope.SaveId, ESearchCase::CaseSensitive) &&
+		Partition.CompanionId.Equals(Scope.CompanionId, ESearchCase::CaseSensitive);
+}
+
 bool FReceiptOutbox::Open(const FString& Directory, const FString& Origin, const CompanionScoped::FBinding& Scope, FString& Error)
 {
 	using namespace OutboxDetail;
