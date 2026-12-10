@@ -10,6 +10,7 @@
 #include "Blueprint/WidgetTree.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
+#include "Combat/AesirCombatComponent.h"
 #include "Components/HorizontalBox.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
@@ -235,6 +236,14 @@ bool FExerciseHUD::Update()
 			Test->TestTrue(TEXT("Guard pressure fills upward as pressure accumulates"), FMath::IsNearlyEqual(Guard->GetPercent(), 0.65f));
 			ASC->SetNumericAttributeBase(UAesirPlayerAttributeSet::GetMaxGuardPressureAttribute(), 200.0f);
 			Test->TestTrue(TEXT("Maximum guard pressure changes update its denominator"), FMath::IsNearlyEqual(Guard->GetPercent(), 0.325f));
+			const FText NormalGuardLabel = GuardText->GetText();
+			const FLinearColor NormalGuardColor = Guard->GetFillColorAndOpacity();
+			ASC->SetNumericAttributeBase(UAesirPlayerAttributeSet::GetGuardPressureAttribute(), 180.0f);
+			Test->TestFalse(TEXT("High guard pressure changes the warning label"), GuardText->GetText().EqualTo(NormalGuardLabel));
+			Test->TestFalse(TEXT("High guard pressure adds a visible color warning"), Guard->GetFillColorAndOpacity().Equals(NormalGuardColor));
+			ASC->SetNumericAttributeBase(UAesirPlayerAttributeSet::GetGuardPressureAttribute(), 65.0f);
+			Test->TestTrue(TEXT("Recovering guard pressure restores its normal label and color"),
+				GuardText->GetText().EqualTo(NormalGuardLabel) && Guard->GetFillColorAndOpacity().Equals(NormalGuardColor));
 			ASC->AddLooseGameplayTag(FGameplayTag::RequestGameplayTag(TEXT("state.guard_broken")));
 			Stage = 1;
 			return false;
@@ -295,10 +304,46 @@ bool FExerciseHUD::Update()
 			Test->TestTrue(TEXT("Boss display name is readable"), BossName->GetText().EqualTo(FText::FromString(TEXT("Test Warden"))));
 			Boss->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 250.0f);
 			Test->TestTrue(TEXT("The boss health bar follows actual enemy health"), FMath::IsNearlyEqual(BossHealth->GetPercent(), 0.5f));
+			UAesirCombatComponent* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
+			UWidget* TelegraphPanel = HUD->GetWidgetFromName(TEXT("BossTelegraphPanel"));
+			UTextBlock* Telegraph = Widget<UTextBlock>(HUD, TEXT("Txt_BossTelegraph"));
+			if (!Test->TestNotNull(TEXT("The boss has its native combat event source"), Combat) ||
+				!Test->TestNotNull(TEXT("The HUD has a boss warning panel"), TelegraphPanel) ||
+				!Test->TestNotNull(TEXT("The HUD has readable boss warning text"), Telegraph))
+			{
+				return true;
+			}
+			Test->TestFalse(TEXT("An idle boss has no attack warning"), TelegraphPanel->IsVisible());
+			struct FTelegraphCase
+			{
+				EAesirAttackType AttackType;
+				const TCHAR* ExpectedWarning;
+			};
+			const FTelegraphCase TelegraphCases[] = {
+				{ EAesirAttackType::Light, TEXT("可格挡") },
+				{ EAesirAttackType::Heavy, TEXT("精准格挡或闪避") },
+				{ EAesirAttackType::UnblockableArea, TEXT("不可格挡") }
+			};
+			for (const FTelegraphCase& Case : TelegraphCases)
+			{
+				Combat->OnAttackTelegraphStarted.Broadcast(Case.AttackType, Combat->GetGuardInteractionForAttack(Case.AttackType));
+				const FString Warning = Telegraph->GetText().ToString();
+				Test->TestTrue(FString::Printf(TEXT("The boss warning is visible and readable for %s"), Case.ExpectedWarning),
+					TelegraphPanel->IsVisible() && Telegraph->IsVisible() && Warning.Contains(Case.ExpectedWarning));
+				if (Case.AttackType == EAesirAttackType::Light)
+				{
+					Test->TestFalse(TEXT("An ordinary blockable attack does not show the unblockable warning"), Warning.Contains(TEXT("不可格挡")));
+				}
+				Combat->OnAttackTelegraphEnded.Broadcast();
+				Test->TestEqual(TEXT("Ending the attack warning collapses its panel"), TelegraphPanel->GetVisibility(), ESlateVisibility::Collapsed);
+			}
+			Combat->OnAttackTelegraphStarted.Broadcast(EAesirAttackType::Heavy, EAesirGuardInteraction::PerfectGuardRequired);
 			HUD->ClearBossTarget();
 			HUD->RefreshHUDSources();
 			Test->TestNull(TEXT("Clearing the encounter pin clears the displayed boss"), HUD->GetDisplayedBoss());
 			Test->TestFalse(TEXT("Clearing an untracked boss hides its panel"), BossPanel->IsVisible());
+			Combat->OnAttackTelegraphStarted.Broadcast(EAesirAttackType::Heavy, EAesirGuardInteraction::PerfectGuardRequired);
+			Test->TestFalse(TEXT("Clearing a boss hides its warning and detaches it from later updates"), TelegraphPanel->IsVisible());
 			HUD->SetBossTarget(Boss, FText::FromString(TEXT("Test Warden")));
 			Boss->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.0f);
 			HUD->RefreshHUDSources();
