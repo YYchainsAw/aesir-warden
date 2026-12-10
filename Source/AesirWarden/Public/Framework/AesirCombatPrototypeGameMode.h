@@ -19,6 +19,7 @@ enum class EAesirMatchResult : uint8
 DECLARE_MULTICAST_DELEGATE_OneParam(FAesirMatchFinished, EAesirMatchResult);
 
 class UAesirHealthComponent;
+class AAesirBossEntrance;
 
 UCLASS(abstract)
 class AAesirCombatPrototypeGameMode : public AGameModeBase
@@ -40,6 +41,7 @@ public:
 	bool UnregisterMatchBoss(AActor* Boss);
 	UFUNCTION(BlueprintPure, Category="Aesir|Match")
 	AActor* GetMatchBoss() const { return MatchBoss.Get(); }
+	bool HasBossEntrance() const;
 	bool IsMatchPlayer(const AActor* Actor) const { return Actor && MatchPlayer.Get() == Actor; }
 	bool RegisterMatchPlayer(APawn* Player);
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
@@ -70,6 +72,11 @@ protected:
 	void OnCombatEnded(EAesirMatchResult Result);
 	
 private:
+	friend class AAesirBossEntrance;
+
+	bool RegisterBossEntrance(AAesirBossEntrance& Entrance);
+	void UnregisterBossEntrance(const AAesirBossEntrance& Entrance);
+	void HandleBossEntranceOverlap(const AAesirBossEntrance& Entrance, const APawn& Player);
 	void QueueMatchResult(bool bPlayerDied);
 	void ResolvePendingMatchResult();
 	void StopMatchCombat();
@@ -78,6 +85,7 @@ private:
 	void DiscoverTaggedBoss();
 	void UnbindMatchDeaths();
 	void ClearMatchBindings();
+	TWeakObjectPtr<AAesirBossEntrance> BossEntrance;
 	TWeakObjectPtr<AActor> MatchBoss;
 	TWeakObjectPtr<UAesirHealthComponent> BossHealth;
 	TWeakObjectPtr<APawn> MatchPlayer;

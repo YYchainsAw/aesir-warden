@@ -1,10 +1,13 @@
-﻿// Copyright (c) 2026 YYchainsAw. All rights reserved. Third-party assets belong to their respective owners.
+// Copyright (c) 2026 YYchainsAw. All rights reserved. Third-party assets belong to their respective owners.
 
 
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Framework/Flow/AesirBossDropGate.h"
 #include "AesirWarden.h"
 #include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
+#include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
@@ -14,9 +17,12 @@
 #include "Camera/CameraActor.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Components/WorldPartitionStreamingSourceComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
@@ -454,6 +460,66 @@ void AAesirLevelFlowDirector::HandleOpeningSequenceFinished()
 	BeginGameplayCameraHandoff();
 }
 
+void AAesirLevelFlowDirector::ApplyGameplayStartMarker()
+{
+	if (bGameplayStartProcessed || GameplayStartMarker.IsNull())
+	{
+		return;
+	}
+
+	bGameplayStartProcessed = true;
+	const AActor* Marker = GameplayStartMarker.Get();
+	APawn* Pawn = PlayerPawnRef.Get();
+	if (!IsValid(Marker) || !IsValid(Pawn))
+	{
+		UE_LOG(LogAesirWarden, Warning, TEXT("Level flow: gameplay start marker unavailable; preserving the placed spawn."));
+		return;
+	}
+
+	FVector Position = Marker->GetActorLocation();
+	const FRotator Facing(0.0, Marker->GetActorRotation().Yaw, 0.0);
+	ACharacter* Character = Cast<ACharacter>(Pawn);
+	if (Character)
+	{
+		const UCapsuleComponent* Capsule = Character->GetCapsuleComponent();
+		const FCollisionShape Shape = FCollisionShape::MakeCapsule(
+			Capsule->GetScaledCapsuleRadius(), FMath::Max(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight() - 1.0f));
+		const FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirGameplayStart), false, Pawn);
+		const FCollisionResponseParams Response(Capsule->GetCollisionResponseToChannels());
+		const FVector MarkerPosition = Position;
+		bool bHasClearance = false;
+		// A marker placed on uneven stone may intersect the capsule by a few centimeters.
+		for (const double Clearance : {0.0, 24.0, 48.0, 72.0})
+		{
+			Position = MarkerPosition + FVector(0.0, 0.0, Clearance);
+			if (!GetWorld()->OverlapBlockingTestByChannel(Position, Facing.Quaternion(), Capsule->GetCollisionObjectType(), Shape, Query, Response))
+			{
+				bHasClearance = true;
+				break;
+			}
+		}
+		if (!bHasClearance)
+		{
+			UE_LOG(LogAesirWarden, Warning, TEXT("Level flow: gameplay start marker %s is blocked; preserving the placed spawn."), *Marker->GetName());
+			return;
+		}
+	}
+
+	if (!Pawn->TeleportTo(Position, Facing))
+	{
+		UE_LOG(LogAesirWarden, Warning, TEXT("Level flow: could not place the player at %s; preserving the placed spawn."), *Marker->GetName());
+		return;
+	}
+	if (Character)
+	{
+		UCharacterMovementComponent* Movement = Character->GetCharacterMovement();
+		Movement->StopMovementImmediately();
+		Movement->SetMovementMode(MOVE_Walking);
+	}
+	PlayerControllerRef->SetControlRotation(Facing);
+	UE_LOG(LogAesirWarden, Display, TEXT("Level flow: gameplay start marker applied at %s."), *Position.ToCompactString());
+}
+
 void AAesirLevelFlowDirector::BeginGameplayCameraHandoff()
 {
 	if (CurrentState != EAesirLevelFlowState::OpeningCinematic || bCameraHandoffStarted || bOpeningPresentationPending)
@@ -468,6 +534,10 @@ void AAesirLevelFlowDirector::BeginGameplayCameraHandoff()
 
 	bCameraHandoffStarted = true;
 	UnbindOpeningSequence();
+	if (IsStartupStreamingReady())
+	{
+		ApplyGameplayStartMarker();
+	}
 	const float BlendTime = FMath::Max(0.0f, GetGameplayCameraBlendTime());
 	PlayerControllerRef->SetViewTargetWithBlend(PlayerPawnRef.Get(), BlendTime, VTBlend_Cubic, 0.0f, true);
 	if (BlendTime <= 0.0f)
@@ -529,6 +599,7 @@ bool AAesirLevelFlowDirector::EnterExploration()
 		ActiveOpeningPlayer->GoToEndAndStop();
 	}
 	ActiveOpeningPlayer = nullptr;
+	ApplyGameplayStartMarker();
 	// Explicitly establish the gameplay camera even when a Blueprint calls this entry directly.
 	PlayerControllerRef->SetViewTargetWithBlend(PlayerPawnRef.Get(), 0.0f);
 	ReleaseInputLocks();
@@ -566,12 +637,69 @@ bool AAesirLevelFlowDirector::SkipOpeningCinematic()
 	return true;
 }
 
+bool AAesirLevelFlowDirector::BeginBossIntro(AAesirBossDropGate& Gate)
+{
+	if (!bInitialized || CurrentState != EAesirLevelFlowState::Exploration || ActiveBossDropGate.IsValid() ||
+		!RefreshPlayerReferences() || PlayerControllerRef->IsMoveInputIgnored())
+	{
+		return false;
+	}
+
+	ActiveBossDropGate = &Gate;
+	AcquireInputLocks();
+	HideGameplayHUD();
+	PlayerControllerRef->SetInputMode(FInputModeUIOnly());
+	PlayerControllerRef->FlushPressedKeys();
+	SetFlowState(EAesirLevelFlowState::BossIntro);
+	return CurrentState == EAesirLevelFlowState::BossIntro && !IsActorBeingDestroyed();
+}
+
+bool AAesirLevelFlowDirector::CompleteBossIntro(const AAesirBossDropGate& Gate, AActor* Boss)
+{
+	if (CurrentState != EAesirLevelFlowState::BossIntro || ActiveBossDropGate.Get() != &Gate ||
+		!StartBossCombat(Boss))
+	{
+		return false;
+	}
+
+	ActiveBossDropGate.Reset();
+	RestoreBossIntroGameplay();
+	return true;
+}
+
+void AAesirLevelFlowDirector::CancelBossIntro(const AAesirBossDropGate& Gate)
+{
+	if (CurrentState != EAesirLevelFlowState::BossIntro || ActiveBossDropGate.Get() != &Gate)
+	{
+		return;
+	}
+	ActiveBossDropGate.Reset();
+	RestoreBossIntroGameplay();
+	SetFlowState(EAesirLevelFlowState::Exploration);
+}
+
+void AAesirLevelFlowDirector::RestoreBossIntroGameplay()
+{
+	ReleaseInputLocks();
+	RestoreGameplayHUD();
+	if (IsValid(PlayerControllerRef))
+	{
+		PlayerControllerRef->SetInputMode(FInputModeGameOnly());
+		PlayerControllerRef->FlushPressedKeys();
+		PlayerControllerRef->SetShowMouseCursor(false);
+	}
+}
+
 bool AAesirLevelFlowDirector::BeginBossCombat(AActor* PrimaryHostile)
+{
+	return CurrentState == EAesirLevelFlowState::Exploration && StartBossCombat(PrimaryHostile);
+}
+
+bool AAesirLevelFlowDirector::StartBossCombat(AActor* PrimaryHostile)
 {
 	const UAesirHealthComponent* Health = IsValid(PrimaryHostile)
 		? PrimaryHostile->FindComponentByClass<UAesirHealthComponent>() : nullptr;
-	if (!bInitialized || CurrentState != EAesirLevelFlowState::Exploration ||
-		!IsValid(Cast<AAesirEnemyCharacter>(PrimaryHostile)) || !IsValid(Health) ||
+	if (!bInitialized || !IsValid(Cast<AAesirEnemyCharacter>(PrimaryHostile)) || !IsValid(Health) ||
 		Health->IsDead() || !GetGameInstance()) { return false; }
 	auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 	if (!Mode || Mode->GetMatchResult() != EAesirMatchResult::None || !Mode->RegisterMatchBoss(PrimaryHostile))
@@ -634,6 +762,11 @@ void AAesirLevelFlowDirector::TryBeginCompanionEncounter()
 
 void AAesirLevelFlowDirector::EndBossCombat(bool bReturnToExploration)
 {
+	if (CurrentState == EAesirLevelFlowState::BossIntro && !bReturnToExploration)
+	{
+		ActiveBossDropGate.Reset();
+		ReleaseInputLocks();
+	}
 	GetWorldTimerManager().ClearTimer(CompanionHandoffTimer);
 	UGameInstance* Instance = GetGameInstance();
 	UCompanionCombatSubsystem* Combat = Instance ? Instance->GetSubsystem<UCompanionCombatSubsystem>() : nullptr;
@@ -725,7 +858,40 @@ void AAesirLevelFlowDirector::SetFlowState(EAesirLevelFlowState NewState)
 		{
 			Audio->SetEncounterPhase(NewState);
 		}
+		ShowEncounterGuide(NewState);
 		OnPhaseChanged(PreviousState, NewState);
+	}
+}
+
+void AAesirLevelFlowDirector::ShowEncounterGuide(EAesirLevelFlowState Phase)
+{
+	const auto* Controller = Cast<AAesirCombatPrototypePlayerController>(PlayerControllerRef.Get());
+	UWorld* World = GetWorld();
+	if (!World || !Controller || !Controller->IsLocalPlayerController())
+	{
+		return;
+	}
+	UAesirCombatFeedbackSubsystem* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
+	if (!Feedback)
+	{
+		return;
+	}
+	const FLinearColor GuideColor(1.0f, 0.84f, 0.58f);
+	if (Phase == EAesirLevelFlowState::Exploration)
+	{
+		const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+		if (Mode && Mode->HasBossEntrance())
+		{
+			Feedback->OnCombatCallout.Broadcast(
+				NSLOCTEXT("AesirLevelFlow", "FollowArenaLights", "沿暖色灯标前往 Boss 竞技场"), GuideColor, 6.0f);
+		}
+	}
+	else if (Phase == EAesirLevelFlowState::BossCombat && Controller->GetCompanionPoiseBurstKey().IsValid())
+	{
+		const FKey& Key = Controller->GetCompanionPoiseBurstKey();
+		Feedback->OnCombatCallout.Broadcast(
+			FText::Format(NSLOCTEXT("AesirLevelFlow", "PrimeAliceBurst", "按 [{0}] 让 Alice 待命，Boss 破韧时爆破"),
+				Key.GetDisplayName()), GuideColor, 5.0f);
 	}
 }
 

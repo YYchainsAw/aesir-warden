@@ -1,0 +1,152 @@
+// Copyright (c) 2026 YYchainsAw. All rights reserved.
+
+#include "Framework/Flow/AesirBossEntrance.h"
+
+#include "AesirWarden.h"
+#include "Components/BoxComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/SceneComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Components/TextRenderComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/World.h"
+#include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Framework/Flow/AesirLevelFlowDirector.h"
+#include "GameFramework/Pawn.h"
+#include "UObject/ConstructorHelpers.h"
+
+AAesirBossEntrance::AAesirBossEntrance()
+{
+#if WITH_EDITOR
+	SetIsSpatiallyLoaded(false);
+#endif
+
+	USceneComponent* EntranceRoot = CreateDefaultSubobject<USceneComponent>(TEXT("EntranceRoot"));
+	EntranceRoot->SetMobility(EComponentMobility::Static);
+	SetRootComponent(EntranceRoot);
+
+	TriggerBox = CreateDefaultSubobject<UBoxComponent>(TEXT("TriggerBox"));
+	TriggerBox->SetupAttachment(EntranceRoot);
+	TriggerBox->SetCollisionResponseToAllChannels(ECR_Ignore);
+	TriggerBox->SetCollisionResponseToChannel(ECC_Pawn, ECR_Overlap);
+	TriggerBox->SetGenerateOverlapEvents(true);
+	TriggerBox->SetCanEverAffectNavigation(false);
+
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PostMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	LeftPost = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("LeftPost"));
+	RightPost = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("RightPost"));
+	for (UStaticMeshComponent* Post : {LeftPost.Get(), RightPost.Get()})
+	{
+		Post->SetupAttachment(EntranceRoot);
+		Post->SetStaticMesh(PostMesh.Object);
+		Post->SetRelativeScale3D(FVector(0.16, 0.22, 2.10));
+		Post->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Post->SetCanEverAffectNavigation(false);
+	}
+
+	LeftLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("LeftLight"));
+	RightLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("RightLight"));
+	for (UPointLightComponent* Light : {LeftLight.Get(), RightLight.Get()})
+	{
+		Light->SetupAttachment(EntranceRoot);
+		Light->SetMobility(EComponentMobility::Movable);
+		Light->SetLightColor(FLinearColor(1.0f, 0.42f, 0.12f));
+		Light->SetIntensity(1600.0f);
+		Light->SetAttenuationRadius(360.0f);
+		Light->SetCastShadows(false);
+	}
+
+	EntranceTitle = NSLOCTEXT("AesirBossEntrance", "ArenaSign", "BOSS ARENA");
+	EntranceSign = CreateDefaultSubobject<UTextRenderComponent>(TEXT("EntranceSign"));
+	EntranceSign->SetupAttachment(EntranceRoot);
+	EntranceSign->SetHorizontalAlignment(EHTA_Center);
+	EntranceSign->SetWorldSize(56.0f);
+	EntranceSign->SetTextRenderColor(FColor(255, 212, 150));
+	EntranceSign->SetRelativeRotation(FRotator(0.0, 180.0, 0.0));
+	UpdateLayout();
+}
+
+AAesirBossRouteMarker::AAesirBossRouteMarker()
+{
+	bRouteMarkerOnly = true;
+	UpdateLayout();
+}
+
+void AAesirBossEntrance::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	UpdateLayout();
+}
+
+void AAesirBossEntrance::UpdateLayout()
+{
+	const FVector Extents = TriggerHalfExtents.ComponentMax(FVector::OneVector);
+	TriggerBox->SetBoxExtent(Extents);
+	TriggerBox->SetRelativeLocation(FVector(0.0, 0.0, 110.0));
+	TriggerBox->SetCollisionEnabled(bRouteMarkerOnly || bOpened
+		? ECollisionEnabled::NoCollision : ECollisionEnabled::QueryOnly);
+
+	const double PostOffset = (bRouteMarkerOnly ? FMath::Min(Extents.Y, 110.0) : Extents.Y) + 14.0;
+	LeftPost->SetRelativeLocation(FVector(0.0, -PostOffset, 105.0));
+	RightPost->SetRelativeLocation(FVector(0.0, PostOffset, 105.0));
+	LeftLight->SetRelativeLocation(FVector(-18.0, -PostOffset, 192.0));
+	RightLight->SetRelativeLocation(FVector(-18.0, PostOffset, 192.0));
+	EntranceSign->SetRelativeLocation(FVector(-24.0, 0.0, 254.0));
+	EntranceSign->SetText(EntranceTitle);
+}
+
+void AAesirBossEntrance::BeginPlay()
+{
+	Super::BeginPlay();
+	if (bRouteMarkerOnly) return;
+
+	if (AAesirCombatPrototypeGameMode* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>())
+	{
+		if (Mode->RegisterBossEntrance(*this))
+		{
+			MatchMode = Mode;
+			TriggerBox->OnComponentBeginOverlap.AddUniqueDynamic(this, &ThisClass::HandleBeginOverlap);
+		}
+	}
+}
+
+void AAesirBossEntrance::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (AAesirCombatPrototypeGameMode* Mode = MatchMode.Get())
+	{
+		Mode->UnregisterBossEntrance(*this);
+	}
+	Super::EndPlay(EndPlayReason);
+}
+
+void AAesirBossEntrance::HandleBeginOverlap(UPrimitiveComponent*, AActor* OtherActor,
+	UPrimitiveComponent* OtherComponent, int32, bool, const FHitResult&)
+{
+	APawn* Pawn = Cast<APawn>(OtherActor);
+	AAesirCombatPrototypeGameMode* Mode = MatchMode.Get();
+	if (Pawn && Pawn->GetRootComponent() == OtherComponent && Mode)
+	{
+		Mode->HandleBossEntranceOverlap(*this, *Pawn);
+	}
+}
+
+bool AAesirBossEntrance::TryOpen(AAesirLevelFlowDirector& Flow, const APawn& Player, AActor& Boss)
+{
+	const UPrimitiveComponent* PlayerBody = Cast<UPrimitiveComponent>(Player.GetRootComponent());
+	if (bOpened || bOpening || !PlayerBody || !TriggerBox->IsOverlappingComponent(PlayerBody))
+	{
+		return false;
+	}
+
+	TGuardValue<bool> OpeningGuard(bOpening, true);
+	if (!Flow.BeginBossCombat(&Boss))
+	{
+		return false;
+	}
+
+	bOpened = true;
+	TriggerBox->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	UE_LOG(LogAesirWarden, Display, TEXT("Boss entrance opened: entrance=%s player=%s boss=%s"),
+		*GetPathName(), *Player.GetName(), *Boss.GetName());
+	return true;
+}

@@ -1,0 +1,116 @@
+// Copyright (c) 2026 YYchainsAw. All rights reserved.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "TimerManager.h"
+#include "AesirCombatTutorial.generated.h"
+
+class AAesirEnemyCharacter;
+class AAesirLevelFlowDirector;
+class AAesirPlayerCharacter;
+class AController;
+class UAbilitySystemComponent;
+class UBoxComponent;
+class UInputAction;
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FAesirCombatTutorialCompleted);
+
+/** Starts the introductory fight when the local player enters the teaching area. */
+UCLASS(meta = (DisplayName = "Aesir Combat Tutorial"))
+class AESIRWARDEN_API AAesirCombatTutorial : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AAesirCombatTutorial();
+
+	UFUNCTION(BlueprintPure, Category = "Aesir|Combat Tutorial")
+	bool IsComplete() const { return bComplete; }
+
+	UFUNCTION(BlueprintPure, Category = "Aesir|Combat Tutorial")
+	bool IsActive() const { return !bComplete && LessonPlayer.IsValid() && Opponent.IsValid(); }
+
+	UPROPERTY(BlueprintAssignable, Category = "Aesir|Combat Tutorial")
+	FAesirCombatTutorialCompleted OnTutorialCompleted;
+
+protected:
+	virtual void OnConstruction(const FTransform& Transform) override;
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+	void UpdateVolumes();
+	void CheckForPlayer();
+	bool PrepareOpponent();
+	void ReleaseOpponentProtection();
+	void StartLesson(AAesirPlayerCharacter& Player);
+	void UpdateOpponent(float DeltaSeconds);
+	void ShowTip();
+	FText FormatAction(const UInputAction* Action, const FText& ActionName) const;
+
+	UFUNCTION()
+	void HandleOpponentHealthChanged(float CurrentHealth, float MaxHealth, float HealthDelta);
+
+	UFUNCTION()
+	void HandleOpponentDefeated(AController* InstigatedBy, AActor* DamageCauser);
+
+	UPROPERTY(VisibleAnywhere, Category = "Aesir|Combat Tutorial")
+	TObjectPtr<UBoxComponent> EntryTrigger;
+
+	UPROPERTY(VisibleAnywhere, Category = "Aesir|Combat Tutorial")
+	TObjectPtr<UBoxComponent> ExitBlocker;
+
+	/** A placed non-objective enemy. The Aesir.TutorialOpponent tag is also supported. */
+	UPROPERTY(EditInstanceOnly, Category = "Aesir|Combat Tutorial")
+	TSoftObjectPtr<AAesirEnemyCharacter> TrainingOpponent;
+
+	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (Units = "cm"))
+	FVector TriggerHalfExtents = FVector(300.0, 350.0, 180.0);
+
+	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (Units = "cm"))
+	FVector ExitBlockerOffset = FVector::ZeroVector;
+
+	/** Leave at zero to disable the optional physical barrier at the exit. */
+	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (Units = "cm"))
+	FVector ExitBlockerHalfExtents = FVector::ZeroVector;
+
+	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (ClampMin = "1.0"))
+	float OpponentHealth = 65.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (ClampMin = "1.0", Units = "cm/s"))
+	float OpponentWalkSpeed = 175.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (ClampMin = "50.0", Units = "cm"))
+	float AttackRange = 165.0f;
+
+	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (ClampMin = "0.5", Units = "s"))
+	float AttackInterval = 2.8f;
+
+	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (ClampMin = "250.0", Units = "cm"))
+	float OpponentLeashRadius = 850.0f;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> LightAttackAction;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> GuardAction;
+
+	UPROPERTY()
+	TObjectPtr<UInputAction> EvadeAction;
+
+	TWeakObjectPtr<AAesirEnemyCharacter> Opponent;
+	TWeakObjectPtr<AAesirLevelFlowDirector> Flow;
+	TWeakObjectPtr<AAesirPlayerCharacter> LessonPlayer;
+	TWeakObjectPtr<UAbilitySystemComponent> ProtectedOpponentASC;
+	FTimerHandle AwaitPlayerTimer;
+	FVector OpponentHome = FVector::ZeroVector;
+	double NextAttackAt = 0.0;
+	double NextTipAt = 0.0;
+	bool bLoggedUnavailable = false;
+	bool bLandedHit = false;
+	bool bPracticedDefense = false;
+	bool bComplete = false;
+};
