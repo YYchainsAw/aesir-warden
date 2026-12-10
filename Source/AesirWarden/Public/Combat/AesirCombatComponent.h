@@ -12,6 +12,7 @@ class UAnimInstance;
 class UMeshComponent;
 class AActor;
 class UGameplayEffect;
+class USoundBase;
 enum class EAesirCombatImpactType : uint8;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(
@@ -165,6 +166,9 @@ private:
 
 	UPROPERTY(EditDefaultsOnly, Category="Aesir|Combat|Damage")
 	TSubclassOf<UGameplayEffect> GameplayDamageEffect;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Feedback")
+	TObjectPtr<USoundBase> HeavyAttackImpactSound;
 
 	UPROPERTY(EditDefaultsOnly, Category="Aesir|Combat|Guard",
 		meta=(ClampMin="0.0"))

@@ -4,6 +4,7 @@
 
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -176,6 +177,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		return;
 	}
 	UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>();
+	UAesirEncounterAudioSubsystem* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>();
 
 	const bool bPlayerAttacked = IsPlayerActor(Attacker);
 	const bool bPlayerDefended = IsPlayerActor(Target);
@@ -219,6 +221,10 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		return;
 
 	case EAesirCombatImpactType::PerfectGuard:
+		if (Audio && (IsPlayerActor(Target) || IsPlayerActor(Attacker)))
+		{
+			Audio->PlayPerfectGuard(FlashLocation);
+		}
 		ApplyActorHitStop(Attacker, 0.08f, 0.085f);
 		ApplyActorHitStop(Target, 0.15f, 0.07f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.85f, 0.25f), 14000.0f, 360.0f, 0.12f);
@@ -234,6 +240,10 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		if (VFX && IsValid(Target))
 		{
 			VFX->SpawnPoiseBreak(Target, FlashLocation);
+		}
+		if (Audio && IsValid(Target))
+		{
+			Audio->PlayPoiseBreak(FlashLocation);
 		}
 		ApplyActorHitStop(Target, 0.08f, 0.11f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.80f, 0.22f), 18000.0f, 480.0f, 0.16f);

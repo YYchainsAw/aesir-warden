@@ -21,6 +21,7 @@
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
 #include "TimerManager.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 
@@ -28,6 +29,7 @@ namespace
 {
 	const FName ComboWindowName(TEXT("ComboWindow"));
 	const FName AttackWindowName(TEXT("AttackWindow"));
+	const FName AttackTelegraphName(TEXT("AttackTelegraph"));
 
 	const TCHAR* GetGuardInteractionName(
 		EAesirGuardInteraction GuardInteraction)
@@ -1083,6 +1085,15 @@ void UAesirCombatComponent::HandleMontageNotifyBegin(
 		return;
 	}
 
+	if (NotifyName == AttackTelegraphName)
+	{
+		if (!bTelegraphActive && !IsDamageWindowActive())
+		{
+			BeginAttackTelegraph(CurrentAttackType);
+		}
+		return;
+	}
+
 	if (NotifyName != ComboWindowName)
 	{
 		return;
@@ -1256,6 +1267,13 @@ void UAesirCombatComponent::EmitCombatImpactFeedback(
 		Event.ImpactNormal = ImpactNormal;
 		Event.Damage = Damage;
 		Feedback->TriggerCombatImpact(Event);
+	}
+
+	if (ImpactType == EAesirCombatImpactType::HeavyHit &&
+		CurrentAttackType == EAesirAttackType::Heavy &&
+		IsValid(HeavyAttackImpactSound.Get()))
+	{
+		UGameplayStatics::PlaySoundAtLocation(this, HeavyAttackImpactSound, ImpactLocation);
 	}
 }
 

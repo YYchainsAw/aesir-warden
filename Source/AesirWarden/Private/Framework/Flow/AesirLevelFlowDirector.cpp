@@ -4,6 +4,7 @@
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "AesirWarden.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
@@ -710,6 +711,11 @@ void AAesirLevelFlowDirector::SetFlowState(EAesirLevelFlowState NewState)
 	// A listener may have synchronously requested another transition or destroyed this actor.
 	if (CurrentState == NewState && !IsActorBeingDestroyed())
 	{
+		UWorld* World = GetWorld();
+		if (UAesirEncounterAudioSubsystem* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		{
+			Audio->SetEncounterPhase(NewState);
+		}
 		OnPhaseChanged(PreviousState, NewState);
 	}
 }
