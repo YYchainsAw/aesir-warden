@@ -56,6 +56,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Level Flow|Combat")
 	void EndBossCombat(bool bReturnToExploration = true);
 
+	/** Returns the current encounter boss during BossCombat. */
+	AActor* GetActiveEncounterBoss() const;
+
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Level Flow")
 	FAesirLevelFlowStateChanged OnFlowStateChanged;
 

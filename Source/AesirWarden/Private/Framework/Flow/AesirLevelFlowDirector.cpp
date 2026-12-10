@@ -584,6 +584,10 @@ bool AAesirLevelFlowDirector::BeginBossCombat(AActor* PrimaryHostile)
 	SetFlowState(EAesirLevelFlowState::BossCombat);
 	if (CurrentState == EAesirLevelFlowState::BossCombat && EncounterBoss.IsValid())
 	{
+		if (UCompanionCombatSubsystem* Combat = GetGameInstance()->GetSubsystem<UCompanionCombatSubsystem>())
+		{
+			Combat->BeginLocalBossEncounter(EncounterBoss.Get());
+		}
 		// Allow the already-started local fight to continue while a configured
 		// companion finishes binding its run.
 		GetWorldTimerManager().SetTimer(CompanionHandoffTimer, this,
@@ -591,6 +595,11 @@ bool AAesirLevelFlowDirector::BeginBossCombat(AActor* PrimaryHostile)
 		TryBeginCompanionEncounter();
 	}
 	return CurrentState == EAesirLevelFlowState::BossCombat;
+}
+
+AActor* AAesirLevelFlowDirector::GetActiveEncounterBoss() const
+{
+	return CurrentState == EAesirLevelFlowState::BossCombat ? EncounterBoss.Get() : nullptr;
 }
 
 void AAesirLevelFlowDirector::TryBeginCompanionEncounter()
@@ -626,6 +635,9 @@ void AAesirLevelFlowDirector::TryBeginCompanionEncounter()
 void AAesirLevelFlowDirector::EndBossCombat(bool bReturnToExploration)
 {
 	GetWorldTimerManager().ClearTimer(CompanionHandoffTimer);
+	UGameInstance* Instance = GetGameInstance();
+	UCompanionCombatSubsystem* Combat = Instance ? Instance->GetSubsystem<UCompanionCombatSubsystem>() : nullptr;
+	if (Combat) { Combat->EndLocalBossEncounter(); }
 	if (AActor* Boss = EncounterBoss.Get())
 	{
 		if (UAesirHealthComponent* Health = Boss->FindComponentByClass<UAesirHealthComponent>())
@@ -643,13 +655,10 @@ void AAesirLevelFlowDirector::EndBossCombat(bool bReturnToExploration)
 	{
 		SetFlowState(EAesirLevelFlowState::Exploration);
 	}
-	if (GetGameInstance())
+	if (Combat)
 	{
-		if (UCompanionCombatSubsystem* Combat = GetGameInstance()->GetSubsystem<UCompanionCombatSubsystem>())
-		{
-			Combat->EndCombatEncounter();
-			if (!Combat->IsEncounterActive()) { HandleCompanionEncounterClosed(); }
-		}
+		Combat->EndCombatEncounter();
+		if (!Combat->IsEncounterActive()) { HandleCompanionEncounterClosed(); }
 	}
 }
 

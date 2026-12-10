@@ -4,9 +4,12 @@
 #include "Abilities/AesirAttributeSet.h"
 #include "Abilities/Companion/AesirCompanionAttributeSet.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
+#include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/PrimitiveComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Tags/AesirGameplayTags.h"
 
 AAesirCompanionCharacter::AAesirCompanionCharacter()
@@ -38,6 +41,31 @@ bool AAesirCompanionCharacter::GetCombatAnimation(const FString& AbilityId, UAni
 		OutPlayRate = ExplosionPlayRate;
 	}
 	return IsValid(OutMontage) && FMath::IsFinite(OutPlayRate) && OutPlayRate > 0.0f;
+}
+
+void AAesirCompanionCharacter::ReadLocomotionAnimationState(
+	float& Speed, float& TurnLean, float& SlopePitch, bool& bMoving, bool& bInAir) const
+{
+	const FVector Velocity = GetVelocity();
+	Speed = Velocity.Size2D();
+	bMoving = Speed >= 10.0f;
+	if (!bMoving)
+	{
+		Speed = 0.0f;
+	}
+
+	const UCharacterMovementComponent* Movement = GetCharacterMovement();
+	bInAir = Movement && Movement->IsFalling();
+	TurnLean = bMoving
+		? FMath::Clamp(FMath::FindDeltaAngleDegrees(Velocity.Rotation().Yaw, GetActorRotation().Yaw), -45.0f, 45.0f)
+		: 0.0f;
+	SlopePitch = 0.0f;
+	if (bMoving && Movement && Movement->IsMovingOnGround() && Movement->CurrentFloor.IsWalkableFloor())
+	{
+		const FVector Normal = Movement->CurrentFloor.HitResult.ImpactNormal;
+		const double Grade = -FVector::DotProduct(Normal, Velocity.GetSafeNormal2D());
+		SlopePitch = FMath::Clamp(FMath::RadiansToDegrees(FMath::Atan2(Grade, Normal.Z)), -25.0, 25.0);
+	}
 }
 
 void AAesirCompanionCharacter::BeginPlay()
@@ -76,6 +104,38 @@ void AAesirCompanionCharacter::BeginPlay()
 	
 }
 
+void AAesirCompanionCharacter::Landed(const FHitResult& Hit)
+{
+	const bool bPlayLanding = GetVelocity().Z <= -180.0f;
+	Super::Landed(Hit);
+	if (bPlayLanding)
+	{
+		PlayCosmeticAnimation(LandingMontage);
+	}
+}
+
+void AAesirCompanionCharacter::PlayCosmeticAnimation(UAnimMontage* Montage)
+{
+	UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	if (IsValid(Montage) && Anim && LinkedHealth.IsValid() && !LinkedHealth->IsDead() &&
+		!CompanionCombat->IsExecutingCombatAbility() && !Anim->GetCurrentActiveMontage())
+	{
+		PlayAnimMontage(Montage);
+	}
+}
+
+void AAesirCompanionCharacter::StopCosmeticAnimationForAttack()
+{
+	if (UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+	{
+		UAnimMontage* Active = Anim->GetCurrentActiveMontage();
+		if (Active && (Active == LandingMontage || Active == HitReactionMontage))
+		{
+			Anim->Montage_Stop(0.0f, Active);
+		}
+	}
+}
+
 void AAesirCompanionCharacter::HandleGASHealthChanged(const FOnAttributeChangeData& Data)
 {
 	if (bSynchronizingHealth || !LinkedHealth.IsValid()) { return; }
@@ -83,8 +143,13 @@ void AAesirCompanionCharacter::HandleGASHealthChanged(const FOnAttributeChangeDa
 	LinkedHealth->SynchronizeHealthFromGAS(Data.NewValue, CoreAttributes->GetMaxHealth());
 }
 
-void AAesirCompanionCharacter::HandleLegacyHealthChanged(float CurrentHealth, float MaxHealth, float)
+void AAesirCompanionCharacter::HandleLegacyHealthChanged(float CurrentHealth, float MaxHealth, float Delta)
 {
+	if (CurrentHealth > 0.0f && Delta < 0.0f)
+	{
+		PlayCosmeticAnimation(HitReactionMontage);
+	}
+
 	if (bSynchronizingHealth) { return; }
 	TGuardValue<bool> Guard(bSynchronizingHealth, true);
 	CompanionAbilitySystem->SetNumericAttributeBase(UAesirAttributeSet::GetMaxHealthAttribute(), MaxHealth);
@@ -96,6 +161,15 @@ void AAesirCompanionCharacter::HandleCompanionDeath(AController*, AActor*)
 	CompanionAbilitySystem->AddLooseGameplayTag(AesirGameplayTags::State_Dead);
 	CompanionCombat->ResetCombatContext(TEXT("COMPANION_DEAD"));
 	CompanionAbilitySystem->CancelAllAbilities();
+	if (UCharacterMovementComponent* Movement = GetCharacterMovement())
+	{
+		Movement->StopMovementImmediately();
+		Movement->DisableMovement();
+	}
+	if (IsValid(DeathMontage.Get()))
+	{
+		PlayAnimMontage(DeathMontage);
+	}
 }
 
 void AAesirCompanionCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)

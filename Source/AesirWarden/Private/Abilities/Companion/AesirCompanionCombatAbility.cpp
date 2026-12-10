@@ -111,6 +111,7 @@ bool UAesirCompanionCombatAbility::PrepareAnimation(AAesirCompanionCharacter* Co
 	{
 		FailureReason = TEXT("ANIMATION_SKELETON_MISMATCH"); return false;
 	}
+	Companion->StopCosmeticAnimationForAttack();
 	UAnimInstance* Anim = Mesh->GetAnimInstance();
 	if (Anim->GetCurrentActiveMontage())
 	{
@@ -182,6 +183,10 @@ bool UAesirCompanionCombatAbility::PlayCapturedAnimation()
 		&UAesirCompanionCombatAbility::HandleAnimationTimeout, Duration + 1.0f, false);
 	UE_LOG(LogAesirWarden, Display, TEXT("Companion combat montage started: directive=%s ability=%s montage=%s instance=%d duration=%.3f"),
 		*CapturedDirectiveId, *ServiceAbilityId, *GetNameSafe(Montage), ActiveMontageInstanceId, Duration);
+	if (const UAesirCompanionCombatComponent* Combat = Executor.Get())
+	{
+		Combat->PlayAttackWindupSound(*this);
+	}
 	return true;
 }
 

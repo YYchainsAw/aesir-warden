@@ -27,6 +27,8 @@
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
 
+#define LOCTEXT_NAMESPACE "AesirCompanionCombat"
+
 namespace
 {
 constexpr int32 MaxQueuedSteps = 8;
@@ -34,6 +36,9 @@ constexpr int32 MaxExecutions = 4096;
 constexpr int32 MaxPendingReceipts = 256;
 constexpr double RequestBudgetSeconds = 8.0;
 constexpr double HeartbeatSeconds = 3.0;
+constexpr double AutonomousAttackInterval = 5.0;
+constexpr float AutonomousEngageDistance = 1400.0f;
+constexpr float PoiseBurstStandbyInterval = 0.25f;
 
 FString NewCombatId() { return FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower); }
 bool IsGuid(const FString& Value) { FGuid Guid; return FGuid::Parse(Value, Guid); }
@@ -83,8 +88,30 @@ float Percent(const UAesirHealthComponent* Health)
 		FMath::Clamp(100.0f * Health->GetCurrentHealth() / Health->GetMaxHealth(), 0.0f, 100.0f) : 0.0f;
 }
 
-// A bounded shutdown flush has no world/subsystem references. Travel invalidates execution immediately,
-// while already captured receipts retain their identity and order before the best-effort encounter end.
+FText PoiseBurstFailure(const FString& Reason)
+{
+	if (Reason == TEXT("TARGET_OUT_OF_RANGE")) { return LOCTEXT("BurstRange", "爆破失败 · 距离太远"); }
+	if (Reason == TEXT("TARGET_OCCLUDED")) { return LOCTEXT("BurstSight", "爆破失败 · 目标被遮挡"); }
+	if (Reason == TEXT("ABILITY_COOLDOWN")) { return LOCTEXT("BurstCooldown", "爆破失败 · 技能冷却中"); }
+	if (Reason == TEXT("INSUFFICIENT_RESOURCE")) { return LOCTEXT("BurstResource", "爆破失败 · 资源不足"); }
+	if (Reason == TEXT("COMPANION_BUSY") || Reason == TEXT("COMPANION_UNINTERRUPTIBLE"))
+	{
+		return LOCTEXT("BurstBusy", "爆破失败 · Alice 正忙");
+	}
+	if (Reason == TEXT("COMPANION_DEAD") || Reason == TEXT("COMPANION_UNCONTROLLABLE"))
+	{
+		return LOCTEXT("BurstCompanionUnavailable", "爆破失败 · Alice 无法行动");
+	}
+	if (Reason == TEXT("POISE_WINDOW_CLOSED") || Reason == TEXT("DIRECTIVE_EXPIRED"))
+	{
+		return LOCTEXT("BurstWindowClosed", "爆破失败 · 破韧窗口已结束");
+	}
+	if (Reason == TEXT("TARGET_NOT_DAMAGEABLE")) { return LOCTEXT("BurstProtected", "爆破失败 · 目标不可受击"); }
+	return LOCTEXT("BurstFailed", "爆破未完成");
+}
+
+// Travel invalidates execution immediately. Already captured receipts retain their identity and order
+// before the best-effort encounter end, and acknowledgements do not depend on the old world.
 struct FDetachedCombatClose : TSharedFromThis<FDetachedCombatClose>
 {
 	struct FOperation
@@ -152,6 +179,7 @@ void UCompanionCombatSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void UCompanionCombatSubsystem::Deinitialize()
 {
 	bDeinitializing = true;
+	EndLocalBossEncounter();
 	AbortCombatEncounter(TEXT("SESSION_SHUTDOWN"));
 	FTSTicker::GetCoreTicker().RemoveTicker(TickerHandle);
 	FWorldDelegates::OnWorldBeginTearDown.Remove(WorldTearDownHandle);
@@ -303,6 +331,239 @@ bool UCompanionCombatSubsystem::SendControl()
 		return false;
 	}
 	return true;
+}
+
+const UAesirCompanionCombatComponent* UCompanionCombatSubsystem::GetActiveCombatComponent() const
+{
+	const UWorld* World = GetWorld();
+	if (!bHasLease || bBeginning || bEnding || bAborting || bDeinitializing || bControlUncertain ||
+		Binding.EncounterId.IsEmpty() || !IsValid(World) || !World->IsGameWorld() ||
+		World->bIsTearingDown || World != SessionWorld.Get())
+	{
+		return nullptr;
+	}
+
+	const UAesirCompanionCombatComponent* Executor = CombatComponent.Get();
+	const AAesirCompanionCharacter* Companion = CompanionActor.Get();
+	const AActor* Hostile = HostileActor.Get();
+	return Executor && IsValid(Companion) && IsValid(Hostile) && Hostile->GetWorld() == World &&
+		Executor->GetOwner() == Companion && Executor->GetWorld() == World && Executor->GetCombatTarget() == Hostile
+		? Executor : nullptr;
+}
+
+void UCompanionCombatSubsystem::BeginLocalBossEncounter(AActor* Boss)
+{
+	EndLocalBossEncounter();
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !IsValid(Boss) || Boss->GetWorld() != World ||
+		!Boss->FindComponentByClass<UAesirPoiseComponent>()) { return; }
+
+	PoiseBurstWorld = World;
+	PoiseBurstBossState = Boss->FindComponentByClass<UAesirCombatStateComponent>();
+	DeferAutonomousBasicAttack();
+	static const FName AliceId(TEXT("companion.alice"));
+	for (TActorIterator<AAesirCompanionCharacter> It(World); It; ++It)
+	{
+		if (It->GetCompanionId() == AliceId)
+		{
+			PoiseBurstExecutor = It->FindComponentByClass<UAesirCompanionCombatComponent>();
+			if (PoiseBurstExecutor.IsValid()) { break; }
+		}
+	}
+}
+
+void UCompanionCombatSubsystem::EndLocalBossEncounter()
+{
+	DisarmPoiseBurst();
+	if (UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get())
+	{
+		Executor->OnExecutionReported.Remove(PoiseBurstExecutionHandle);
+		if (!PoiseBurstDirectiveId.IsEmpty()) { Executor->CancelPoiseBurst(PoiseBurstDirectiveId, TEXT("ENCOUNTER_ENDED")); }
+		Executor->YieldAutonomousBasicAttack(true);
+	}
+	PoiseBurstExecutionHandle.Reset();
+	PoiseBurstDirectiveId.Reset();
+	PoiseBurstStatus = FText::GetEmpty();
+	PoiseBurstExecutor.Reset();
+	PoiseBurstBossState.Reset();
+	PoiseBurstWorld.Reset();
+	NextAutonomousAttackAt = 0.0;
+}
+
+bool UCompanionCombatSubsystem::CanShowPoiseBurst() const
+{
+	const UWorld* World = PoiseBurstWorld.Get();
+	return World && World == GetWorld() && !World->bIsTearingDown &&
+		PoiseBurstBossState.IsValid() && PoiseBurstExecutor.IsValid();
+}
+
+FText UCompanionCombatSubsystem::GetPoiseBurstStatus() const
+{
+	return CanShowPoiseBurst() ? PoiseBurstStatus : FText::GetEmpty();
+}
+
+void UCompanionCombatSubsystem::TogglePoiseBurst()
+{
+	if (!CanShowPoiseBurst() || !PoiseBurstDirectiveId.IsEmpty()) { return; }
+	DeferAutonomousBasicAttack();
+	if (bPoiseBurstArmed)
+	{
+		DisarmPoiseBurst();
+		PoiseBurstStatus = LOCTEXT("BurstCancelled", "已取消待命");
+		return;
+	}
+	const UAesirHealthComponent* Health = PoiseBurstExecutor->GetOwner()->FindComponentByClass<UAesirHealthComponent>();
+	if (!Health || Health->IsDead())
+	{
+		PoiseBurstStatus = PoiseBurstFailure(TEXT("COMPANION_DEAD"));
+		return;
+	}
+	bPoiseBurstArmed = true;
+	PoiseBurstStatus = LOCTEXT("BurstWaiting", "等待 Boss 破韧");
+	PoiseBurstExecutor->YieldAutonomousBasicAttack(true);
+	if (!bPoiseBurstArmed || !CanShowPoiseBurst()) { DisarmPoiseBurst(); return; }
+	PoiseBurstBossState->OnCombatStateChanged.AddUniqueDynamic(this, &UCompanionCombatSubsystem::HandlePoiseBurstBossState);
+	PoiseBurstWorld->GetTimerManager().SetTimer(PoiseBurstStandbyTimer, this,
+		&UCompanionCombatSubsystem::UpdatePoiseBurstStandby, PoiseBurstStandbyInterval, true);
+	UpdatePoiseBurstStandby();
+}
+
+void UCompanionCombatSubsystem::DisarmPoiseBurst()
+{
+	bPoiseBurstArmed = false;
+	if (UWorld* World = PoiseBurstWorld.Get())
+	{
+		World->GetTimerManager().ClearTimer(PoiseBurstTriggerTimer);
+		World->GetTimerManager().ClearTimer(PoiseBurstStandbyTimer);
+	}
+	PoiseBurstTriggerTimer.Invalidate();
+	PoiseBurstStandbyTimer.Invalidate();
+	if (UAesirCombatStateComponent* State = PoiseBurstBossState.Get())
+	{
+		State->OnCombatStateChanged.RemoveDynamic(this, &UCompanionCombatSubsystem::HandlePoiseBurstBossState);
+	}
+	if (UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get())
+	{
+		Executor->StopPoiseBurstPosition();
+	}
+}
+
+void UCompanionCombatSubsystem::UpdatePoiseBurstStandby()
+{
+	if (!bPoiseBurstArmed || !CanShowPoiseBurst())
+	{
+		DisarmPoiseBurst();
+		return;
+	}
+	if (PoiseBurstTriggerTimer.IsValid()) { return; }
+	UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get();
+	const AActor* Alice = Executor->GetOwner();
+	const UAesirHealthComponent* Health = IsValid(Alice) ? Alice->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+	if (!Health || Health->IsDead())
+	{
+		DisarmPoiseBurst();
+		PoiseBurstStatus = PoiseBurstFailure(TEXT("COMPANION_DEAD"));
+		return;
+	}
+
+	const EAesirPoiseBurstPosition Position = Executor->UpdatePoiseBurstPosition(PoiseBurstBossState->GetOwner());
+	// Stopping a previous AI movement may synchronously close the encounter.
+	if (!bPoiseBurstArmed) { return; }
+	switch (Position)
+	{
+	case EAesirPoiseBurstPosition::Holding:
+		PoiseBurstStatus = LOCTEXT("BurstWaiting", "等待 Boss 破韧");
+		break;
+	case EAesirPoiseBurstPosition::Moving:
+		PoiseBurstStatus = LOCTEXT("BurstWaitingMoving", "等待 Boss 破韧 · 走位中");
+		break;
+	case EAesirPoiseBurstPosition::Unavailable:
+		PoiseBurstStatus = LOCTEXT("BurstWaitingUnpositioned", "等待 Boss 破韧 · 尚未就位");
+		break;
+	}
+}
+
+void UCompanionCombatSubsystem::HandlePoiseBurstBossState(EAesirCombatState, EAesirCombatState NewState)
+{
+	if (!bPoiseBurstArmed || NewState != EAesirCombatState::Stunned || PoiseBurstTriggerTimer.IsValid() ||
+		!CanShowPoiseBurst()) { return; }
+	const AActor* Boss = PoiseBurstBossState->GetOwner();
+	const UAesirPoiseComponent* Poise = Boss ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+	if (!Poise || !Poise->IsBroken()) { return; }
+
+	// Finish the Boss's state transition before asking the companion to enter its combat task.
+	PoiseBurstTriggerTimer = PoiseBurstWorld->GetTimerManager().SetTimerForNextTick(this, &UCompanionCombatSubsystem::TriggerPoiseBurst);
+}
+
+void UCompanionCombatSubsystem::TriggerPoiseBurst()
+{
+	if (!bPoiseBurstArmed) { return; }
+	DisarmPoiseBurst();
+	if (!CanShowPoiseBurst()) { return; }
+	UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get();
+	PoiseBurstDirectiveId = NewCombatId();
+	const FString DirectiveId = PoiseBurstDirectiveId;
+	PoiseBurstStatus = LOCTEXT("BurstTriggered", "破韧爆破 · 施放中");
+	PoiseBurstExecutionHandle = Executor->OnExecutionReported.AddUObject(this, &UCompanionCombatSubsystem::HandlePoiseBurstExecution);
+	if (!Executor->ExecutePoiseBurst(PoiseBurstBossState->GetOwner(), DirectiveId) && PoiseBurstDirectiveId == DirectiveId)
+	{
+		FinishPoiseBurst(PoiseBurstFailure(TEXT("GAS_EXECUTION_FAILED")));
+	}
+}
+
+void UCompanionCombatSubsystem::HandlePoiseBurstExecution(const CompanionCombat::FDirective& Directive,
+	const FString& Result, const FString& Reason)
+{
+	CompanionCombat::EReceiptResult Parsed;
+	if (!Directive.bLocalPoiseBurst || Directive.DirectiveId != PoiseBurstDirectiveId ||
+		!ParseResult(Result, Parsed) || !CompanionCombat::IsTerminal(Parsed)) { return; }
+	FinishPoiseBurst(Parsed == CompanionCombat::EReceiptResult::Executed
+		? LOCTEXT("BurstHit", "破韧爆破 · 已命中") : PoiseBurstFailure(Reason));
+}
+
+void UCompanionCombatSubsystem::FinishPoiseBurst(const FText& Status)
+{
+	if (UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get())
+	{
+		Executor->OnExecutionReported.Remove(PoiseBurstExecutionHandle);
+	}
+	PoiseBurstExecutionHandle.Reset();
+	PoiseBurstDirectiveId.Reset();
+	PoiseBurstStatus = Status;
+	DeferAutonomousBasicAttack();
+}
+
+void UCompanionCombatSubsystem::DeferAutonomousBasicAttack()
+{
+	if (const UWorld* World = PoiseBurstWorld.Get())
+	{
+		NextAutonomousAttackAt = World->GetTimeSeconds() + AutonomousAttackInterval;
+	}
+}
+
+void UCompanionCombatSubsystem::TryAutonomousBasicAttack(UAesirCompanionCombatComponent* Executor)
+{
+	if (!CanShowPoiseBurst() || Executor != PoiseBurstExecutor.Get() || bPoiseBurstArmed ||
+		!PoiseBurstDirectiveId.IsEmpty() || Executor->HasPendingCombatDirective()) { return; }
+
+	const UWorld* World = PoiseBurstWorld.Get();
+	if (World->GetTimeSeconds() < NextAutonomousAttackAt ||
+		(ActiveStep.IsValid() && ActiveStep->bPlayerCommand) ||
+		PendingSteps.ContainsByPredicate([](const TSharedPtr<FStep>& Step) { return Step->bPlayerCommand; }))
+	{
+		return;
+	}
+	const auto* Player = Cast<AAesirPlayerCharacter>(UGameplayStatics::GetPlayerPawn(World, 0));
+	AActor* Boss = PoiseBurstBossState->GetOwner();
+	const AActor* Alice = Executor->GetOwner();
+	if (!IsValid(Player) || Player->GetGASHealth() <= 0.0f || !IsValid(Boss) || !IsValid(Alice) ||
+		PoiseBurstBossState->IsInCombatState(EAesirCombatState::Attacking) ||
+		FVector::DistSquared2D(Alice->GetActorLocation(), Boss->GetActorLocation()) > FMath::Square(AutonomousEngageDistance))
+	{
+		return;
+	}
+	DeferAutonomousBasicAttack();
+	Executor->ExecuteAutonomousBasicAttack(Boss, NewCombatId());
 }
 
 bool UCompanionCombatSubsystem::IsLocalContextUsable() const
@@ -461,6 +722,11 @@ bool UCompanionCombatSubsystem::SendCombatMessage(const FString& Text)
 	Step->Text = Trimmed;
 	Step->bPlayerCommand = true;
 	PendingSteps.Add(Step);
+	DeferAutonomousBasicAttack();
+	if (UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get())
+	{
+		Executor->YieldAutonomousBasicAttack();
+	}
 	UE_LOG(LogAesirWarden, Display, TEXT("Companion combat submit queued: request=%s origin=player_command chars=%d queued=%d beginning=%d"),
 		*Step->RequestId, Trimmed.Len(), PendingSteps.Num(), bBeginning);
 	PumpSteps();
@@ -473,6 +739,11 @@ void UCompanionCombatSubsystem::PumpSteps()
 {
 	if (!bHasLease || bBeginning || bEnding || PendingControl.IsValid() || ActiveStep.IsValid() || UncertainStep.IsValid() ||
 		PendingSteps.IsEmpty() || !PendingReceipts.IsEmpty() || bReceiptBlocked || Executions.Num() >= MaxExecutions) { return; }
+	if (PendingSteps[0]->bPlayerCommand)
+	{
+		const UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get();
+		if (Executor && Executor->HasPendingAutonomousBasicAttack()) { return; }
+	}
 	ActiveStep = PendingSteps[0];
 	PendingSteps.RemoveAt(0);
 	SendStep(ActiveStep);
@@ -633,7 +904,7 @@ void UCompanionCombatSubsystem::CancelPendingWithReason(const FString& Reason)
 	ActiveStep.Reset(); UncertainStep.Reset(); PendingSteps.Empty();
 	if (UAesirCompanionCombatComponent* Executor = CombatComponent.Get())
 	{
-		Executor->ResetCombatContext(Reason);
+		Executor->ResetCombatContext(Reason, true);
 		if (!bEnding && !bBeginning) { Executor->SetCombatContext(Binding, HostileActor.Get(), ContextGeneration); }
 	}
 	NextHeartbeatAt = FPlatformTime::Seconds() + HeartbeatSeconds;
@@ -680,6 +951,7 @@ bool UCompanionCombatSubsystem::StageExecution(const CompanionCombat::FDirective
 void UCompanionCombatSubsystem::HandleExecutionReported(const CompanionCombat::FDirective& Directive,
 	const FString& Result, const FString& Reason)
 {
+	if (Directive.IsLocalBattleDirective()) { return; }
 	CompanionCombat::EReceiptResult Parsed;
 	if (!ParseResult(Result, Parsed) || !StageExecution(Directive, Parsed, Reason)) { return; }
 	PumpReceipts();
@@ -827,7 +1099,7 @@ void UCompanionCombatSubsystem::CloseLocal()
 	if (UAesirCompanionCombatComponent* Executor = CombatComponent.Get())
 	{
 		Executor->OnExecutionReported.Remove(ExecutionDelegateHandle);
-		Executor->ResetCombatContext(TEXT("ENCOUNTER_ENDED"));
+		Executor->ResetCombatContext(TEXT("ENCOUNTER_ENDED"), true);
 	}
 	CompanionActor.Reset(); HostileActor.Reset(); CombatComponent.Reset(); SessionWorld.Reset();
 	Binding = CompanionScoped::FBinding();
@@ -843,6 +1115,7 @@ void UCompanionCombatSubsystem::CloseLocal()
 
 void UCompanionCombatSubsystem::HandleWorldBeginTearDown(UWorld* World)
 {
+	if (World == PoiseBurstWorld.Get()) { EndLocalBossEncounter(); }
 	if (World == SessionWorld.Get()) { AbortCombatEncounter(TEXT("WORLD_CHANGED")); }
 }
 
@@ -851,3 +1124,5 @@ void UCompanionCombatSubsystem::ReportFailure(const FString& Error)
 	UE_LOG(LogAesirWarden, Warning, TEXT("%s"), *Error);
 	OnRequestFailed.Broadcast(Error);
 }
+
+#undef LOCTEXT_NAMESPACE

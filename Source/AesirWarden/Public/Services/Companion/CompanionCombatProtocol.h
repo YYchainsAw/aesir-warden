@@ -4,6 +4,7 @@
 #include "Services/Companion/CompanionScopedProtocol.h"
 
 class FJsonObject;
+class AActor;
 struct FCompanionChatReply;
 
 /** Pure scoped combat wire helpers. They never start abilities or perform HTTP. */
@@ -27,6 +28,12 @@ struct FDirective
 	int32 Priority = 0;
 	double ValidUntilSeconds = 0.0;
 	int64 ContextGeneration = 0;
+	// Native combat actions have no scoped service binding and must never produce wire receipts.
+	TWeakObjectPtr<AActor> LocalTarget;
+	bool bLocalPoiseBurst = false;
+	bool bLocalAutonomousAttack = false;
+
+	bool IsLocalBattleDirective() const { return bLocalPoiseBurst || bLocalAutonomousAttack; }
 };
 
 struct FReceipt

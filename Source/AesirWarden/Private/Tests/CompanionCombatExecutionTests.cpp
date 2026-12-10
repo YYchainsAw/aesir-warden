@@ -144,6 +144,14 @@ bool FCheckCompanionCombatDamage::Update()
 	}
 	if (!Case->bCancelled && !Case->bContextEnded)
 	{
+		if (Case->Directive.AbilityId == TEXT("ability.alice.explosion"))
+		{
+			const FAesirExplosionHUDStatus Status = Fixture.Executor->GetExplosionHUDStatus();
+			Case->Test->TestTrue(TEXT("The HUD reports cooldown after the explosion finishes"),
+				Status.State == EAesirExplosionHUDState::Cooldown);
+			Case->Test->TestTrue(TEXT("The remaining cooldown is positive"), Status.CooldownRemaining > 0.0f);
+			Case->Test->TestEqual(TEXT("The HUD reads the resource after the actual cast"), Status.Resource, 80.0f);
+		}
 		Case->Test->TestTrue(TEXT("Replaying the completed directive remains idempotent"), Fixture.Executor->ExecuteDirective(Case->Directive));
 		Case->Test->TestEqual(TEXT("A completed replay causes no additional damage"), Fixture.Health(), Case->ExpectedHealth);
 		Case->Test->TestEqual(TEXT("A completed replay creates no extra terminal receipt"), Fixture.Results.Num(), 2);
@@ -172,7 +180,17 @@ bool FCompanionCombatRealDamageTest::RunTest(const FString&)
 		Case->Directive = Case->Fixture->Directive(Source, bExplosion);
 		Case->ExpectedHealth = bExplosion ? 65.0f : 88.0f;
 		Case->ExpectedResource = bExplosion ? 80.0f : 100.0f;
+		if (bExplosion)
+		{
+			TestTrue(TEXT("The HUD reports ready before casting the explosion"),
+				Case->Fixture->Executor->GetExplosionHUDStatus().State == EAesirExplosionHUDState::Ready);
+		}
 		TestTrue(TEXT("Every published combat source can activate a supported real ability"), Case->Fixture->Executor->ExecuteDirective(Case->Directive));
+		if (bExplosion)
+		{
+			TestTrue(TEXT("The HUD reports casting during the explosion windup"),
+				Case->Fixture->Executor->GetExplosionHUDStatus().State == EAesirExplosionHUDState::Casting);
+		}
 		TestTrue(TEXT("Duplicate while winding up is consumed without another ability activation"), Case->Fixture->Executor->ExecuteDirective(Case->Directive));
 		TestEqual(TEXT("Accepted alone never claims damage before the GAS timer"), Case->Fixture->Health(), 100.0f);
 		ADD_LATENT_AUTOMATION_COMMAND(FCheckCompanionCombatDamage(Case));
@@ -241,7 +259,13 @@ bool FCompanionCombatGateTest::RunTest(const FString&)
 	State->SetCombatState(EAesirCombatState::Stunned);
 	Reject(Fixture.Directive(), TEXT("COMPANION_UNINTERRUPTIBLE"));
 	State->SetCombatState(EAesirCombatState::Idle);
-	Fixture.Companion->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirCompanionAttributeSet::GetResourceAttribute(), 0.0f);
+	UAbilitySystemComponent* CompanionASC = Fixture.Companion->GetAbilitySystemComponent();
+	CompanionASC->SetNumericAttributeBase(UAesirCompanionAttributeSet::GetResourceAttribute(), 20.0f);
+	TestTrue(TEXT("Exactly enough resource shows the explosion as ready"),
+		Fixture.Executor->GetExplosionHUDStatus().State == EAesirExplosionHUDState::Ready);
+	CompanionASC->SetNumericAttributeBase(UAesirCompanionAttributeSet::GetResourceAttribute(), 19.0f);
+	TestTrue(TEXT("The HUD distinguishes insufficient resource from cooldown"),
+		Fixture.Executor->GetExplosionHUDStatus().State == EAesirExplosionHUDState::InsufficientResource);
 	TestFalse(TEXT("An explosion cannot activate without enough resource"), Fixture.Executor->ExecuteDirective(Fixture.Directive(TEXT("player_command"), true)));
 	TestEqual(TEXT("Resource rejection is explicit"), Fixture.Reasons.Last(), FString(TEXT("INSUFFICIENT_RESOURCE")));
 	TestEqual(TEXT("Resource rejection never creates damage"), Fixture.Health(), 100.0f);
@@ -256,6 +280,9 @@ bool FCompanionCombatGateTest::RunTest(const FString&)
 		TestEqual(TEXT("The late phase rejection is explicit"), Fixture.Reasons.Last(), FString(TEXT("ENCOUNTER_NOT_ACTIVE")));
 		TestEqual(TEXT("Phase rejection never damages a target"), Fixture.Health(), 100.0f);
 	}
+	Fixture.Executor->ResetCombatContext(TEXT("ENCOUNTER_ENDED"));
+	TestTrue(TEXT("The HUD reports unavailable after the encounter context clears"),
+		Fixture.Executor->GetExplosionHUDStatus().State == EAesirExplosionHUDState::Unavailable);
 	return true;
 }
 

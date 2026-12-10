@@ -9,17 +9,45 @@
 #include "AesirCompanionCombatComponent.generated.h"
 
 class UAbilitySystemComponent;
+class AAesirCompanionCharacter;
 class UGameplayAbility;
 class UBrainComponent;
+class UBehaviorTreeComponent;
 class UAesirCompanionCombatAbility;
 class UAesirCombatStateComponent;
 class AAIController;
 class UPathFollowingComponent;
+class USoundBase;
 struct FPathFollowingResult;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnCompanionCombatExecution,
 	const CompanionCombat::FDirective&, const FString&, const FString&);
 DECLARE_MULTICAST_DELEGATE(FOnCompanionCombatPendingChanged);
+
+enum class EAesirExplosionHUDState : uint8
+{
+	Unavailable,
+	Ready,
+	Casting,
+	Cooldown,
+	InsufficientResource,
+	Blocked
+};
+
+enum class EAesirPoiseBurstPosition : uint8
+{
+	Holding,
+	Moving,
+	Unavailable
+};
+
+struct FAesirExplosionHUDStatus
+{
+	EAesirExplosionHUDState State = EAesirExplosionHUDState::Unavailable;
+	float Resource = 0.0f;
+	float MaxResource = 0.0f;
+	float CooldownRemaining = 0.0f;
+};
 
 /** Authoritative, bounded execution boundary for scoped companion combat directives. */
 UCLASS(ClassGroup=(Aesir), meta=(BlueprintSpawnableComponent))
@@ -34,12 +62,20 @@ public:
 	{
 		SetCombatContext(Binding, PrimaryHostile, LocalGeneration);
 	}
-	void ResetCombatContext(const FString& Reason = TEXT("CONTEXT_ENDED"));
+	void ResetCombatContext(const FString& Reason = TEXT("CONTEXT_ENDED"), bool bPreserveLocalDirective = false);
 	void EndEncounter(const FString& Reason = TEXT("ENCOUNTER_ENDED")) { ResetCombatContext(Reason); }
 	bool ExecuteDirective(const CompanionCombat::FDirective& Directive);
+	bool ExecutePoiseBurst(AActor* Target, const FString& DirectiveId);
+	void CancelPoiseBurst(const FString& DirectiveId, const FString& Reason);
+	EAesirPoiseBurstPosition UpdatePoiseBurstPosition(AActor* Target);
+	void StopPoiseBurstPosition();
+	bool IsMovingToPoiseBurstPosition() const;
+	bool ExecuteAutonomousBasicAttack(AActor* Target, const FString& DirectiveId);
+	void YieldAutonomousBasicAttack(bool bCancelActiveCast = false);
 	TMap<FString, FString> GetAbilityActionCatalog() const;
 	TMap<FString, FString> GetAbilityStates() const;
 	float GetResourcePercent() const;
+	FAesirExplosionHUDStatus GetExplosionHUDStatus() const;
 	bool IsExecutingCombatAbility() const { return bAbilityStarted; }
 	bool IsApproachingTarget() const { return bApproachingTarget; }
 	FOnCompanionCombatExecution OnExecutionReported;
@@ -47,8 +83,9 @@ public:
 	void SetBehaviorTreeRoutingEnabled(bool bEnabled);
 	bool IsBehaviorTreeRoutingEnabled() const { return bBehaviorTreeRoutingEnabled; }
 	bool HasPendingCombatDirective() const { return PendingDirective.IsSet(); }
+	bool HasPendingAutonomousBasicAttack() const { return PendingDirective.IsSet() && PendingDirective->bLocalAutonomousAttack; }
 	FString GetPendingCombatDirectiveId() const { return PendingDirective.IsSet() ? PendingDirective->DirectiveId : FString(); }
-	AActor* GetCombatTarget() const { return Hostile.Get(); }
+	AActor* GetCombatTarget() const;
 	bool StartPendingDirectiveFromBehaviorTree(const FString& DirectiveId);
 	void AbortBehaviorTreeDirective(const FString& DirectiveId, const FString& Reason);
 	bool GetCombatDirectiveResult(const FString& DirectiveId, FString& OutResult) const;
@@ -56,6 +93,7 @@ public:
 	// Called by the native GAS abilities, never by a remote payload or Blueprint event.
 	bool CanActivateCapturedAbility(const FString& AbilityId, FString& Failure) const;
 	bool BeginCapturedAbility(UAesirCompanionCombatAbility* Ability, FString& Failure);
+	void PlayAttackWindupSound(const UAesirCompanionCombatAbility& Ability) const;
 	bool ApplyCapturedDamage(UAesirCompanionCombatAbility* Ability, float Damage, FString& Failure);
 	void FinishCapturedAbility(UAesirCompanionCombatAbility* Ability, bool bExecuted, bool bWasCancelled, const FString& Failure);
 
@@ -73,6 +111,8 @@ private:
 	};
 	UAbilitySystemComponent* GetASC() const;
 	const UAesirCompanionCombatAbility* GetAbility(const FString& AbilityId) const;
+	AActor* GetDirectiveTarget(const CompanionCombat::FDirective& Directive) const;
+	bool ExecuteLocalBattleDirective(AActor* Target, const FString& DirectiveId, bool bPoiseBurst);
 	bool IsContextCurrent(const CompanionCombat::FDirective& Directive) const;
 	bool ValidateOwnerAndTarget(const CompanionCombat::FDirective& Directive, FString& Failure, bool bRequireReach = true) const;
 	bool ValidateCapturedAbility(const FString& AbilityId, FString& Failure, bool bRequireReach) const;
@@ -80,10 +120,16 @@ private:
 	bool StartPendingExecution();
 	void UpdateQueuedDirective();
 	void ClearBehaviorTreeExecution();
+	void ClearScopedCombatContext();
+	void CancelPendingDirective(const FString& DirectiveId, const FString& Reason);
 	bool BeginApproach(FString& Failure);
+	bool FindFiringPosition(const AAesirCompanionCharacter& Companion, const AActor& Target,
+		float Range, FVector& OutGoal) const;
+	void StopPoiseBurstMove();
 	void UpdateApproach();
 	void HandleApproachFinished(FAIRequestID RequestId, const FPathFollowingResult& Result);
 	void StopApproach();
+	void PlayAttackImpactFeedback(const UAesirCompanionCombatAbility& Ability, AActor& Target, float Damage) const;
 	void FinishPendingDirective(const FString& Result, const FString& Reason);
 	void PauseDefaultBehavior();
 	void Report(const CompanionCombat::FDirective& Directive, const FString& Result, const FString& Reason);
@@ -98,7 +144,7 @@ private:
 	bool bAbilityStarted = false;
 	bool bApplyingDamage = false;
 	FString DeferredResetReason;
-	FString DeferredBehaviorTreeAbortReason;
+	FString DeferredDirectiveCancellationReason;
 	bool bBehaviorTreeRoutingEnabled = false;
 	bool bWaitingForBehaviorTree = false;
 	bool bBehaviorTreeExecution = false;
@@ -108,11 +154,19 @@ private:
 	TMap<FString, FGameplayAbilitySpecHandle> AbilityHandles;
 	TMap<FString, double> Cooldowns;
 	TMap<FString, FRecord> Records;
+	TMap<FString, FRecord> LocalDirectiveRecords;
 	TWeakObjectPtr<UBrainComponent> PausedBrain;
 	bool bOwnsBrainPause = false;
 	bool bOwnsAttackState = false;
 	uint8 PreviousCombatState = 0;
 	FString CancellationReason;
+	TWeakObjectPtr<AAIController> PoiseBurstPositionController;
+	TWeakObjectPtr<UBehaviorTreeComponent> PoiseBurstPositionTree;
+	TWeakObjectPtr<UPathFollowingComponent> PoiseBurstPositionPath;
+	FAIRequestID PoiseBurstPositionMoveId = FAIRequestID::InvalidRequest;
+	FVector PoiseBurstPositionGoal = FVector::ZeroVector;
+	double PoiseBurstPositionMoveStartedAt = 0.0;
+	double PoiseBurstPositionNextPlanAt = 0.0;
 	TWeakObjectPtr<AAIController> ApproachController;
 	TWeakObjectPtr<UPathFollowingComponent> ApproachPathFollowing;
 	FAIRequestID ApproachRequestId = FAIRequestID::InvalidRequest;
@@ -122,4 +176,16 @@ private:
 	bool bApproachingTarget = false;
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat", meta = (ClampMin = "0.1", Units = "s"))
 	float MaxApproachDuration = 4.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat|Feedback")
+	TObjectPtr<USoundBase> BasicAttackWindupSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat|Feedback")
+	TObjectPtr<USoundBase> BasicAttackImpactSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat|Feedback")
+	TObjectPtr<USoundBase> ExplosionWindupSound;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat|Feedback")
+	TObjectPtr<USoundBase> ExplosionImpactSound;
 };

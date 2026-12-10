@@ -22,8 +22,10 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/Application/IInputProcessor.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Misc/ConfigCacheIni.h"
 #include "UI/AesirCompanionChatWidget.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
+#include "Services/Companion/CompanionCombatSubsystem.h"
 
 namespace
 {
@@ -124,6 +126,32 @@ void AAesirCombatPrototypePlayerController::SetupInputComponent()
 		{
 			InputComponent->BindKey(EKeys::T, IE_Pressed, this,
 				&AAesirCombatPrototypePlayerController::ToggleCompanionChat);
+		}
+		FString PoiseBurstKeyName;
+		if (GConfig && GConfig->GetString(TEXT("Aesir.Companion"), TEXT("PoiseBurstKey"), PoiseBurstKeyName, GGameIni))
+		{
+			const FKey ConfiguredKey{FName(*PoiseBurstKeyName)};
+			if (ConfiguredKey.IsValid()) { CompanionPoiseBurstKey = ConfiguredKey; }
+		}
+		if (InputComponent)
+		{
+			InputComponent->BindKey(CompanionPoiseBurstKey, IE_Pressed, this,
+				&AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst);
+		}
+	}
+}
+
+void AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst()
+{
+	if (IsCompanionChatOpen() || bOwnsResultInputLocks)
+	{
+		return;
+	}
+	if (UGameInstance* Instance = GetGameInstance())
+	{
+		if (UCompanionCombatSubsystem* Combat = Instance->GetSubsystem<UCompanionCombatSubsystem>())
+		{
+			Combat->TogglePoiseBurst();
 		}
 	}
 }
