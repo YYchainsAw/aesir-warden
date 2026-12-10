@@ -24,6 +24,10 @@ public:
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
 	UAesirCompanionCombatComponent* GetCompanionCombatComponent() const { return CompanionCombat; }
 	bool GetCombatAnimation(const FString& AbilityId, UAnimMontage*& OutMontage, float& OutPlayRate) const;
+	void StopCosmeticAnimationForAttack();
+
+	UFUNCTION(BlueprintCallable, BlueprintPure = false, Category = "Aesir|Companion|Combat Animation")
+	void ReadLocomotionAnimationState(float& Speed, float& TurnLean, float& SlopePitch, bool& bMoving, bool& bInAir) const;
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion")
 	FName GetCompanionId() const
@@ -32,6 +36,7 @@ public:
 	}
 protected:
 	virtual void BeginPlay() override;
+	virtual void Landed(const FHitResult& Hit) override;
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly,
 	Category = "Aesir|Companion",
@@ -46,6 +51,15 @@ protected:
 	float BasicAttackPlayRate = 1.0f;
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Aesir|Companion|Combat Animation", meta = (ClampMin = "0.1"))
 	float ExplosionPlayRate = 1.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat Animation")
+	TObjectPtr<UAnimMontage> HitReactionMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat Animation")
+	TObjectPtr<UAnimMontage> LandingMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat Animation")
+	TObjectPtr<UAnimMontage> DeathMontage;
 public:	
 	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
@@ -60,6 +74,7 @@ private:
 	TObjectPtr<UAesirCompanionCombatComponent> CompanionCombat;
 	TWeakObjectPtr<UAesirHealthComponent> LinkedHealth;
 	bool bSynchronizingHealth = false;
+	void PlayCosmeticAnimation(UAnimMontage* Montage);
 	void HandleGASHealthChanged(const FOnAttributeChangeData& Data);
 	UFUNCTION()
 	void HandleLegacyHealthChanged(float CurrentHealth, float MaxHealth, float Delta);

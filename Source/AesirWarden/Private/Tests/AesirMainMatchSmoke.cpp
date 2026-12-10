@@ -14,6 +14,7 @@
 #include "BrainComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
@@ -349,6 +350,26 @@ private:
 		if (!Director->BeginBossCombat(Boss) || Director->GetFlowState() != EAesirLevelFlowState::BossCombat)
 		{
 			return Finish(TEXT("Main cannot begin the designated Boss encounter."));
+		}
+		if (FParse::Param(FCommandLine::Get(), TEXT("AesirGuardFeedbackProbe")))
+		{
+			UAesirCombatFeedbackSubsystem* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
+			APawn* Defender = Controller->GetPawn();
+			if (!Feedback || !Defender)
+			{
+				return Finish(TEXT("Guard feedback requires the local pawn and combat feedback subsystem."));
+			}
+
+			// Send both resolved outcomes because a live spar may never land a blockable attack on the held shield.
+			FAesirCombatImpactEvent Event;
+			Event.Attacker = Boss;
+			Event.Target = Defender;
+			Event.ImpactLocation = Defender->GetActorLocation() + FVector(0.0, 0.0, 70.0);
+			Event.ImpactNormal = (Boss->GetActorLocation() - Defender->GetActorLocation()).GetSafeNormal();
+			Event.ImpactType = EAesirCombatImpactType::Blocked;
+			Feedback->TriggerCombatImpact(Event);
+			Event.ImpactType = EAesirCombatImpactType::PerfectGuard;
+			Feedback->TriggerCombatImpact(Event);
 		}
 		CombatFrameTimes.Reset();
 		CombatFrameTimes.Add(FApp::GetDeltaTime());

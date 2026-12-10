@@ -93,6 +93,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FCompanionRecoveryLifecycleTest,
 void FCompanionRecoveryLifecycleTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
 {
 	for (const TCHAR* Name : {TEXT("LiveAcknowledgementPersistsRemoval"), TEXT("SuspendCancelsTransportAndPreservesFacts"),
+		TEXT("DetachedAcknowledgementAfterSuspend"), TEXT("DetachedAcknowledgementAfterScopeSwitch"),
 		TEXT("UnknownGenerationCannotBeUpgraded"), TEXT("ForeignScopeCannotCaptureOrAcknowledge"),
 		TEXT("CurrentEncounterDefersHistoricalArchive"), TEXT("StaleGenerationHeld"),
 		TEXT("RetentionLimitPreservesEvidence"), TEXT("FutureClockPreservesEvidence"),
@@ -138,6 +139,58 @@ bool FCompanionRecoveryLifecycleTest::RunTest(const FString& Case)
 		CompanionRecovery::FReceiptOutbox Restarted;
 		TestTrue(TEXT("A fresh client opens the same journal"), Restarted.Open(F.Directory, F.Origin, F.Binding, Error));
 		TestTrue(TEXT("Confirmed removal survives a client restart"), Restarted.GetItems().IsEmpty());
+	}
+	else if (Case == TEXT("DetachedAcknowledgementAfterSuspend") || Case == TEXT("DetachedAcknowledgementAfterScopeSwitch"))
+	{
+		if (!TestTrue(TEXT("Capture execution before the live sender detaches"), F.Capture())) { return false; }
+		const FString OriginalPath = Recovery->Outbox.GetFilePath();
+		const FString OriginalBytes = F.Read(OriginalPath);
+		if (!TestFalse(TEXT("The original pending execution is persisted"), OriginalBytes.IsEmpty())) { return false; }
+
+		Recovery->SuspendSession();
+		const bool bSwitchScope = Case == TEXT("DetachedAcknowledgementAfterScopeSwitch");
+		auto OtherBinding = F.Binding;
+		OtherBinding.SaveId = TEXT("dddddddd-dddd-4ddd-8ddd-dddddddddddd");
+		FString OtherPath;
+		FString OtherBytes;
+		if (bSwitchScope)
+		{
+			Recovery->CurrentBinding = OtherBinding;
+			Recovery->ServiceOrigin = F.Origin;
+			if (!TestTrue(TEXT("Reopen recovery under a different save"),
+					Recovery->Outbox.Open(F.Directory, F.Origin, OtherBinding, Error))) { return false; }
+			Recovery->bSessionActive = true;
+			if (!TestTrue(TEXT("Stage an independent execution with the same receipt identity in the active save"),
+					Recovery->Outbox.Stage(OtherBinding, F.Receipt, F.LiveId, F.Generation, Error))) { return false; }
+			OtherPath = Recovery->Outbox.GetFilePath();
+			OtherBytes = F.Read(OtherPath);
+			TestNotEqual(TEXT("The other save has its own journal"), OtherPath, OriginalPath);
+			if (!TestFalse(TEXT("The other execution is persisted"), OtherBytes.IsEmpty())) { return false; }
+		}
+
+		auto WrongBinding = F.Binding;
+		WrongBinding.RunBindingId = TEXT("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
+		auto WrongReceipt = F.Receipt;
+		++WrongReceipt.Sequence;
+		Recovery->ConfirmDetachedExecution(WrongBinding, F.Origin, F.Receipt);
+		Recovery->ConfirmDetachedExecution(F.Binding, F.Origin, WrongReceipt);
+		Recovery->ConfirmDetachedExecution(F.Binding, TEXT("https://other.example.test"), F.Receipt);
+		TestEqual(TEXT("A mismatched late acknowledgement preserves the original pending execution"),
+			F.Read(OriginalPath), OriginalBytes);
+
+		Recovery->ConfirmDetachedExecution(F.Binding, F.Origin, F.Receipt);
+		CompanionRecovery::FReceiptOutbox Restarted;
+		if (!TestTrue(TEXT("Reopen the original journal after its late acknowledgement"),
+				Restarted.Open(F.Directory, F.Origin, F.Binding, Error))) { return false; }
+		TestTrue(TEXT("The exact acknowledgement durably removes the original execution"), Restarted.GetItems().IsEmpty());
+		TestEqual(TEXT("The acknowledgement preserves whether recovery is active"), Recovery->bSessionActive, bSwitchScope);
+		TestFalse(TEXT("A detached acknowledgement starts no recovery transport"), Recovery->ActiveRequest.IsValid());
+		if (bSwitchScope)
+		{
+			TestEqual(TEXT("The other save remains active"), Recovery->CurrentBinding.SaveId, OtherBinding.SaveId);
+			TestEqual(TEXT("The execution in the active save remains pending"), Recovery->GetPendingReceiptCount(), 1);
+			TestEqual(TEXT("The active save's journal is unchanged"), F.Read(OtherPath), OtherBytes);
+		}
 	}
 	else if (Case == TEXT("SuspendCancelsTransportAndPreservesFacts"))
 	{

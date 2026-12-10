@@ -15,6 +15,9 @@
 #include "Combat/AesirCombatStateComponent.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Combat/AesirPoiseComponent.h"
+#include "Combat/AesirCombatVFXSubsystem.h"
+#include "Engine/World.h"
+#include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Components/PointLightComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -258,6 +261,7 @@ void AAesirEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 	TelegraphStartedHandle.Reset();
 	TelegraphEndedHandle.Reset();
+	HandleAttackTelegraphEnded();
 	if (UPointLightComponent* Light = TelegraphLight.Get(); IsValid(Light))
 	{
 		Light->DestroyComponent();
@@ -323,8 +327,26 @@ void AAesirEnemyCharacter::HandleAttackTelegraphStarted(
 	EAesirAttackType AttackType,
 	EAesirGuardInteraction GuardInteraction)
 {
+	if (IsDead())
+	{
+		return;
+	}
+
+	if (UWorld* World = GetWorld(); World && (AttackType == EAesirAttackType::Heavy ||
+		GuardInteraction != EAesirGuardInteraction::Blockable))
+	{
+		const AAesirCombatPrototypeGameMode* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+		if (Mode && Mode->GetMatchBoss() == this && Mode->GetMatchResult() == EAesirMatchResult::None)
+		{
+			if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+			{
+				VFX->StartBossWarning(this, GuardInteraction == EAesirGuardInteraction::Unblockable);
+			}
+		}
+	}
+
 	UPointLightComponent* Light = TelegraphLight.Get();
-	if (!IsValid(Light) || IsDead())
+	if (!IsValid(Light))
 	{
 		return;
 	}
@@ -356,6 +378,13 @@ void AAesirEnemyCharacter::HandleAttackTelegraphStarted(
 
 void AAesirEnemyCharacter::HandleAttackTelegraphEnded()
 {
+	if (UWorld* World = GetWorld())
+	{
+		if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		{
+			VFX->StopBossWarning(this);
+		}
+	}
 	if (UPointLightComponent* Light = TelegraphLight.Get(); IsValid(Light))
 	{
 		Light->SetVisibility(false);

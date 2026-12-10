@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026 YYchainsAw. All rights reserved. Third-party assets belong to their respective owners.
+// Copyright (c) 2026 YYchainsAw. All rights reserved. Third-party assets belong to their respective owners.
 
 #pragma once
 
@@ -10,6 +10,7 @@
 #include "AesirLevelFlowDirector.generated.h"
 
 class ACameraActor;
+class AAesirBossDropGate;
 class ALevelSequenceActor;
 class APawn;
 class APlayerController;
@@ -56,6 +57,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Level Flow|Combat")
 	void EndBossCombat(bool bReturnToExploration = true);
 
+	/** Returns the current encounter boss during BossCombat. */
+	AActor* GetActiveEncounterBoss() const;
+
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Level Flow")
 	FAesirLevelFlowStateChanged OnFlowStateChanged;
 
@@ -98,6 +102,10 @@ protected:
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Aesir|Level Flow|Scene")
 	TObjectPtr<ALevelSequenceActor> OpeningSequenceActor;
 
+	/** Optional post-opening and retry start. Marker origin is the player capsule center. */
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Aesir|Level Flow|Scene")
+	TSoftObjectPtr<AActor> GameplayStartMarker;
+
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Aesir|Level Flow|UI")
 	TSubclassOf<UUserWidget> MainMenuWidgetClass;
 
@@ -135,6 +143,13 @@ protected:
 
 private:
 	friend class UAesirStartMenuEditorLibrary;
+	friend class AAesirBossDropGate;
+
+	bool BeginBossIntro(AAesirBossDropGate& Gate);
+	bool CompleteBossIntro(const AAesirBossDropGate& Gate, AActor* Boss);
+	void CancelBossIntro(const AAesirBossDropGate& Gate);
+	bool StartBossCombat(AActor* PrimaryHostile);
+	void RestoreBossIntroGameplay();
 
 	void TryInitializeFlow();
 	void RecoverMainMenuAfterOpeningFailure();
@@ -146,8 +161,10 @@ private:
 	void RestoreGameplayHUD();
 	bool RefreshPlayerReferences();
 	void SetFlowState(EAesirLevelFlowState NewState);
+	void ShowEncounterGuide(EAesirLevelFlowState Phase);
 	void AcquireInputLocks();
 	void ReleaseInputLocks();
+	void ApplyGameplayStartMarker();
 	void BeginGameplayCameraHandoff();
 	void PlayOpeningSequenceOrHandoff();
 	void CompleteGameplayCameraHandoff();
@@ -178,12 +195,14 @@ private:
 	FTimerHandle CompanionHandoffTimer;
 	FTimerHandle RetryStreamingTimerHandle;
 	TWeakObjectPtr<AActor> EncounterBoss;
+	TWeakObjectPtr<AAesirBossDropGate> ActiveBossDropGate;
 	double InitializationStartedAt = 0.0;
 	double GameplayStreamingStartedAt = 0.0;
 	bool bInitialized = false;
 	bool bOwnsLevelFlow = false;
 	bool bOwnsInputLocks = false;
 	bool bCameraHandoffStarted = false;
+	bool bGameplayStartProcessed = false;
 	bool bOpeningPresentationPending = false;
 	bool bWaitingForGameplayStreaming = false;
 	bool bMenuFocusInitialized = false;

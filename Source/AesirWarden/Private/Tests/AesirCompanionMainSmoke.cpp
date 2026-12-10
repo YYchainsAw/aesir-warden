@@ -10,6 +10,8 @@
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/ProgressBar.h"
+#include "Components/TextBlock.h"
 #include "Containers/Ticker.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -18,15 +20,20 @@
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "GameFramework/Character.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformTime.h"
+#include "Misc/Guid.h"
+#include "Misc/Paths.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "Services/Companion/CompanionCombatSubsystem.h"
 #include "Services/Companion/CompanionRecoverySubsystem.h"
 #include "Tags/AesirGameplayTags.h"
 #include "Tests/AesirCompanionSmokeHelpers.h"
+#include "UI/AesirCombatHUDWidget.h"
 #include "UI/AesirMainMenuWidget.h"
+#include "UnrealClient.h"
 #include "UObject/Package.h"
 
 namespace AesirCompanionMainSmoke
@@ -92,6 +99,23 @@ private:
 		}
 		FPlatformMisc::RequestExitWithStatus(false, Error ? 1 : 0);
 		return false;
+	}
+
+	bool ShowsCombatHUD(AActor* Boss, const TCHAR* ExpectedState, float ResourcePercent) const
+	{
+		TArray<UUserWidget*> Widgets;
+		UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World.Get(), Widgets, UAesirCombatHUDWidget::StaticClass(), true);
+		UAesirCombatHUDWidget* HUD = Widgets.Num() == 1 ? Cast<UAesirCombatHUDWidget>(Widgets[0]) : nullptr;
+		if (!HUD || !HUD->IsInViewport() || !HUD->IsVisible() || HUD->GetDisplayedBoss() != Boss)
+		{
+			return false;
+		}
+		const UWidget* AlicePanel = HUD->GetWidgetFromName(TEXT("AliceCombatPanel"));
+		const UTextBlock* State = Cast<UTextBlock>(HUD->GetWidgetFromName(TEXT("Txt_AliceBurstState")));
+		const UProgressBar* Resource = Cast<UProgressBar>(HUD->GetWidgetFromName(TEXT("PB_AliceResource")));
+		return AlicePanel && AlicePanel->IsVisible() && State && State->IsVisible() && Resource && Resource->IsVisible() &&
+			State->GetText().ToString().Contains(ExpectedState) &&
+			FMath::IsNearlyEqual(Resource->GetPercent(), ResourcePercent * 0.01f, 0.01f);
 	}
 
 	bool Tick(float)
@@ -275,15 +299,17 @@ private:
 		}
 		case EStage::CombatSetup:
 		{
-			if (Now - StageStartedAt > 12.0)
-			{
-				return Finish(TEXT("Timed out waiting for companion combat encounter binding."));
-			}
+			const double Wait = Now - StageStartedAt;
 			const TMap<FString, FString> States = AliceCombat->GetAbilityStates();
-			if (!Combat->IsEncounterActive() || States.FindRef(TEXT("ability.alice.basic_attack")) != TEXT("ready") || Now - StageStartedAt < 0.8)
+			if (!Combat->IsEncounterActive() || States.FindRef(TEXT("ability.alice.basic_attack")) != TEXT("ready") || Wait < 0.8)
 			{
-				return true;
+				return Wait > 12.0 ? Finish(TEXT("Timed out waiting for companion combat encounter binding.")) : true;
 			}
+			if (!ShowsCombatHUD(Boss, TEXT("就绪"), AliceCombat->GetResourcePercent()))
+			{
+				return Wait > 12.0 ? Finish(TEXT("The viewport HUD did not bind the actual boss and show Alice ready.")) : true;
+			}
+			UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_MAIN_SMOKE_HUD_READY_OK"));
 			BossHpBeforeStep = ReadActorGasHealth(Boss);
 			if (!Chat->SendChatMessage(TEXT("艾莉，普攻")))
 			{
@@ -355,7 +381,26 @@ private:
 		}
 		case EStage::CooldownReject:
 		{
-			if (Now - StageStartedAt < 2.5) { return true; }
+			const double Wait = Now - StageStartedAt;
+			if (!bCooldownHUDVerified)
+			{
+				// Cooldown starts at activation, so sample the HUD before waiting for the receipt.
+				if (Wait < 0.12) { return true; }
+				const float ResourcePercent = AliceCombat->GetResourcePercent();
+				if (!ShowsCombatHUD(Boss, TEXT("冷却"), ResourcePercent))
+				{
+					return Wait < 0.7 ? true : Finish(TEXT("The viewport HUD did not display Alice cooldown and spent resource."));
+				}
+				bCooldownHUDVerified = true;
+				UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_MAIN_SMOKE_HUD_COOLDOWN_OK: resource_ratio=%.3f"), ResourcePercent * 0.01f);
+				const FString ScreenshotDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Verification"));
+				if (IFileManager::Get().MakeDirectory(*ScreenshotDir, true))
+				{
+					CooldownScreenshot = ScreenshotDir / (TEXT("AliceCooldown-") + FGuid::NewGuid().ToString(EGuidFormats::Digits) + TEXT(".png"));
+					FScreenshotRequest::RequestScreenshot(CooldownScreenshot, true, false);
+				}
+			}
+			if (Wait < 2.5) { return true; }
 			const float BossHpNow = ReadActorGasHealth(Boss);
 			const float ResNow = AliceCombat->GetResourcePercent();
 			if (BossHpNow < BossHpBeforeStep - 0.1f || ResNow < ResourceBeforeCooldown - 0.1f)
@@ -363,6 +408,10 @@ private:
 				return Finish(TEXT("Cooldown check unexpectedly dealt damage or spent resource."));
 			}
 			UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_MAIN_SMOKE_COOLDOWN_OK"));
+			if (!CooldownScreenshot.IsEmpty() && IFileManager::Get().FileSize(*CooldownScreenshot) > 0)
+			{
+				UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_MAIN_SMOKE_HUD_SCREENSHOT: %s"), *CooldownScreenshot);
+			}
 			Director->EndBossCombat(true);
 			Combat->EndCombatEncounter();
 			SetStage(EStage::Cleanup);
@@ -405,8 +454,10 @@ private:
 	float BasicDamageDealt = 0.0f;
 	float BurstDamageDealt = 0.0f;
 	float BurstResourceSpent = 0.0f;
+	FString CooldownScreenshot;
 	int32 PendingReceiptsAtEnd = -1;
 	bool bSkippedOpening = false;
+	bool bCooldownHUDVerified = false;
 	bool bFinished = false;
 };
 

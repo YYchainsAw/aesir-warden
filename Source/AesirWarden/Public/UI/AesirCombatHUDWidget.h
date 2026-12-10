@@ -9,11 +9,14 @@
 #include "AesirCombatHUDWidget.generated.h"
 
 class UAbilitySystemComponent;
+class AAesirLevelFlowDirector;
 class UAesirCombatComponent;
+class UBorder;
 class UHorizontalBox;
 class UProgressBar;
 class UTextBlock;
 class UTexture2D;
+enum class EAesirExplosionHUDState : uint8;
 class UWidgetTree;
 struct FOnAttributeChangeData;
 enum class EAesirAttackType : uint8;
@@ -100,13 +103,14 @@ protected:
 
 private:
 	void ResolveWidgets();
-	void EnsureOverlayLabels();
+	void EnsureCombatReadouts();
 	void BindPlayer(APawn* Pawn);
 	void BindBoss(AActor* Boss);
 	void UnbindPlayer();
 	void UnbindBoss();
 	void RefreshPlayerVitals();
 	void RefreshBossVitals();
+	void RefreshAliceStatus();
 	void RebuildAbilitySlots();
 	void RefreshAbilitySlots();
 	void HandlePlayerAttributeChanged(const FOnAttributeChangeData& Data);
@@ -121,10 +125,13 @@ private:
 	TWeakObjectPtr<UAesirCombatComponent> BossCombat;
 	TWeakObjectPtr<AActor> PinnedBoss;
 	TWeakObjectPtr<AActor> DisplayedBoss;
+	TWeakObjectPtr<AAesirLevelFlowDirector> FlowDirector;
 	FText PinnedBossName;
 	bool bBossPinned = false;
 	bool bHealthInitialized = false;
 	bool bAbilitySlotsBuilt = false;
+	float LastHealth = -1.0f;
+	float LastMaxHealth = -1.0f;
 	float LastHealthRatio = 0.0f;
 	float HealthTrailRatio = 0.0f;
 	float HealthTrailDelay = 0.0f;
@@ -164,6 +171,24 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UHorizontalBox> AbilityPanel;
 
+	struct FAbilitySlot
+	{
+		TWeakObjectPtr<UProgressBar> Shade;
+		TWeakObjectPtr<UTextBlock> Time;
+		int32 DisplayedSeconds = 0;
+	};
+	TArray<FAbilitySlot> AbilitySlots;
+
+	TWeakObjectPtr<UBorder> BossTelegraphPanel;
 	TWeakObjectPtr<UTextBlock> BossTelegraphText;
 	TWeakObjectPtr<UTextBlock> CombatCalloutText;
+	TWeakObjectPtr<UBorder> AlicePanel;
+	TWeakObjectPtr<UTextBlock> AliceBurstText;
+	TWeakObjectPtr<UTextBlock> AlicePoiseBurstText;
+	TWeakObjectPtr<UProgressBar> AliceResourceBar;
+	TWeakObjectPtr<UTextBlock> AliceResourceText;
+	TOptional<EAesirExplosionHUDState> DisplayedAliceState;
+	int32 DisplayedAliceCooldown = 0;
+	int32 DisplayedAliceResource = INDEX_NONE;
+	int32 DisplayedAliceMaxResource = INDEX_NONE;
 };

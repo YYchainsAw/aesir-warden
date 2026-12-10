@@ -6,6 +6,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Framework/Flow/AesirLevelFlowTypes.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
+#include "InputCoreTypes.h"
 #include "AesirCombatPrototypePlayerController.generated.h"
 
 
@@ -28,6 +29,7 @@ class AAesirCombatPrototypePlayerController : public APlayerController
 
 public:
 	bool IsCompanionChatOpen() const;
+	const FKey& GetCompanionPoiseBurstKey() const { return CompanionPoiseBurstKey; }
 
 	UFUNCTION(BlueprintCallable, Category = "UI|Companion Chat")
 	void CloseCompanionChat();
@@ -45,6 +47,9 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "UI|Companion Chat")
 	TSubclassOf<UUserWidget> CompanionChatWidgetClass;
+
+	/** Press once to arm Alice's burst on the next Boss poise break, again to cancel. */
+	FKey CompanionPoiseBurstKey = EKeys::V;
 	
 	/** Input Mapping Contexts */
 	UPROPERTY(EditAnywhere, Category ="Input|Input Mappings")
@@ -80,6 +85,7 @@ protected:
 
 private:
 	void ToggleCompanionChat();
+	void ToggleCompanionPoiseBurst();
 
 	void SetCompanionChatOpen(bool bOpen, bool bRestoreGameplay = true);
 	bool CanOpenCompanionChat() const;

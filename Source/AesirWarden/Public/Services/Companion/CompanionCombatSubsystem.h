@@ -1,11 +1,13 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Combat/AesirCombatStateComponent.h"
 #include "Containers/Ticker.h"
 #include "HttpFwd.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "Services/Companion/CompanionCombatProtocol.h"
 #include "Subsystems/GameInstanceSubsystem.h"
+#include "TimerManager.h"
 #include "CompanionCombatSubsystem.generated.h"
 
 class AAesirCompanionCharacter;
@@ -45,6 +47,16 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion Combat")
 	bool IsEncounterActive() const { return bHasLease; }
+
+	/** Read-only view of the executor for the confirmed encounter in the current world. */
+	const UAesirCompanionCombatComponent* GetActiveCombatComponent() const;
+
+	void BeginLocalBossEncounter(AActor* Boss);
+	void EndLocalBossEncounter();
+	void TogglePoiseBurst();
+	bool CanShowPoiseBurst() const;
+	FText GetPoiseBurstStatus() const;
+	void TryAutonomousBasicAttack(UAesirCompanionCombatComponent* Executor);
 
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Companion Combat")
 	FOnCompanionChatReply OnReplyReceived;
@@ -98,7 +110,7 @@ private:
 	bool IsLocalContextUsable() const;
 	bool BuildWorldContext(TSharedRef<FJsonObject>& OutWorld, FString& OutSnapshotId) const;
 	FHttpRequestPtr MakeRequest(const FString& Path, const TSharedPtr<FJsonObject>& Body) const;
-	bool ReadResponse(FHttpResponsePtr Response, bool bSucceeded, TSharedPtr<FJsonObject>& OutRoot, FString& Error) const;
+	static bool ReadResponse(FHttpResponsePtr Response, bool bSucceeded, TSharedPtr<FJsonObject>& OutRoot, FString& Error);
 	bool SendControl();
 	void PumpSteps();
 	void SendStep(TSharedPtr<FStep> Step);
@@ -113,6 +125,25 @@ private:
 	void CloseLocal();
 	void HandleWorldBeginTearDown(UWorld* World);
 	void ReportFailure(const FString& Error);
+	void DeferAutonomousBasicAttack();
+	void DisarmPoiseBurst();
+	void UpdatePoiseBurstStandby();
+	void TriggerPoiseBurst();
+	void FinishPoiseBurst(const FText& Status);
+	void HandlePoiseBurstExecution(const CompanionCombat::FDirective& Directive, const FString& Result, const FString& Reason);
+	UFUNCTION()
+	void HandlePoiseBurstBossState(EAesirCombatState PreviousState, EAesirCombatState NewState);
+
+	TWeakObjectPtr<UWorld> PoiseBurstWorld;
+	TWeakObjectPtr<UAesirCombatStateComponent> PoiseBurstBossState;
+	TWeakObjectPtr<UAesirCompanionCombatComponent> PoiseBurstExecutor;
+	FTimerHandle PoiseBurstTriggerTimer;
+	FTimerHandle PoiseBurstStandbyTimer;
+	FDelegateHandle PoiseBurstExecutionHandle;
+	FString PoiseBurstDirectiveId;
+	FText PoiseBurstStatus;
+	bool bPoiseBurstArmed = false;
+	double NextAutonomousAttackAt = 0.0;
 
 	CompanionScoped::FBinding Binding;
 	FString ServiceBaseUrl;

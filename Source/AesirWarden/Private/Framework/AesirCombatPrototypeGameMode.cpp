@@ -13,6 +13,8 @@
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
+#include "Framework/Flow/AesirBossEntrance.h"
+#include "Framework/Flow/AesirBossDropGate.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -83,6 +85,38 @@ void AAesirCombatPrototypeGameMode::DiscoverTaggedBoss()
 	if (Candidate) RegisterMatchBoss(Candidate);
 }
 
+bool AAesirCombatPrototypeGameMode::HasBossEntrance() const
+{
+	return BossEntrance.IsValid();
+}
+
+bool AAesirCombatPrototypeGameMode::RegisterBossEntrance(AAesirBossEntrance& Entrance)
+{
+	if (BossEntrance.IsValid() && BossEntrance.Get() != &Entrance)
+	{
+		UE_LOG(LogAesirWarden, Warning, TEXT("Ignoring duplicate boss entrance: %s"), *Entrance.GetPathName());
+		return false;
+	}
+	BossEntrance = &Entrance;
+	return true;
+}
+
+void AAesirCombatPrototypeGameMode::UnregisterBossEntrance(const AAesirBossEntrance& Entrance)
+{
+	if (BossEntrance.Get() == &Entrance)
+	{
+		BossEntrance.Reset();
+	}
+}
+
+void AAesirCombatPrototypeGameMode::HandleBossEntranceOverlap(const AAesirBossEntrance& Entrance, const APawn& Player)
+{
+	if (BossEntrance.Get() == &Entrance && UGameplayStatics::GetPlayerPawn(this, 0) == &Player)
+	{
+		MonitorBossEncounter();
+	}
+}
+
 void AAesirCombatPrototypeGameMode::MonitorBossEncounter()
 {
 	if (MatchResult != EAesirMatchResult::None) return;
@@ -97,10 +131,27 @@ void AAesirCombatPrototypeGameMode::MonitorBossEncounter()
 	if (!Boss || !TargetHealth || TargetHealth->IsDead()) return;
 	const bool bBossDamaged = TargetHealth->GetCurrentHealth() < LastBossHealth;
 	LastBossHealth = TargetHealth->GetCurrentHealth();
-	// Only damage to the objective starts the compatibility handoff. Damage
-	// from an unrelated nearby enemy must not start the Boss encounter.
-	if (Flow->GetFlowState() == EAesirLevelFlowState::Exploration && bBossDamaged)
+	if (Flow->GetFlowState() != EAesirLevelFlowState::Exploration) return;
+
+	for (TActorIterator<AAesirBossDropGate> It(GetWorld()); It; ++It)
+	{
+		if (It->IsConfigured()) return;
+	}
+
+	if (AAesirBossEntrance* Entrance = BossEntrance.Get())
+	{
+		// The monitor also catches a player already inside when Exploration or the objective becomes ready.
+		// Authored encounters always wait for the registered player's body to cross the entrance.
+		const UAesirHealthComponent* CurrentPlayerHealth = PlayerHealth.Get();
+		if (IsMatchPlayer(Player) && CurrentPlayerHealth && !CurrentPlayerHealth->IsDead())
+		{
+			Entrance->TryOpen(*Flow, *Player, *Boss);
+		}
+	}
+	else if (bBossDamaged)
+	{
 		Flow->BeginBossCombat(Boss);
+	}
 }
 
 void AAesirCombatPrototypeGameMode::HandlePlayerDeath(AController*, AActor*)

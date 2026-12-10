@@ -24,6 +24,7 @@ class AESIRWARDEN_API FReceiptOutbox
 public:
 	bool Open(const FString& Directory, const FString& Origin, const CompanionScoped::FBinding& Scope, FString& Error);
 	void Close();
+	bool MatchesPartition(const FString& Origin, const CompanionScoped::FBinding& Scope) const;
 	bool Stage(const CompanionScoped::FBinding& Binding, const CompanionCombat::FReceipt& Receipt,
 		const FString& LiveRequestId, const FString& SaveGeneration, FString& Error);
 	bool Acknowledge(const CompanionScoped::FBinding& Binding, const CompanionCombat::FReceipt& Receipt, FString& Error);

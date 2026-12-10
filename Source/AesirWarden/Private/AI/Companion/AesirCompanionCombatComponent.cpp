@@ -12,8 +12,12 @@
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
+#include "Combat/AesirCombatVFXSubsystem.h"
 #include "Combat/AesirCombatStateComponent.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Combat/AesirPoiseComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
@@ -22,12 +26,37 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/PlatformTime.h"
+#include "Kismet/GameplayStatics.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "NavigationSystem.h"
+#include "Sound/SoundBase.h"
 #include "Tags/AesirGameplayTags.h"
 
 namespace
 {
 constexpr int32 MaxDirectiveRecords = 4096;
+constexpr double LocalExecutionWindowSeconds = 5.0;
+constexpr float FiringPositionAcceptanceRadius = 35.0f;
+constexpr double PoiseBurstPositionReplanInterval = 0.75;
+constexpr TCHAR LocalPoiseBurstSource[] = TEXT("local_poise_burst");
+constexpr TCHAR LocalAutonomousAttackSource[] = TEXT("local_autonomous_attack");
+
+bool CanApproachForBasicAttack(const CompanionCombat::FDirective& Directive, const FString& Failure)
+{
+	return Directive.AbilityId == TEXT("ability.alice.basic_attack") &&
+		(Failure == TEXT("TARGET_OUT_OF_RANGE") ||
+			(Directive.bLocalAutonomousAttack && Failure == TEXT("TARGET_OCCLUDED")));
+}
+
+bool HasClearCombatSight(const UWorld& World, const AActor& Companion, const FVector& Origin, const AActor& Target)
+{
+	const FVector SightOffset(0.0, 0.0, 50.0);
+	const FCollisionQueryParams Params(SCENE_QUERY_STAT(CompanionCombatVisibility), false, &Companion);
+	FHitResult Hit;
+	return !World.LineTraceSingleByChannel(Hit, Origin + SightOffset, Target.GetActorLocation() + SightOffset,
+		ECC_Visibility, Params) || Hit.GetActor() == &Target;
+}
+
 bool SameBinding(const CompanionScoped::FBinding& A, const CompanionScoped::FBinding& B)
 {
 	return A.GameId == B.GameId && A.PlayerId == B.PlayerId && A.SaveId == B.SaveId &&
@@ -115,12 +144,86 @@ float UAesirCompanionCombatComponent::GetResourcePercent() const
 	return Maximum > 0.0f ? FMath::Clamp(100.0f * ASC->GetNumericAttribute(UAesirCompanionAttributeSet::GetResourceAttribute()) / Maximum, 0.0f, 100.0f) : 0.0f;
 }
 
+FAesirExplosionHUDStatus UAesirCompanionCombatComponent::GetExplosionHUDStatus() const
+{
+	FAesirExplosionHUDStatus Status;
+	const UWorld* World = GetWorld();
+	const AAesirCompanionCharacter* Companion = Cast<AAesirCompanionCharacter>(GetOwner());
+	AActor* Target = Hostile.Get();
+	if (!bHasContext || bResetting || !World || World->bIsTearingDown || !IsValid(Companion) ||
+		!Companion->HasAuthority() || !IsValid(Companion->GetController()) || !IsValid(Target) ||
+		Target->GetWorld() != World)
+	{
+		return Status;
+	}
+
+	const UAbilitySystemComponent* ASC = GetASC();
+	const UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target);
+	const UAesirHealthComponent* Health = Companion->FindComponentByClass<UAesirHealthComponent>();
+	const UAesirHealthComponent* TargetHealth = Target->FindComponentByClass<UAesirHealthComponent>();
+	const UAesirCompanionExplosionAbility* Ability = GetDefault<UAesirCompanionExplosionAbility>();
+	static const FString AbilityId = Ability->GetServiceAbilityId();
+	if (!ASC || !Health || Health->IsDead() || ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Dead) ||
+		!TargetASC || !TargetHealth || TargetHealth->IsDead() || TargetASC->HasMatchingGameplayTag(AesirGameplayTags::State_Dead) ||
+		!AbilityHandles.Contains(AbilityId))
+	{
+		return Status;
+	}
+
+	const USkeletalMeshComponent* Mesh = Companion->GetMesh();
+	const bool bHeadlessFixture = Companion->GetClass() == AAesirCompanionCharacter::StaticClass() &&
+		Mesh && !Mesh->GetSkeletalMeshAsset() && !Mesh->GetAnimInstance();
+	UAnimMontage* Montage = nullptr;
+	float PlayRate = 1.0f;
+	if (!bHeadlessFixture && (!Mesh || !Mesh->GetSkeletalMeshAsset() || !Mesh->GetAnimInstance() ||
+		!Companion->GetCombatAnimation(AbilityId, Montage, PlayRate)))
+	{
+		return Status;
+	}
+
+	Status.Resource = ASC->GetNumericAttribute(UAesirCompanionAttributeSet::GetResourceAttribute());
+	Status.MaxResource = ASC->GetNumericAttribute(UAesirCompanionAttributeSet::GetMaxResourceAttribute());
+	if (const double* ReadyAt = Cooldowns.Find(AbilityId))
+	{
+		Status.CooldownRemaining = static_cast<float>(FMath::Max(0.0, *ReadyAt - World->GetTimeSeconds()));
+	}
+
+	if (bAbilityStarted && PendingDirective.IsSet() && PendingDirective->AbilityId == AbilityId)
+	{
+		Status.State = EAesirExplosionHUDState::Casting;
+		return Status;
+	}
+	if (Status.CooldownRemaining > 0.0f)
+	{
+		Status.State = EAesirExplosionHUDState::Cooldown;
+		return Status;
+	}
+
+	const UAesirCombatStateComponent* CombatState = Companion->FindComponentByClass<UAesirCombatStateComponent>();
+	const EAesirCombatState State = CombatState ? CombatState->GetCombatState() : EAesirCombatState::Idle;
+	const UAesirCombatComponent* Combat = Companion->FindComponentByClass<UAesirCombatComponent>();
+	if (PendingDirective.IsSet() || ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Stunned) ||
+		State == EAesirCombatState::Attacking || State == EAesirCombatState::Stunned || State == EAesirCombatState::HitReact ||
+		State == EAesirCombatState::Evading || State == EAesirCombatState::AttackRecoiled || (Combat && Combat->IsAttacking()) ||
+		TargetHealth->IsInvulnerable() || TargetASC->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable) ||
+		TargetASC->HasMatchingGameplayTag(AesirGameplayTags::State_Dodging) ||
+		FVector::DistSquared(Companion->GetActorLocation(), Target->GetActorLocation()) > FMath::Square(Ability->GetRange()))
+	{
+		Status.State = EAesirExplosionHUDState::Blocked;
+		return Status;
+	}
+
+	Status.State = Status.Resource < Ability->GetResourceCost()
+		? EAesirExplosionHUDState::InsufficientResource : EAesirExplosionHUDState::Ready;
+	return Status;
+}
+
 void UAesirCompanionCombatComponent::SetCombatContext(const CompanionScoped::FBinding& Binding,
 	AActor* PrimaryHostile, int64 LocalGeneration)
 {
 	if (bHasContext && (!SameBinding(CurrentBinding, Binding) || Hostile.Get() != PrimaryHostile || Generation != LocalGeneration))
 	{
-		ResetCombatContext(TEXT("CONTEXT_REPLACED"));
+		ResetCombatContext(TEXT("CONTEXT_REPLACED"), true);
 	}
 	CurrentBinding = Binding;
 	Hostile = PrimaryHostile;
@@ -129,13 +232,28 @@ void UAesirCompanionCombatComponent::SetCombatContext(const CompanionScoped::FBi
 	InitializeAbilities();
 }
 
-void UAesirCompanionCombatComponent::ResetCombatContext(const FString& Reason)
+void UAesirCompanionCombatComponent::ClearScopedCombatContext()
+{
+	bHasContext = false;
+	Hostile.Reset();
+	CurrentBinding = CompanionScoped::FBinding();
+	Records.Empty();
+}
+
+void UAesirCompanionCombatComponent::ResetCombatContext(const FString& Reason, bool bPreserveLocalDirective)
 {
 	if (bResetting) { return; }
+	if (bPreserveLocalDirective && PendingDirective.IsSet() && PendingDirective->IsLocalBattleDirective())
+	{
+		// The network lease can close while the player and this Boss are still fighting.
+		ClearScopedCombatContext();
+		return;
+	}
 	// A target death can synchronously close its encounter inside ApplyGameplayEffect.
 	// Record that already-applied damage before cancelling/clearing the captured directive.
 	if (bApplyingDamage) { DeferredResetReason = Reason; return; }
 	TGuardValue<bool> Guard(bResetting, true);
+	if (!bPreserveLocalDirective) { StopPoiseBurstPosition(); }
 	CancellationReason = Reason;
 	StopApproach();
 	if (ActiveAbility.IsValid())
@@ -151,10 +269,8 @@ void UAesirCompanionCombatComponent::ResetCombatContext(const FString& Reason)
 	bAbilityStarted = false;
 	ClearBehaviorTreeExecution();
 	RestoreBehavior();
-	bHasContext = false;
-	Hostile.Reset();
-	Records.Empty();
-	CurrentBinding = CompanionScoped::FBinding();
+	ClearScopedCombatContext();
+	if (!bPreserveLocalDirective) { LocalDirectiveRecords.Empty(); }
 	CancellationReason.Empty();
 	OnPendingDirectiveChanged.Broadcast();
 }
@@ -173,6 +289,7 @@ void UAesirCompanionCombatComponent::SetBehaviorTreeRoutingEnabled(bool bEnabled
 bool UAesirCompanionCombatComponent::GetCombatDirectiveResult(const FString& DirectiveId, FString& OutResult) const
 {
 	const FRecord* Record = Records.Find(DirectiveId);
+	if (!Record) { Record = LocalDirectiveRecords.Find(DirectiveId); }
 	if (!Record) { return false; }
 	OutResult = Record->Result;
 	return true;
@@ -197,10 +314,186 @@ bool UAesirCompanionCombatComponent::StartPendingDirectiveFromBehaviorTree(const
 
 void UAesirCompanionCombatComponent::AbortBehaviorTreeDirective(const FString& DirectiveId, const FString& Reason)
 {
-	if (bResetting || !PendingDirective.IsSet() || PendingDirective->DirectiveId != DirectiveId ||
-		(!bWaitingForBehaviorTree && !bBehaviorTreeExecution)) { return; }
-	// A BT abort may be raised by the target's death while its damage effect is applying.
-	if (bApplyingDamage) { DeferredBehaviorTreeAbortReason = Reason; return; }
+	if (bWaitingForBehaviorTree || bBehaviorTreeExecution)
+	{
+		CancelPendingDirective(DirectiveId, Reason);
+	}
+}
+
+void UAesirCompanionCombatComponent::CancelPoiseBurst(const FString& DirectiveId, const FString& Reason)
+{
+	if (PendingDirective.IsSet() && PendingDirective->bLocalPoiseBurst)
+	{
+		CancelPendingDirective(DirectiveId, Reason);
+	}
+}
+
+EAesirPoiseBurstPosition UAesirCompanionCombatComponent::UpdatePoiseBurstPosition(AActor* Target)
+{
+	using EPosition = EAesirPoiseBurstPosition;
+	UWorld* World = GetWorld();
+	AAesirCompanionCharacter* Alice = Cast<AAesirCompanionCharacter>(GetOwner());
+	AAIController* Controller = Alice ? Cast<AAIController>(Alice->GetController()) : nullptr;
+	UPathFollowingComponent* Following = Controller ? Controller->GetPathFollowingComponent() : nullptr;
+	UBehaviorTreeComponent* Tree = Controller ? Cast<UBehaviorTreeComponent>(Controller->GetBrainComponent()) : nullptr;
+	const auto* Mode = World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	const UAesirHealthComponent* Health = Alice ? Alice->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+	const UAesirHealthComponent* TargetHealth = IsValid(Target) ? Target->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+	const UAesirCompanionCombatAbility* Burst = GetAbility(TEXT("ability.alice.explosion"));
+	if (!World || World->bIsTearingDown || bResetting || PendingDirective.IsSet() ||
+		!IsValid(Alice) || !Alice->HasAuthority() || !Health || Health->IsDead() ||
+		!IsValid(Target) || Target->GetWorld() != World || !TargetHealth || TargetHealth->IsDead() ||
+		(Mode && (Mode->GetMatchResult() != EAesirMatchResult::None || Mode->GetMatchBoss() != Target)) ||
+		!IsValid(Following) || !IsValid(Tree) || !Burst)
+	{
+		StopPoiseBurstPosition();
+		return EPosition::Unavailable;
+	}
+
+	if (PoiseBurstPositionTree.Get() != Tree || PoiseBurstPositionController.Get() != Controller ||
+		PoiseBurstPositionPath.Get() != Following || !Tree->IsPaused())
+	{
+		StopPoiseBurstPosition();
+		if (!Tree->IsRunning()) { return EPosition::Unavailable; }
+		PoiseBurstPositionTree = Tree;
+		PoiseBurstPositionController = Controller;
+		PoiseBurstPositionPath = Following;
+		const FAIRequestID FollowMoveId = Following->GetCurrentRequestId();
+		Tree->PauseLogic(TEXT("Alice holding a poise burst firing position"));
+		// Pausing the tree does not pause the follow path it already started.
+		if (FollowMoveId.IsValid() && Following->GetCurrentRequestId() == FollowMoveId)
+		{
+			Following->AbortMove(*this, FPathFollowingResultFlags::ForcedScript, FollowMoveId);
+		}
+		if (PoiseBurstPositionTree.Get() != Tree || PendingDirective.IsSet()) { return EPosition::Unavailable; }
+	}
+
+	const UAesirCombatStateComponent* State = Alice->FindComponentByClass<UAesirCombatStateComponent>();
+	const EAesirCombatState CombatState = State ? State->GetCombatState() : EAesirCombatState::Idle;
+	const UAbilitySystemComponent* ASC = GetASC();
+	const UCharacterMovementComponent* Movement = Alice->GetCharacterMovement();
+	if (!Movement || Movement->MovementMode == MOVE_None || Movement->MaxWalkSpeed <= 0.0f ||
+		(CombatState != EAesirCombatState::Idle && CombatState != EAesirCombatState::Combat) ||
+		(ASC && ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Stunned)))
+	{
+		StopPoiseBurstMove();
+		return EPosition::Unavailable;
+	}
+
+	const bool bMoving = IsMovingToPoiseBurstPosition();
+	const FVector TargetLocation = Target->GetActorLocation();
+	const float Range = Burst->GetRange();
+	const float HoldRange = bMoving ? Range - FiringPositionAcceptanceRadius : Range;
+	if (FVector::DistSquared(Alice->GetActorLocation(), TargetLocation) <= FMath::Square(HoldRange) &&
+		HasClearCombatSight(*World, *Alice, Alice->GetActorLocation(), *Target))
+	{
+		StopPoiseBurstMove();
+		return EPosition::Holding;
+	}
+
+	const double Now = World->GetTimeSeconds();
+	if (bMoving)
+	{
+		if (Now < PoiseBurstPositionNextPlanAt) { return EPosition::Moving; }
+		const FVector ArrivalCenter = PoiseBurstPositionGoal +
+			FVector(0.0, 0.0, Alice->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.0);
+		if (Now - PoiseBurstPositionMoveStartedAt < MaxApproachDuration &&
+			FVector::DistSquared(ArrivalCenter, TargetLocation) <= FMath::Square(Range - FiringPositionAcceptanceRadius) &&
+			HasClearCombatSight(*World, *Alice, ArrivalCenter, *Target))
+		{
+			return EPosition::Moving;
+		}
+	}
+
+	StopPoiseBurstMove();
+	if (Now < PoiseBurstPositionNextPlanAt || Following->GetStatus() != EPathFollowingStatus::Idle)
+	{
+		return EPosition::Unavailable;
+	}
+	PoiseBurstPositionNextPlanAt = Now + PoiseBurstPositionReplanInterval;
+	FVector Goal;
+	if (!FindFiringPosition(*Alice, *Target, Range, Goal)) { return EPosition::Unavailable; }
+
+	FAIMoveRequest Move(Goal);
+	Move.SetProjectGoalLocation(false);
+	Move.SetAcceptanceRadius(FiringPositionAcceptanceRadius);
+	Move.SetUsePathfinding(true);
+	Move.SetAllowPartialPath(false);
+	Move.SetReachTestIncludesAgentRadius(false);
+	Move.SetReachTestIncludesGoalRadius(false);
+	const FPathFollowingRequestResult Requested = Controller->MoveTo(Move);
+	if (PoiseBurstPositionTree.Get() != Tree || PendingDirective.IsSet())
+	{
+		if (Requested.MoveId.IsValid() && Following->GetCurrentRequestId() == Requested.MoveId)
+		{
+			Following->AbortMove(*this, FPathFollowingResultFlags::ForcedScript, Requested.MoveId);
+		}
+		return EPosition::Unavailable;
+	}
+	if (Requested.Code != EPathFollowingRequestResult::RequestSuccessful) { return EPosition::Unavailable; }
+	PoiseBurstPositionMoveId = Requested.MoveId;
+	PoiseBurstPositionGoal = Goal;
+	PoiseBurstPositionMoveStartedAt = Now;
+	UE_LOG(LogAesirWarden, Display, TEXT("Companion poise burst standby position: goal=%s"), *Goal.ToCompactString());
+	return EPosition::Moving;
+}
+
+bool UAesirCompanionCombatComponent::IsMovingToPoiseBurstPosition() const
+{
+	const UPathFollowingComponent* Following = PoiseBurstPositionPath.Get();
+	return Following && PoiseBurstPositionMoveId.IsValid() && Following->GetCurrentRequestId() == PoiseBurstPositionMoveId &&
+		Following->GetStatus() != EPathFollowingStatus::Idle;
+}
+
+void UAesirCompanionCombatComponent::StopPoiseBurstMove()
+{
+	UPathFollowingComponent* Following = PoiseBurstPositionPath.Get();
+	const FAIRequestID MoveId = PoiseBurstPositionMoveId;
+	PoiseBurstPositionMoveId = FAIRequestID::InvalidRequest;
+	if (Following && MoveId.IsValid() && Following->GetCurrentRequestId() == MoveId)
+	{
+		Following->AbortMove(*this, FPathFollowingResultFlags::ForcedScript, MoveId);
+	}
+}
+
+void UAesirCompanionCombatComponent::StopPoiseBurstPosition()
+{
+	const TWeakObjectPtr<UBehaviorTreeComponent> PausedTree = PoiseBurstPositionTree;
+	const TWeakObjectPtr<AAIController> PausingController = PoiseBurstPositionController;
+	PoiseBurstPositionTree.Reset();
+	PoiseBurstPositionController.Reset();
+	PoiseBurstPositionNextPlanAt = 0.0;
+	StopPoiseBurstMove();
+	PoiseBurstPositionPath.Reset();
+
+	UBehaviorTreeComponent* Tree = PausedTree.Get();
+	const AAIController* Controller = PausingController.Get();
+	const AActor* Owner = GetOwner();
+	const UAesirHealthComponent* Health = IsValid(Owner) ? Owner->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+	const UWorld* World = GetWorld();
+	const auto* Mode = World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (Tree && Controller && Controller->GetPawn() == Owner && Controller->GetBrainComponent() == Tree &&
+		Tree->TreeHasBeenStarted() && Tree->IsPaused() && Health && !Health->IsDead() &&
+		World && !World->bIsTearingDown && (!Mode || Mode->GetMatchResult() == EAesirMatchResult::None))
+	{
+		Tree->ResumeLogic(TEXT("Alice released the poise burst firing position"));
+	}
+}
+
+void UAesirCompanionCombatComponent::YieldAutonomousBasicAttack(bool bCancelActiveCast)
+{
+	if (PendingDirective.IsSet() && PendingDirective->bLocalAutonomousAttack && (bCancelActiveCast || !bAbilityStarted))
+	{
+		const FString DirectiveId = PendingDirective->DirectiveId;
+		CancelPendingDirective(DirectiveId, TEXT("AUTONOMY_YIELDED"));
+	}
+}
+
+void UAesirCompanionCombatComponent::CancelPendingDirective(const FString& DirectiveId, const FString& Reason)
+{
+	if (bResetting || !PendingDirective.IsSet() || PendingDirective->DirectiveId != DirectiveId) { return; }
+	// The target's death can cancel the directive before the damage effect returns.
+	if (bApplyingDamage) { DeferredDirectiveCancellationReason = Reason; return; }
 	CancellationReason = Reason;
 	if (ActiveAbility.IsValid())
 	{
@@ -214,6 +507,10 @@ void UAesirCompanionCombatComponent::AbortBehaviorTreeDirective(const FString& D
 	}
 	if (PendingDirective.IsSet() && PendingDirective->DirectiveId == DirectiveId)
 	{
+		// GAS may defer its end while a montage-start callback is on the stack.
+		if (ActiveAbility.IsValid() && ActiveAbility->IsActive()) { return; }
+		ActiveAbility.Reset();
+		bAbilityStarted = false;
 		FinishPendingDirective(TEXT("cancelled"), Reason);
 	}
 	CancellationReason.Empty();
@@ -229,8 +526,19 @@ void UAesirCompanionCombatComponent::UpdateQueuedDirective()
 	}
 }
 
+AActor* UAesirCompanionCombatComponent::GetDirectiveTarget(const CompanionCombat::FDirective& Directive) const
+{
+	return Directive.IsLocalBattleDirective() ? Directive.LocalTarget.Get() : Hostile.Get();
+}
+
+AActor* UAesirCompanionCombatComponent::GetCombatTarget() const
+{
+	return PendingDirective.IsSet() ? GetDirectiveTarget(PendingDirective.GetValue()) : Hostile.Get();
+}
+
 bool UAesirCompanionCombatComponent::IsContextCurrent(const CompanionCombat::FDirective& Directive) const
 {
+	if (Directive.IsLocalBattleDirective()) { return Directive.LocalTarget.IsValid(); }
 	return bHasContext && SameBinding(CurrentBinding, Directive.Binding) && Directive.ContextGeneration == Generation;
 }
 
@@ -240,7 +548,9 @@ bool UAesirCompanionCombatComponent::SameDirective(const CompanionCombat::FDirec
 		A.RequestId == B.RequestId && A.SnapshotId == B.SnapshotId && A.DirectiveId == B.DirectiveId &&
 		A.AgentId == B.AgentId && A.Domain == B.Domain && A.ActionType == B.ActionType &&
 		A.AbilityId == B.AbilityId && A.TargetId == B.TargetId && A.Source == B.Source && A.PolicyRevision == B.PolicyRevision &&
-		A.Priority == B.Priority && A.ValidUntilSeconds == B.ValidUntilSeconds;
+		A.Priority == B.Priority && A.ValidUntilSeconds == B.ValidUntilSeconds &&
+		A.bLocalPoiseBurst == B.bLocalPoiseBurst && A.bLocalAutonomousAttack == B.bLocalAutonomousAttack &&
+		A.LocalTarget.HasSameIndexAndSerialNumber(B.LocalTarget);
 }
 
 bool UAesirCompanionCombatComponent::ValidateOwnerAndTarget(const CompanionCombat::FDirective& Directive, FString& Failure, bool bRequireReach) const
@@ -255,13 +565,19 @@ bool UAesirCompanionCombatComponent::ValidateOwnerAndTarget(const CompanionComba
 	{
 		Failure = TEXT("ENCOUNTER_NOT_ACTIVE"); return false;
 	}
+	AActor* Target = GetDirectiveTarget(Directive);
+	int32 ActiveLocalBossFlows = 0;
 	for (TActorIterator<AAesirLevelFlowDirector> It(World); It; ++It)
 	{
-		if (IsValid(*It) && It->GetFlowState() != EAesirLevelFlowState::BossCombat)
+		if (!IsValid(*It)) { continue; }
+		if (It->GetFlowState() != EAesirLevelFlowState::BossCombat ||
+			(Directive.IsLocalBattleDirective() && It->GetActiveEncounterBoss() != Target))
 		{
 			Failure = TEXT("ENCOUNTER_NOT_ACTIVE"); return false;
 		}
+		++ActiveLocalBossFlows;
 	}
+	if (Directive.IsLocalBattleDirective() && ActiveLocalBossFlows != 1) { Failure = TEXT("ENCOUNTER_NOT_ACTIVE"); return false; }
 	if (!FMath::IsFinite(Directive.ValidUntilSeconds) || FPlatformTime::Seconds() >= Directive.ValidUntilSeconds) { Failure = TEXT("DIRECTIVE_EXPIRED"); return false; }
 	const UAesirHealthComponent* Health = Companion->FindComponentByClass<UAesirHealthComponent>();
 	const UAbilitySystemComponent* ASC = GetASC();
@@ -273,7 +589,6 @@ bool UAesirCompanionCombatComponent::ValidateOwnerAndTarget(const CompanionComba
 	{
 		Failure = TEXT("COMPANION_UNINTERRUPTIBLE"); return false;
 	}
-	AActor* Target = Hostile.Get();
 	if (!IsValid(Target) || !Target->IsA<AAesirEnemyCharacter>() || Target == Companion ||
 		Target->GetWorld() != World || Directive.TargetId != TEXT("encounter.primary_hostile")) { Failure = TEXT("TARGET_UNAVAILABLE"); return false; }
 	const UAesirHealthComponent* TargetHealth = Target->FindComponentByClass<UAesirHealthComponent>();
@@ -285,10 +600,7 @@ bool UAesirCompanionCombatComponent::ValidateOwnerAndTarget(const CompanionComba
 	if (!Ability) { Failure = TEXT("ABILITY_NOT_SUPPORTED"); return false; }
 	if (!bRequireReach) { return true; }
 	if (FVector::DistSquared(Companion->GetActorLocation(), Target->GetActorLocation()) > FMath::Square(Ability->GetRange())) { Failure = TEXT("TARGET_OUT_OF_RANGE"); return false; }
-	FHitResult Hit;
-	FCollisionQueryParams Params(SCENE_QUERY_STAT(CompanionCombatVisibility), false, Companion);
-	if (World->LineTraceSingleByChannel(Hit, Companion->GetActorLocation() + FVector(0, 0, 50),
-		Target->GetActorLocation() + FVector(0, 0, 50), ECC_Visibility, Params) && Hit.GetActor() != Target)
+	if (!HasClearCombatSight(*World, *Companion, Companion->GetActorLocation(), *Target))
 	{
 		Failure = TEXT("TARGET_OCCLUDED"); return false;
 	}
@@ -304,6 +616,15 @@ bool UAesirCompanionCombatComponent::ValidateCapturedAbility(const FString& Abil
 {
 	if (!PendingDirective.IsSet() || PendingDirective->AbilityId != AbilityId || bAbilityStarted || bResetting) { Failure = TEXT("COMPANION_BUSY"); return false; }
 	if (!ValidateOwnerAndTarget(PendingDirective.GetValue(), Failure, bRequireReach)) { return false; }
+	if (PendingDirective->bLocalPoiseBurst)
+	{
+		const AAesirEnemyCharacter* Boss = Cast<AAesirEnemyCharacter>(GetCombatTarget());
+		const UAesirPoiseComponent* Poise = Boss ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+		if (!Poise || !Poise->IsBroken() || !Boss->IsStunned())
+		{
+			Failure = TEXT("POISE_WINDOW_CLOSED"); return false;
+		}
+	}
 	const UAesirCompanionCombatAbility* Ability = GetAbility(AbilityId);
 	const UAbilitySystemComponent* ASC = GetASC();
 	const double* ReadyAt = Cooldowns.Find(AbilityId);
@@ -315,28 +636,75 @@ bool UAesirCompanionCombatComponent::ValidateCapturedAbility(const FString& Abil
 	return true;
 }
 
+bool UAesirCompanionCombatComponent::ExecutePoiseBurst(AActor* Target, const FString& DirectiveId)
+{
+	return ExecuteLocalBattleDirective(Target, DirectiveId, true);
+}
+
+bool UAesirCompanionCombatComponent::ExecuteAutonomousBasicAttack(AActor* Target, const FString& DirectiveId)
+{
+	return ExecuteLocalBattleDirective(Target, DirectiveId, false);
+}
+
+bool UAesirCompanionCombatComponent::ExecuteLocalBattleDirective(AActor* Target, const FString& DirectiveId, bool bPoiseBurst)
+{
+	const AAesirCompanionCharacter* Companion = Cast<AAesirCompanionCharacter>(GetOwner());
+	if (!IsValid(Companion) || !IsValid(Target) || DirectiveId.IsEmpty()) { return false; }
+	if (const FRecord* Existing = LocalDirectiveRecords.Find(DirectiveId))
+	{
+		return Existing->Directive.LocalTarget.Get() == Target && Existing->Directive.bLocalPoiseBurst == bPoiseBurst &&
+			(Existing->Result == TEXT("accepted") || Existing->Result == TEXT("executed"));
+	}
+
+	CompanionCombat::FDirective Directive;
+	Directive.RequestId = DirectiveId;
+	Directive.DirectiveId = DirectiveId;
+	Directive.AgentId = Companion->GetCompanionId().ToString();
+	Directive.Domain = TEXT("combat");
+	Directive.ActionType = bPoiseBurst ? TEXT("burst") : TEXT("basic_attack");
+	Directive.AbilityId = bPoiseBurst ? TEXT("ability.alice.explosion") : TEXT("ability.alice.basic_attack");
+	Directive.TargetId = TEXT("encounter.primary_hostile");
+	Directive.Source = bPoiseBurst ? LocalPoiseBurstSource : LocalAutonomousAttackSource;
+	Directive.ValidUntilSeconds = FPlatformTime::Seconds() + LocalExecutionWindowSeconds;
+	Directive.LocalTarget = Target;
+	Directive.bLocalPoiseBurst = bPoiseBurst;
+	Directive.bLocalAutonomousAttack = !bPoiseBurst;
+	return ExecuteDirective(Directive);
+}
+
 bool UAesirCompanionCombatComponent::ExecuteDirective(const CompanionCombat::FDirective& Directive)
 {
 	if (bResetting) { return false; }
-	if (const FRecord* Existing = Records.Find(Directive.DirectiveId))
+	const TMap<FString, FRecord>& DirectiveRecords = Directive.IsLocalBattleDirective() ? LocalDirectiveRecords : Records;
+	if (const FRecord* Existing = DirectiveRecords.Find(Directive.DirectiveId))
 	{
 		if (SameDirective(Existing->Directive, Directive)) { return true; }
 		UE_LOG(LogAesirWarden, Warning, TEXT("Companion combat duplicate conflict: directive=%s"), *Directive.DirectiveId);
 		return false;
 	}
-	if (Records.Num() >= MaxDirectiveRecords) { OnExecutionReported.Broadcast(Directive, TEXT("rejected"), TEXT("DIRECTIVE_CAPACITY")); return false; }
+	if (DirectiveRecords.Num() >= MaxDirectiveRecords) { OnExecutionReported.Broadcast(Directive, TEXT("rejected"), TEXT("DIRECTIVE_CAPACITY")); return false; }
 	const TMap<FString, FString> Catalog = GetAbilityActionCatalog();
 	const FString* Action = Catalog.Find(Directive.AbilityId);
 	FString Failure;
-	const bool bKnownSource = Directive.Source == TEXT("player_command") || Directive.Source == TEXT("autonomy") ||
-		Directive.Source == TEXT("event") || Directive.Source == TEXT("fallback");
+	const bool bKnownSource = (Directive.bLocalPoiseBurst && !Directive.bLocalAutonomousAttack &&
+		Directive.Source == LocalPoiseBurstSource && Directive.AbilityId == TEXT("ability.alice.explosion")) ||
+		(Directive.bLocalAutonomousAttack && !Directive.bLocalPoiseBurst &&
+		Directive.Source == LocalAutonomousAttackSource && Directive.AbilityId == TEXT("ability.alice.basic_attack")) ||
+		(!Directive.IsLocalBattleDirective() && (Directive.Source == TEXT("player_command") ||
+		Directive.Source == TEXT("autonomy") || Directive.Source == TEXT("event") || Directive.Source == TEXT("fallback")));
 	if (Directive.DirectiveId.IsEmpty() || Directive.RequestId.IsEmpty() || !bKnownSource ||
 		Directive.Domain != TEXT("combat") || !Action || *Action != Directive.ActionType)
 	{
 		Report(Directive, TEXT("rejected"), TEXT("ABILITY_NOT_SUPPORTED")); return false;
 	}
 	if (!ValidateOwnerAndTarget(Directive, Failure, false)) { Report(Directive, Failure == TEXT("DIRECTIVE_EXPIRED") ? TEXT("expired") : TEXT("rejected"), Failure); return false; }
+	if (Directive.bLocalPoiseBurst || Directive.Source == TEXT("player_command"))
+	{
+		YieldAutonomousBasicAttack();
+	}
 	if (PendingDirective.IsSet()) { Report(Directive, TEXT("rejected"), TEXT("COMPANION_BUSY")); return false; }
+	StopPoiseBurstPosition();
+	if (PendingDirective.IsSet() || !IsContextCurrent(Directive)) { return false; }
 	InitializeAbilities();
 	PendingDirective = Directive;
 	if (!ValidateCapturedAbility(Directive.AbilityId, Failure, false))
@@ -346,8 +714,7 @@ bool UAesirCompanionCombatComponent::ExecuteDirective(const CompanionCombat::FDi
 		return false;
 	}
 	const bool bCanReach = ValidateOwnerAndTarget(Directive, Failure);
-	const bool bNeedsApproach = !bCanReach && Failure == TEXT("TARGET_OUT_OF_RANGE") &&
-		Directive.AbilityId == TEXT("ability.alice.basic_attack");
+	const bool bNeedsApproach = !bCanReach && CanApproachForBasicAttack(Directive, Failure);
 	if (!bCanReach && !bNeedsApproach)
 	{
 		PendingDirective.Reset();
@@ -387,8 +754,7 @@ bool UAesirCompanionCombatComponent::StartPendingExecution()
 		FinishPendingDirective(Failure == TEXT("DIRECTIVE_EXPIRED") ? TEXT("expired") : TEXT("rejected"), Failure); return false;
 	}
 	const bool bCanReach = ValidateOwnerAndTarget(PendingDirective.GetValue(), Failure);
-	const bool bNeedsApproach = !bCanReach && Failure == TEXT("TARGET_OUT_OF_RANGE") &&
-		PendingDirective->AbilityId == TEXT("ability.alice.basic_attack");
+	const bool bNeedsApproach = !bCanReach && CanApproachForBasicAttack(PendingDirective.GetValue(), Failure);
 	if (!bCanReach && !bNeedsApproach)
 	{
 		FinishPendingDirective(Failure == TEXT("DIRECTIVE_EXPIRED") ? TEXT("expired") : TEXT("rejected"), Failure); return false;
@@ -454,20 +820,41 @@ bool UAesirCompanionCombatComponent::BeginApproach(FString& Failure)
 	}
 	if (!PendingDirective.IsSet() || !ValidateCapturedAbility(PendingDirective->AbilityId, Failure, false)) { return false; }
 	const UAesirCompanionCombatAbility* Ability = GetAbility(PendingDirective->AbilityId);
+	AActor* Target = GetCombatTarget();
+	const bool bAutonomous = PendingDirective->bLocalAutonomousAttack;
+	FAIMoveRequest Move;
+	if (bAutonomous)
+	{
+		FVector Goal;
+		if (!Target || !FindFiringPosition(*Companion, *Target, Ability->GetRange(), Goal))
+		{
+			Failure = TEXT("APPROACH_NO_FIRING_POSITION");
+			return false;
+		}
+		Move.SetGoalLocation(Goal);
+		Move.SetProjectGoalLocation(false);
+		Move.SetAcceptanceRadius(FiringPositionAcceptanceRadius);
+		UE_LOG(LogAesirWarden, Display, TEXT("Companion autonomous firing position: directive=%s goal=%s"),
+			*PendingDirective->DirectiveId, *Goal.ToCompactString());
+	}
+	else
+	{
+		Move.SetGoalActor(Target);
+		Move.SetAcceptanceRadius(FMath::Max(50.0f, Ability->GetRange() - 40.0f));
+	}
+	Move.SetUsePathfinding(true);
+	Move.SetAllowPartialPath(false);
+	Move.SetReachTestIncludesAgentRadius(false);
+	Move.SetReachTestIncludesGoalRadius(false);
+	const FString DirectiveId = PendingDirective->DirectiveId;
 	PauseDefaultBehavior();
 	Controller->StopMovement();
-	if (!PendingDirective.IsSet() || !IsContextCurrent(PendingDirective.GetValue())) { return false; }
+	if (!PendingDirective.IsSet() || PendingDirective->DirectiveId != DirectiveId ||
+		!IsContextCurrent(PendingDirective.GetValue())) { return false; }
 	ApproachController = Controller;
 	ApproachPathFollowing = Following;
 	ApproachStartedAt = FPlatformTime::Seconds();
 	bApproachingTarget = true;
-	FAIMoveRequest Move;
-	Move.SetGoalActor(Hostile.Get());
-	Move.SetUsePathfinding(true);
-	Move.SetAllowPartialPath(false);
-	Move.SetAcceptanceRadius(FMath::Max(50.0f, Ability->GetRange() - 40.0f));
-	Move.SetReachTestIncludesAgentRadius(false);
-	Move.SetReachTestIncludesGoalRadius(false);
 	const FPathFollowingRequestResult Requested = Controller->MoveTo(Move);
 	// MoveTo can synchronously notify other listeners and invalidate this context.
 	if (!bApproachingTarget || !PendingDirective.IsSet() || Controller->GetPawn() != Companion)
@@ -491,9 +878,54 @@ bool UAesirCompanionCombatComponent::BeginApproach(FString& Failure)
 	ApproachFinishedHandle = Following->OnRequestFinished.AddUObject(this, &UAesirCompanionCombatComponent::HandleApproachFinished);
 	GetWorld()->GetTimerManager().SetTimer(ApproachTimer, this, &UAesirCompanionCombatComponent::UpdateApproach, 0.05f, true);
 	UE_LOG(LogAesirWarden, Display, TEXT("Companion combat approach started: request=%s directive=%s target=%s move=%u remaining_ms=%.1f"),
-		*PendingDirective->RequestId, *PendingDirective->DirectiveId, *GetNameSafe(Hostile.Get()),
+		*PendingDirective->RequestId, *PendingDirective->DirectiveId, *GetNameSafe(GetCombatTarget()),
 		static_cast<uint32>(ApproachRequestId), (PendingDirective->ValidUntilSeconds - FPlatformTime::Seconds()) * 1000.0);
 	return true;
+}
+
+bool UAesirCompanionCombatComponent::FindFiringPosition(const AAesirCompanionCharacter& Companion,
+	const AActor& Target, float Range, FVector& OutGoal) const
+{
+	UWorld* World = GetWorld();
+	const auto* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	const FVector Start = Companion.GetNavAgentLocation();
+	const ANavigationData* NavData = Navigation ? Navigation->GetNavDataForProps(Companion.GetNavAgentPropertiesRef(), Start) : nullptr;
+	if (!NavData) { return false; }
+
+	const FVector TargetLocation = Target.GetActorLocation();
+	FVector NearSide = (Companion.GetActorLocation() - TargetLocation).GetSafeNormal2D();
+	if (NearSide.IsNearlyZero()) { NearSide = FVector::ForwardVector; }
+	const FVector CapsuleOffset(0.0, 0.0, Companion.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.0);
+	// Leave room for the path follower's arrival tolerance and minor changes in target position.
+	const float MaxShotDistance = Range - FiringPositionAcceptanceRadius - 25.0f;
+	for (const float Radius : {Range * 0.68f, Range * 0.55f})
+	{
+		for (const float Yaw : {0.0f, 30.0f, -30.0f, 60.0f, -60.0f, 90.0f, -90.0f})
+		{
+			const FVector Desired = TargetLocation + Radius * NearSide.RotateAngleAxis(Yaw, FVector::UpVector);
+			FNavLocation Projected;
+			if (!Navigation->ProjectPointToNavigation(Desired, Projected, FVector(60.0, 60.0, 250.0), NavData))
+			{
+				continue;
+			}
+
+			const FVector CandidateCenter = Projected.Location + CapsuleOffset;
+			if (FVector::DistSquared(CandidateCenter, TargetLocation) > FMath::Square(MaxShotDistance) ||
+				!HasClearCombatSight(*World, Companion, CandidateCenter, Target))
+			{
+				continue;
+			}
+
+			FPathFindingQuery Query(&Companion, *NavData, Start, Projected.Location);
+			Query.SetAllowPartialPaths(false);
+			if (Navigation->TestPathSync(Query))
+			{
+				OutGoal = Projected.Location;
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 void UAesirCompanionCombatComponent::UpdateApproach()
@@ -612,15 +1044,75 @@ bool UAesirCompanionCombatComponent::BeginCapturedAbility(UAesirCompanionCombatA
 		bOwnsAttackState = State->SetCombatState(EAesirCombatState::Attacking);
 	}
 	UE_LOG(LogAesirWarden, Display, TEXT("Companion combat GAS started: request=%s directive=%s ability=%s target=%s"),
-		*PendingDirective->RequestId, *PendingDirective->DirectiveId, *Ability->GetServiceAbilityId(), *GetNameSafe(Hostile.Get()));
+		*PendingDirective->RequestId, *PendingDirective->DirectiveId, *Ability->GetServiceAbilityId(), *GetNameSafe(GetCombatTarget()));
 	return true;
+}
+
+void UAesirCompanionCombatComponent::PlayAttackWindupSound(const UAesirCompanionCombatAbility& Ability) const
+{
+	AActor* Owner = GetOwner();
+	UWorld* World = GetWorld();
+	if (!IsValid(Owner) || !World || World->bIsTearingDown)
+	{
+		return;
+	}
+
+	const bool bExplosion = Ability.IsA<UAesirCompanionExplosionAbility>();
+	if (bExplosion)
+	{
+		if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		{
+			VFX->SpawnAliceWarmup(Owner);
+		}
+	}
+	if (USoundBase* Sound = bExplosion ? ExplosionWindupSound.Get() : BasicAttackWindupSound.Get(); IsValid(Sound))
+	{
+		UGameplayStatics::PlaySoundAtLocation(this, Sound, Owner->GetActorLocation());
+	}
+}
+
+void UAesirCompanionCombatComponent::PlayAttackImpactFeedback(
+	const UAesirCompanionCombatAbility& Ability, AActor& Target, float Damage) const
+{
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown)
+	{
+		return;
+	}
+
+	const bool bExplosion = Ability.IsA<UAesirCompanionExplosionAbility>();
+	if (bExplosion)
+	{
+		if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		{
+			VFX->StopAliceWarmup(GetOwner());
+		}
+	}
+	const FVector Location = Target.GetActorLocation() + FVector(0.0f, 0.0f, 45.0f);
+	USoundBase* Sound = bExplosion ? ExplosionImpactSound.Get() : BasicAttackImpactSound.Get();
+	if (IsValid(Sound))
+	{
+		UGameplayStatics::PlaySoundAtLocation(this, Sound, Location);
+	}
+
+	if (UAesirCombatFeedbackSubsystem* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+	{
+		FAesirCombatImpactEvent Event;
+		Event.ImpactType = bExplosion ? EAesirCombatImpactType::CompanionExplosionHit : EAesirCombatImpactType::CompanionBasicHit;
+		Event.Attacker = GetOwner();
+		Event.Target = &Target;
+		Event.ImpactLocation = Location;
+		Event.Damage = Damage;
+		Feedback->TriggerCombatImpact(Event);
+	}
 }
 
 bool UAesirCompanionCombatComponent::ApplyCapturedDamage(UAesirCompanionCombatAbility* Ability, float Damage, FString& Failure)
 {
 	if (!PendingDirective.IsSet() || ActiveAbility.Get() != Ability || !ValidateOwnerAndTarget(PendingDirective.GetValue(), Failure)) { return false; }
 	UAbilitySystemComponent* ASC = GetASC();
-	UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Hostile.Get());
+	const TWeakObjectPtr<AActor> CapturedTarget = GetCombatTarget();
+	UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(CapturedTarget.Get());
 	if (!ASC || !TargetASC || Damage <= 0.0f) { Failure = TEXT("DAMAGE_UNAVAILABLE"); return false; }
 	const float Before = TargetASC->GetNumericAttribute(UAesirAttributeSet::GetHealthAttribute());
 	FGameplayEffectContextHandle Context = ASC->MakeEffectContext();
@@ -629,7 +1121,6 @@ bool UAesirCompanionCombatComponent::ApplyCapturedDamage(UAesirCompanionCombatAb
 	if (!Spec.IsValid()) { Failure = TEXT("DAMAGE_SPEC_REJECTED"); return false; }
 	Spec.Data->SetSetByCallerMagnitude(AesirGameplayTags::Data_Damage, Damage);
 	const CompanionCombat::FDirective CapturedDirective = PendingDirective.GetValue();
-	const TWeakObjectPtr<AActor> CapturedTarget = Hostile;
 	bApplyingDamage = true;
 	ASC->ApplyGameplayEffectSpecToTarget(*Spec.Data.Get(), TargetASC);
 	bApplyingDamage = false;
@@ -639,13 +1130,17 @@ bool UAesirCompanionCombatComponent::ApplyCapturedDamage(UAesirCompanionCombatAb
 	{
 		UE_LOG(LogAesirWarden, Display, TEXT("Companion combat GAS hit: request=%s directive=%s ability=%s target=%s damage=%.1f"),
 			*CapturedDirective.RequestId, *CapturedDirective.DirectiveId, *Ability->GetServiceAbilityId(), *GetNameSafe(CapturedTarget.Get()), Applied);
+		if (AActor* Target = CapturedTarget.Get())
+		{
+			PlayAttackImpactFeedback(*Ability, *Target, Applied);
+		}
 	}
-	if (!DeferredResetReason.IsEmpty() || !DeferredBehaviorTreeAbortReason.IsEmpty())
+	if (!DeferredResetReason.IsEmpty() || !DeferredDirectiveCancellationReason.IsEmpty())
 	{
 		const bool bResetContext = !DeferredResetReason.IsEmpty();
-		const FString Reason = bResetContext ? MoveTemp(DeferredResetReason) : MoveTemp(DeferredBehaviorTreeAbortReason);
+		const FString Reason = bResetContext ? MoveTemp(DeferredResetReason) : MoveTemp(DeferredDirectiveCancellationReason);
 		DeferredResetReason.Empty();
-		DeferredBehaviorTreeAbortReason.Empty();
+		DeferredDirectiveCancellationReason.Empty();
 		FinishCapturedAbility(Ability, Applied > 0.0f, false, Failure);
 		if (bResetContext) { ResetCombatContext(Reason); }
 	}
@@ -656,6 +1151,13 @@ void UAesirCompanionCombatComponent::FinishCapturedAbility(UAesirCompanionCombat
 	bool bExecuted, bool bWasCancelled, const FString& Failure)
 {
 	if (!PendingDirective.IsSet() || (ActiveAbility.IsValid() && ActiveAbility.Get() != Ability)) { return; }
+	if (UWorld* World = GetWorld(); World && Ability && Ability->IsA<UAesirCompanionExplosionAbility>())
+	{
+		if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		{
+			VFX->StopAliceWarmup(GetOwner());
+		}
+	}
 	const CompanionCombat::FDirective Directive = PendingDirective.GetValue();
 	PendingDirective.Reset();
 	ActiveAbility.Reset();
@@ -674,13 +1176,14 @@ void UAesirCompanionCombatComponent::FinishCapturedAbility(UAesirCompanionCombat
 void UAesirCompanionCombatComponent::Report(const CompanionCombat::FDirective& Directive,
 	const FString& Result, const FString& Reason)
 {
-	FRecord* Existing = Records.Find(Directive.DirectiveId);
+	TMap<FString, FRecord>& DirectiveRecords = Directive.IsLocalBattleDirective() ? LocalDirectiveRecords : Records;
+	FRecord* Existing = DirectiveRecords.Find(Directive.DirectiveId);
 	if (Existing && IsTerminalResult(Existing->Result)) { return; }
-	if (!Existing) { Existing = &Records.Add(Directive.DirectiveId, FRecord{Directive, {}, {}}); }
+	if (!Existing) { Existing = &DirectiveRecords.Add(Directive.DirectiveId, FRecord{Directive, {}, {}}); }
 	Existing->Result = Result;
 	Existing->Reason = Reason;
-	UE_LOG(LogAesirWarden, Display, TEXT("Companion combat execution: request=%s directive=%s ability=%s result=%s reason=%s"),
-		*Directive.RequestId, *Directive.DirectiveId, *Directive.AbilityId, *Result, *Reason);
+	UE_LOG(LogAesirWarden, Display, TEXT("Companion combat execution: request=%s directive=%s ability=%s result=%s reason=%s source=%s"),
+		*Directive.RequestId, *Directive.DirectiveId, *Directive.AbilityId, *Result, *Reason, *Directive.Source);
 	OnExecutionReported.Broadcast(Directive, Result, Reason);
 }
 
@@ -723,6 +1226,7 @@ void UAesirCompanionCombatComponent::RestoreBehavior()
 
 void UAesirCompanionCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	StopPoiseBurstPosition();
 	ResetCombatContext(TEXT("WORLD_ENDED"));
 	Super::EndPlay(EndPlayReason);
 }

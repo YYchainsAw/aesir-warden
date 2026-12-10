@@ -20,7 +20,9 @@ enum class EAesirCombatImpactType : uint8
 	Blocked,
 	PerfectGuard,
 	GuardBroken,
-	PoiseBroken
+	PoiseBroken,
+	CompanionBasicHit,
+	CompanionExplosionHit
 };
 
 USTRUCT(BlueprintType)
@@ -140,12 +142,12 @@ private:
 	void PlayPlayerImpactShake(const FAesirCombatImpactEvent& Event);
 	void SpawnImpactFlash(
 		const FVector& Location, const FLinearColor& Color, float Intensity, float Radius, float Duration);
-	void RemoveFlashLight(TWeakObjectPtr<UPointLightComponent> WeakLight);
+	void ReleaseFlashLight(TWeakObjectPtr<UPointLightComponent> WeakLight);
 	void BroadcastRelevantCallout(const FAesirCombatImpactEvent& Event);
 	bool IsPlayerActor(const AActor* Actor) const;
 
 	TMap<TWeakObjectPtr<AActor>, FTimerHandle> ActiveHitStopTimers;
 	TWeakObjectPtr<AActor> FlashHostActor;
-	TArray<TWeakObjectPtr<UPointLightComponent>> ActiveFlashLights;
-	TArray<FTimerHandle> FlashCleanupTimers;
+	TMap<TWeakObjectPtr<UPointLightComponent>, FTimerHandle> ActiveFlashTimers;
+	TArray<TWeakObjectPtr<UPointLightComponent>> CachedFlashLights;
 };

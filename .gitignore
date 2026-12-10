@@ -43,10 +43,14 @@ __pycache__/
 !/Content/Aesir/Abilities/
 !/Content/Aesir/AI/
 !/Content/Aesir/Animations/
+!/Content/Aesir/Audio/
 !/Content/Aesir/Characters/
 !/Content/Aesir/Framework/
 !/Content/Aesir/Input/
 !/Content/Aesir/UI/
+!/Content/Aesir/VFX/
+/Content/Aesir/VFX/**
+!/Content/Aesir/VFX/M_AesirCombatGlow.uasset
 
 # Explicit safeguards for known non-public asset locations.
 /Content/ThirdParty/
@@ -70,3 +74,4 @@ __pycache__/
 !/Content/Aesir/Animations/**/AN_*.uasset
 !/Content/Aesir/Animations/**/ANS_*.uasset
 !/Content/Aesir/Animations/**/Montages/**/*.uasset
+!/Content/Aesir/Animations/Companions/Alice/Retargeted/AS_Alice_*.uasset

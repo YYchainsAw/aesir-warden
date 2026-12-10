@@ -6,6 +6,7 @@
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Abilities/GameplayAbilityTypes.h"
+#include "AbilitySystemBlueprintLibrary.h"
 #include "EnhancedInputComponent.h"
 #include "TimerManager.h"
 #include "GameplayEffect.h"
@@ -56,6 +57,10 @@ AAesirPlayerCharacter::AAesirPlayerCharacter()
 	
 	CombatComponent = 
 		CreateDefaultSubobject<UAesirCombatComponent>(TEXT("CombatComponent"));
+	if (CombatComponent)
+	{
+		CombatComponent->SetAllowCrossTypeComboBranching(true);
+	}
 	
 	HealthComponent =
 		CreateDefaultSubobject<UAesirHealthComponent>(TEXT("HealthComponent"));
@@ -614,6 +619,10 @@ void AAesirPlayerCharacter::BeginPlay()
 		CombatComponent->OnAttackStateChanged.AddUniqueDynamic(
 			this,
 			&AAesirPlayerCharacter::HandleAttackStateChanged);
+		CombatComponent->OnRecoveryCancelWindowOpened.AddUObject(
+			this, &AAesirPlayerCharacter::HandleRecoveryCancelWindowOpened);
+		CombatComponent->OnComboStepStarted.AddUObject(
+			this, &AAesirPlayerCharacter::HandleComboStepStarted);
 	}
 	
 	if (UAnimInstance* AnimInstance =
@@ -637,6 +646,20 @@ void AAesirPlayerCharacter::BeginPlay()
 void AAesirPlayerCharacter::EndPlay(
 	const EEndPlayReason::Type EndPlayReason)
 {
+	if (UWorld* World = GetWorld())
+	{
+		FTimerManager& Timers = World->GetTimerManager();
+		Timers.ClearTimer(HitStunTimerHandle);
+		Timers.ClearTimer(PerfectGuardWindowTimerHandle);
+		Timers.ClearTimer(GuardCounterWindowTimerHandle);
+	}
+
+	if (CombatComponent)
+	{
+		CombatComponent->OnRecoveryCancelWindowOpened.RemoveAll(this);
+		CombatComponent->OnComboStepStarted.RemoveAll(this);
+	}
+
 	if (AAesirCameraGuideTrigger* Guide = Cast<AAesirCameraGuideTrigger>(ActiveCameraGuideOwner.Get()))
 	{
 		Guide->CancelGuide();
@@ -1009,10 +1032,18 @@ bool AAesirPlayerCharacter::IsCameraFadeableActor(
 
 void AAesirPlayerCharacter::HandleLightAttackInput()
 {
-	if (bIsHitStunned ||
-		EvadeState != EAesirEvadeState::None ||
-		IsGASDead())
+	if (IsGASDead())
 		return;
+
+	if (bIsHitStunned || EvadeState != EAesirEvadeState::None)
+	{
+		BufferPlayerAction(EAesirBufferedPlayerAction::LightAttack);
+		return;
+	}
+
+	ClearBufferedPlayerAction();
+	StopActiveHitReactMontage(0.10f);
+	ReleaseActiveGuard();
 	
 	if (CombatComponent)
 	{
@@ -1034,10 +1065,18 @@ void AAesirPlayerCharacter::HandleLightAttackInput()
 
 void AAesirPlayerCharacter::HandleHeavyAttackInput()
 {
-	if (bIsHitStunned ||
-		EvadeState != EAesirEvadeState::None ||
-		IsGASDead())
+	if (IsGASDead())
 		return;
+
+	if (bIsHitStunned || EvadeState != EAesirEvadeState::None)
+	{
+		BufferPlayerAction(EAesirBufferedPlayerAction::HeavyAttack);
+		return;
+	}
+
+	ClearBufferedPlayerAction();
+	StopActiveHitReactMontage(0.10f);
+	ReleaseActiveGuard();
 	
 	if (CombatComponent)
 	{
@@ -1054,6 +1093,152 @@ void AAesirPlayerCharacter::HandleHeavyAttackInput()
 			*GetNameSafe(AttackTarget));
 
 		CombatComponent->TryHeavyAttack();
+	}
+}
+
+void AAesirPlayerCharacter::HandleGuardPressed()
+{
+	bGuardInputHeld = true;
+	if (IsGASDead())
+		return;
+
+	if (bIsHitStunned || EvadeState != EAesirEvadeState::None)
+	{
+		BufferPlayerAction(EAesirBufferedPlayerAction::Guard);
+		return;
+	}
+
+	if (CombatComponent && CombatComponent->IsAttacking())
+	{
+		if (!CombatComponent->CanCancelRecovery())
+		{
+			BufferPlayerAction(EAesirBufferedPlayerAction::Guard);
+			return;
+		}
+
+		CombatComponent->CancelAttack(0.08f);
+	}
+
+	ClearBufferedPlayerAction();
+	TryActivateGuardAbility();
+}
+
+void AAesirPlayerCharacter::HandleGuardReleased()
+{
+	bGuardInputHeld = false;
+	if (BufferedPlayerAction == EAesirBufferedPlayerAction::Guard)
+	{
+		ClearBufferedPlayerAction();
+	}
+	ReleaseActiveGuard();
+}
+
+void AAesirPlayerCharacter::ReleaseActiveGuard()
+{
+	if (!AbilitySystemComponent ||
+		!AbilitySystemComponent->HasMatchingGameplayTag(AesirGameplayTags::State_Blocking))
+	{
+		return;
+	}
+
+	const FGameplayTag ReleaseTag =
+		FGameplayTag::RequestGameplayTag(FName(TEXT("Event.Player.Guard.Release")), false);
+	if (ReleaseTag.IsValid())
+	{
+		UAbilitySystemBlueprintLibrary::SendGameplayEventToActor(this, ReleaseTag, FGameplayEventData());
+	}
+}
+
+bool AAesirPlayerCharacter::TryActivateGuardAbility()
+{
+	const FGameplayTag GuardTag =
+		FGameplayTag::RequestGameplayTag(FName(TEXT("Ability.Player.Guard")), false);
+	if (!AbilitySystemComponent || !GuardTag.IsValid())
+		return false;
+
+	StopActiveHitReactMontage(0.08f);
+	return AbilitySystemComponent->TryActivateAbilitiesByTag(FGameplayTagContainer(GuardTag));
+}
+
+void AAesirPlayerCharacter::BufferPlayerAction(EAesirBufferedPlayerAction Action)
+{
+	const UWorld* World = GetWorld();
+	BufferedPlayerAction = Action;
+	// A held guard request is canceled by HandleGuardReleased.
+	BufferedPlayerActionExpireTime = World && Action != EAesirBufferedPlayerAction::Guard
+		? World->GetTimeSeconds() + ActionInputBufferDuration
+		: -1.0;
+
+	if (CombatComponent &&
+		(Action == EAesirBufferedPlayerAction::Evade || Action == EAesirBufferedPlayerAction::Guard))
+	{
+		CombatComponent->ClearBufferedAttack();
+	}
+}
+
+void AAesirPlayerCharacter::ClearBufferedPlayerAction()
+{
+	BufferedPlayerAction = EAesirBufferedPlayerAction::None;
+	BufferedPlayerActionExpireTime = -1.0;
+}
+
+bool AAesirPlayerCharacter::TryConsumeBufferedPlayerAction()
+{
+	if (BufferedPlayerAction == EAesirBufferedPlayerAction::None)
+		return false;
+
+	const UWorld* World = GetWorld();
+	if (World && BufferedPlayerActionExpireTime >= 0.0 &&
+		World->GetTimeSeconds() > BufferedPlayerActionExpireTime)
+	{
+		ClearBufferedPlayerAction();
+		return false;
+	}
+
+	const EAesirBufferedPlayerAction Action = BufferedPlayerAction;
+	ClearBufferedPlayerAction();
+
+	switch (Action)
+	{
+	case EAesirBufferedPlayerAction::LightAttack:
+		HandleLightAttackInput();
+		return true;
+	case EAesirBufferedPlayerAction::HeavyAttack:
+		HandleHeavyAttackInput();
+		return true;
+	case EAesirBufferedPlayerAction::Evade:
+		HandleEvadeInput();
+		return true;
+	case EAesirBufferedPlayerAction::Guard:
+		if (bGuardInputHeld)
+		{
+			HandleGuardPressed();
+			return true;
+		}
+		return false;
+	default:
+		return false;
+	}
+}
+
+void AAesirPlayerCharacter::HandleRecoveryCancelWindowOpened()
+{
+	if (!CombatComponent || !CombatComponent->CanCancelRecovery())
+		return;
+
+	if (BufferedPlayerAction == EAesirBufferedPlayerAction::Evade ||
+		(BufferedPlayerAction == EAesirBufferedPlayerAction::Guard && bGuardInputHeld))
+	{
+		TryConsumeBufferedPlayerAction();
+	}
+}
+
+void AAesirPlayerCharacter::HandleComboStepStarted(EAesirAttackType, int32 ComboIndex)
+{
+	if (ComboIndex > 0)
+	{
+		AttackAssistTarget = ResolveAttackAssistTarget();
+		AttackFacingAssistTimeRemaining = AttackFacingAssistDuration;
 	}
 }
 
@@ -1167,17 +1352,34 @@ void AAesirPlayerCharacter::HandleLockOnInput()
 
 void AAesirPlayerCharacter::HandleEvadeInput()
 {
-	if (bIsHitStunned ||
-		(CombatComponent &&
-			CombatComponent->IsDamageWindowActive()) ||
-		IsGASDead() ||
-		GetCharacterMovement()->IsFalling())
+	const UCharacterMovementComponent* Movement = GetCharacterMovement();
+	if (IsGASDead() || (Movement && Movement->IsFalling()))
 		return;
+
+	if (bIsHitStunned)
+	{
+		BufferPlayerAction(EAesirBufferedPlayerAction::Evade);
+		return;
+	}
 
 	UWorld* World = GetWorld();
-
 	if (!World || EvadeState == EAesirEvadeState::Rolling)
 		return;
+
+	if (CombatComponent && CombatComponent->IsAttacking())
+	{
+		if (!CombatComponent->CanCancelRecovery())
+		{
+			BufferPlayerAction(EAesirBufferedPlayerAction::Evade);
+			return;
+		}
+
+		CombatComponent->CancelAttack(0.08f);
+	}
+
+	ClearBufferedPlayerAction();
+	StopActiveHitReactMontage(0.08f);
+	ReleaseActiveGuard();
 
 	const double CurrentTime = World->GetTimeSeconds();
 
@@ -1256,13 +1458,37 @@ bool AAesirPlayerCharacter::TryPlayEvadeMontage(const TMap<EAesirEvadeDirection,
 {
 	UAnimInstance* AnimInstance =
 		GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	if (!AnimInstance)
+		return false;
 
 	const TObjectPtr<UAnimMontage>* FoundMontage =
 		MontageMap.Find(Direction);
 
-	if (!AnimInstance ||
-		!FoundMontage ||
-		!IsValid(FoundMontage->Get()))
+	if (!FoundMontage || !IsValid(FoundMontage->Get()))
+	{
+		using EDirection = EAesirEvadeDirection;
+		// Each row follows EAesirEvadeDirection order, starting with Forward.
+		static const TArray<EDirection, TInlineAllocator<4>> FallbackDirections[] =
+		{
+			{EDirection::ForwardLeft, EDirection::ForwardRight, EDirection::Left, EDirection::Right},
+			{EDirection::Forward, EDirection::Right, EDirection::ForwardLeft},
+			{EDirection::ForwardRight, EDirection::BackwardRight},
+			{EDirection::Backward, EDirection::Right, EDirection::BackwardLeft},
+			{EDirection::BackwardLeft, EDirection::BackwardRight, EDirection::Left, EDirection::Right},
+			{EDirection::Backward, EDirection::Left, EDirection::BackwardRight},
+			{EDirection::ForwardLeft, EDirection::BackwardLeft},
+			{EDirection::Forward, EDirection::Left, EDirection::ForwardRight}
+		};
+
+		for (EDirection Fallback : FallbackDirections[static_cast<int32>(Direction)])
+		{
+			FoundMontage = MontageMap.Find(Fallback);
+			if (FoundMontage && IsValid(FoundMontage->Get()))
+				break;
+		}
+	}
+
+	if (!FoundMontage || !IsValid(FoundMontage->Get()))
 		return false;
 
 	UAnimMontage* Montage = FoundMontage->Get();
@@ -1343,43 +1569,70 @@ bool AAesirPlayerCharacter::TryGetLockOnMovementBasis(FVector& OutForwardDirecti
 	return true;
 }
 
+UAnimMontage* AAesirPlayerCharacter::ResolveHitReactMontage(
+	const FVector& HitLocation, const AActor* DamageCauser) const
+{
+	const FVector SourceLocation = DamageCauser ? DamageCauser->GetActorLocation() : HitLocation;
+	const FVector HitDirection = (SourceLocation - GetActorLocation()).GetSafeNormal2D();
+	UAnimMontage* Montage = HitReactFrontMontage;
+	if (!HitDirection.IsNearlyZero())
+	{
+		const double ForwardDot = FVector::DotProduct(HitDirection, GetActorForwardVector().GetSafeNormal2D());
+		const double RightDot = FVector::DotProduct(HitDirection, GetActorRightVector().GetSafeNormal2D());
+		if (ForwardDot <= -0.5f)
+		{
+			Montage = HitReactBackMontage;
+		}
+		else if (ForwardDot < 0.5f)
+		{
+			Montage = RightDot >= 0.0f ? HitReactRightMontage.Get() : HitReactLeftMontage.Get();
+		}
+	}
+
+	if (Montage)
+		return Montage;
+
+	for (UAnimMontage* Fallback : {HitReactFrontMontage.Get(), HitReactBackMontage.Get(),
+		HitReactLeftMontage.Get(), HitReactRightMontage.Get()})
+	{
+		if (Fallback)
+			return Fallback;
+	}
+	return nullptr;
+}
+
+void AAesirPlayerCharacter::StopActiveHitReactMontage(float BlendOutTime)
+{
+	if (ActiveHitReactMontage)
+	{
+		UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+		if (AnimInstance && AnimInstance->Montage_IsPlaying(ActiveHitReactMontage))
+		{
+			AnimInstance->Montage_Stop(BlendOutTime, ActiveHitReactMontage);
+		}
+		ActiveHitReactMontage = nullptr;
+	}
+}
+
 void AAesirPlayerCharacter::HandleHitReceived(FVector HitLocation, AActor* DamageCauser, bool bFatalHit)
 {
 	if (bFatalHit)
 		return;
-	
+
+	ClearBufferedPlayerAction();
 	if (CombatComponent)
-		CombatComponent->CancelAttack();
+		CombatComponent->CancelAttack(0.06f);
 
-	if (ActiveEvadeMontage)
+	UAnimInstance* AnimInstance = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	if (UAnimMontage* EvadeMontage = ActiveEvadeMontage)
 	{
-		if (UAnimInstance* AnimInstance =
-			GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+		if (AnimInstance)
 		{
-			AnimInstance->Montage_Stop(0.1f, ActiveEvadeMontage);
+			AnimInstance->Montage_Stop(0.08f, EvadeMontage);
 		}
+		HandleEvadeMontageEnded(EvadeMontage, true);
 	}
 
-	if (bFatalHit)
-	{
-		GetWorldTimerManager().ClearTimer(HitStunTimerHandle);
-		bIsHitStunned = false;
-
-		SetDamageInvulnerable(false);
-
-		GetCharacterMovement()->StopMovementImmediately();
-		GetCharacterMovement()->DisableMovement();
-		StopJumping();
-
-		if (CombatStateComponent)
-		{
-			CombatStateComponent->SetCombatState(
-				EAesirCombatState::Dead);
-		}
-
-		return;
-	}
-	
 	bIsHitStunned = true;
 
 	if (CombatStateComponent)
@@ -1392,12 +1645,29 @@ void AAesirPlayerCharacter::HandleHitReceived(FVector HitLocation, AActor* Damag
 	GetCharacterMovement()->DisableMovement();
 	StopJumping();
 	
-	GetWorldTimerManager().SetTimer(
-		HitStunTimerHandle,	
-		this, 
-		&AAesirPlayerCharacter::EndHitStun, 
-		HitStunDuration, 
+	FTimerManager& Timers = GetWorldTimerManager();
+	Timers.ClearTimer(HitStunTimerHandle);
+	Timers.SetTimer(
+		HitStunTimerHandle,
+		this,
+		&AAesirPlayerCharacter::EndHitStun,
+		HitStunDuration,
 		false);
+
+	const FGameplayTag GuardBrokenTag =
+		FGameplayTag::RequestGameplayTag(FName(TEXT("state.guard_broken")), false);
+	if (AbilitySystemComponent && GuardBrokenTag.IsValid() &&
+		AbilitySystemComponent->HasMatchingGameplayTag(GuardBrokenTag))
+	{
+		return;
+	}
+
+	UAnimMontage* HitReactMontage = ResolveHitReactMontage(HitLocation, DamageCauser);
+	if (AnimInstance && HitReactMontage &&
+		AnimInstance->Montage_Play(HitReactMontage, HitReactMontagePlayRate) > 0.0f)
+	{
+		ActiveHitReactMontage = HitReactMontage;
+	}
 }
 
 void AAesirPlayerCharacter::HandleEvadeNotifyBegin(FName NotifyName,
@@ -1446,7 +1716,13 @@ void AAesirPlayerCharacter::HandleEvadeMontageEnded(UAnimMontage* Montage, bool 
 	}
 
 	if (bInterrupted)
+	{
 		LastEvadeInputTime = -1.0;
+	}
+	else if (!IsGASDead() && !bIsHitStunned && !TryConsumeBufferedPlayerAction() && bGuardInputHeld)
+	{
+		TryActivateGuardAbility();
+	}
 }
 
 void AAesirPlayerCharacter::HandleAttackStateChanged(bool bIsAttacking)
@@ -1470,6 +1746,10 @@ void AAesirPlayerCharacter::HandleAttackStateChanged(bool bIsAttacking)
 
 void AAesirPlayerCharacter::HandlePlayerDeath(AController* InstigatedBy, AActor* DamageCauser)
 {
+	StopActiveHitReactMontage(0.05f);
+	ClearBufferedPlayerAction();
+	bGuardInputHeld = false;
+
 	GetWorldTimerManager().ClearTimer(HitStunTimerHandle);
 	GetWorldTimerManager().ClearTimer(
 		PerfectGuardWindowTimerHandle);
@@ -1562,6 +1842,11 @@ void AAesirPlayerCharacter::EndHitStun()
 			CombatStateComponent->IsInCombatState(EAesirCombatState::HitReact))
 		{
 			RestoreDefaultCombatState();
+		}
+
+		if (!TryConsumeBufferedPlayerAction() && bGuardInputHeld)
+		{
+			TryActivateGuardAbility();
 		}
 	}
 }

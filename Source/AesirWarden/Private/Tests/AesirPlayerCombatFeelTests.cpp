@@ -1,0 +1,312 @@
+#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+
+#include "Misc/AutomationTest.h"
+
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Animation/AnimNotifies/AnimNotify.h"
+#include "Characters/Player/AesirPlayerCharacter.h"
+#include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirCombatStateComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/SkeletalMesh.h"
+#include "Engine/World.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "TimerManager.h"
+#include "UObject/Package.h"
+
+namespace AesirPlayerCombatFeelTests
+{
+	const FName ComboNotifyName(TEXT("ComboWindow"));
+	const FName DamageNotifyName(TEXT("AttackWindow"));
+
+	class FCombatWorld
+	{
+	public:
+		FCombatWorld()
+		{
+			const UWorld::InitializationValues Initialization = UWorld::InitializationValues()
+				.InitializeScenes(false).AllowAudioPlayback(false).CreateNavigation(false)
+				.CreateAISystem(false).ShouldSimulatePhysics(false).SetTransactional(false);
+			World = UWorld::CreateWorld(EWorldType::Game, false,
+				MakeUniqueObjectName(GetTransientPackage(), UWorld::StaticClass(), TEXT("AesirCombatFeelTest")),
+				GetTransientPackage(), true, ERHIFeatureLevel::Num, &Initialization);
+			if (World)
+			{
+				GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+			}
+		}
+
+		~FCombatWorld()
+		{
+			if (World)
+			{
+				World->DestroyWorld(false);
+				GEngine->DestroyWorldContext(World);
+			}
+		}
+
+		UAesirCombatComponent* SpawnCombatComponent()
+		{
+			ACharacter* Character = World ? World->SpawnActor<ACharacter>() : nullptr;
+			USkeletalMesh* Mesh = LoadObject<USkeletalMesh>(nullptr,
+				TEXT("/Game/ThirdParty/Epic/ParagonGreystone/Characters/Heroes/Greystone/Skins/Tough/Meshes/Greystone_Tough.Greystone_Tough"));
+			TemplateMontage = LoadObject<UAnimMontage>(nullptr,
+				TEXT("/Game/Aesir/Animations/Player/Combat/Montages/Attack/AM_Player_Attack_B_01.AM_Player_Attack_B_01"));
+			if (!Character || !Character->GetMesh() || !Mesh || !TemplateMontage)
+				return nullptr;
+
+			Character->GetMesh()->SetSkeletalMesh(Mesh);
+			Character->GetMesh()->SetAnimInstanceClass(UAnimInstance::StaticClass());
+			Character->GetMesh()->InitAnim(true);
+			AnimInstance = Character->GetMesh()->GetAnimInstance();
+
+			UAesirCombatComponent* Combat = NewObject<UAesirCombatComponent>(Character);
+			Character->GetMesh()->ComponentTags.AddUnique(FName(TEXT("Weapon")));
+			Character->AddInstanceComponent(Combat);
+			Combat->RegisterComponent();
+			return Combat;
+		}
+
+		UAnimMontage* MakeAttackMontage() const
+		{
+			return TemplateMontage
+				? DuplicateObject<UAnimMontage>(TemplateMontage, GetTransientPackage())
+				: nullptr;
+		}
+
+		FBranchingPointNotifyPayload MakeNotify(UAnimMontage* Montage) const
+		{
+			const FAnimMontageInstance* Instance = AnimInstance->GetActiveInstanceForMontage(Montage);
+			return FBranchingPointNotifyPayload(AnimInstance->GetSkelMeshComponent(), Montage, nullptr,
+				Instance ? Instance->GetInstanceID() : INDEX_NONE);
+		}
+
+		void AdvanceWorldTime(float Seconds) const
+		{
+			// The world clock advances while the synthetic animation stays at its initial pose.
+			World->Tick(LEVELTICK_TimeOnly, Seconds);
+		}
+
+		UWorld* World = nullptr;
+		UAnimInstance* AnimInstance = nullptr;
+
+	private:
+		UAnimMontage* TemplateMontage = nullptr;
+	};
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirCrossComboAndBufferTTLTest,
+	"Aesir.Player.CombatFeel.CrossComboAndBufferTTL",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirCrossComboAndBufferTTLTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	UAesirCombatComponent* Combat = Fixture.SpawnCombatComponent();
+	if (!TestNotNull(TEXT("Combat component"), Combat) ||
+		!TestNotNull(TEXT("Native anim instance"), Fixture.AnimInstance))
+	{
+		return false;
+	}
+
+	UAnimMontage* Light = Fixture.MakeAttackMontage();
+	UAnimMontage* LightFollowUp = Fixture.MakeAttackMontage();
+	UAnimMontage* HeavyFollowUp = Fixture.MakeAttackMontage();
+	Combat->LightAttackMontages = {Light, LightFollowUp};
+	Combat->HeavyAttackMontages = {nullptr, HeavyFollowUp};
+
+	EAesirAttackType LastStartedType = EAesirAttackType::None;
+	int32 LastStartedIndex = INDEX_NONE;
+	const FDelegateHandle StepHandle = Combat->OnComboStepStarted.AddLambda(
+		[&LastStartedType, &LastStartedIndex](EAesirAttackType Type, int32 Index)
+		{
+			LastStartedType = Type;
+			LastStartedIndex = Index;
+		});
+
+	TestFalse(TEXT("A default component does not opt into cross-type combos"), Combat->bAllowCrossTypeComboBranching);
+	Combat->TryLightAttack();
+	if (!TestTrue(TEXT("A real montage starts the light attack"), Combat->IsAttacking()))
+	{
+		Combat->OnComboStepStarted.Remove(StepHandle);
+		return false;
+	}
+	Combat->TryHeavyAttack();
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(Light));
+	TestEqual(TEXT("The default component rejects the heavy input"), Combat->GetCurrentAttackType(), EAesirAttackType::Light);
+	TestEqual(TEXT("The cross-type input did not advance"), Combat->GetCurrentComboIndex(), 0);
+	Combat->HandleMontageNotifyEnd(ComboNotifyName, Fixture.MakeNotify(Light));
+
+	Combat->TryLightAttack();
+	Fixture.AdvanceWorldTime(Combat->ComboInputBufferDuration + 0.05f);
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(Light));
+	TestEqual(TEXT("The default component retains its original same-type buffer"), Combat->GetCurrentComboIndex(), 1);
+	Combat->CancelAttack();
+
+	Combat->SetAllowCrossTypeComboBranching(true);
+	Combat->TryLightAttack();
+	Combat->TryHeavyAttack();
+	Fixture.AdvanceWorldTime(Combat->ComboInputBufferDuration * 0.5f);
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(Light));
+	TestEqual(TEXT("Fresh input branches into heavy"), Combat->GetCurrentAttackType(), EAesirAttackType::Heavy);
+	TestEqual(TEXT("The new type advances at the same chain index"), Combat->GetCurrentComboIndex(), 1);
+	TestTrue(TEXT("The heavy follow-up montage is playing"), Fixture.AnimInstance->Montage_IsPlaying(HeavyFollowUp));
+	TestEqual(TEXT("The step delegate reports the branch type"), LastStartedType, EAesirAttackType::Heavy);
+	TestEqual(TEXT("The step delegate reports the branch index"), LastStartedIndex, 1);
+	Combat->CancelAttack();
+
+	Combat->TryLightAttack();
+	Combat->TryHeavyAttack();
+	Fixture.AdvanceWorldTime(Combat->ComboInputBufferDuration + 0.05f);
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(Light));
+	TestEqual(TEXT("Expired input leaves the light attack playing"), Combat->GetCurrentAttackType(), EAesirAttackType::Light);
+	TestEqual(TEXT("Expired input does not advance the combo"), Combat->GetCurrentComboIndex(), 0);
+	TestFalse(TEXT("The expired buffer is cleared"), Combat->bAttackInputBuffered);
+
+	Combat->TryHeavyAttack();
+	TestEqual(TEXT("Fresh input can still use the open combo window"), Combat->GetCurrentAttackType(), EAesirAttackType::Heavy);
+	Combat->OnComboStepStarted.Remove(StepHandle);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirRecoveryCancelGatingTest,
+	"Aesir.Player.CombatFeel.RecoveryCancelGating",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirRecoveryCancelGatingTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	UAesirCombatComponent* Combat = Fixture.SpawnCombatComponent();
+	if (Combat)
+	{
+		Combat->CacheWeaponMesh();
+	}
+	if (!TestNotNull(TEXT("Combat component"), Combat) ||
+		!TestNotNull(TEXT("Native anim instance"), Fixture.AnimInstance) ||
+		!TestNotNull(TEXT("Cached weapon mesh"), Combat->WeaponMesh.Get()))
+	{
+		return false;
+	}
+
+	UAnimMontage* Montage = Fixture.MakeAttackMontage();
+	Combat->SetAllowCrossTypeComboBranching(true);
+	Combat->LightAttackMontages = {Montage};
+	Combat->TryLightAttack();
+	if (!TestTrue(TEXT("A real montage starts the attack"), Combat->IsAttacking()))
+		return false;
+
+	const FBranchingPointNotifyPayload Notify = Fixture.MakeNotify(Montage);
+	TestFalse(TEXT("Windup cannot be canceled"), Combat->CanCancelRecovery());
+	Combat->HandleMontageNotifyBegin(DamageNotifyName, Notify);
+	TestTrue(TEXT("The attack notify starts the damage window"), Combat->IsDamageWindowActive());
+	TestFalse(TEXT("The active attack window cannot be canceled"), Combat->CanCancelRecovery());
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Notify);
+	TestFalse(TEXT("An overlapping combo window cannot bypass active damage"), Combat->CanCancelRecovery());
+	Combat->HandleMontageNotifyEnd(ComboNotifyName, Notify);
+	Combat->HandleMontageNotifyEnd(DamageNotifyName, Notify);
+
+	TestFalse(TEXT("The post-hit delay gates recovery"), Combat->CanCancelRecovery());
+	FTimerManager& Timers = Fixture.World->GetTimerManager();
+	TestTrue(TEXT("Closing the damage window schedules a recovery notification"),
+		Timers.TimerExists(Combat->RecoveryCancelTimerHandle));
+	Fixture.AdvanceWorldTime(Combat->RecoveryCancelPostAttackWindowDelay + 0.01f);
+	TestTrue(TEXT("Recovery is cancelable after the delay"), Combat->CanCancelRecovery());
+
+	Combat->CancelAttack(0.08f);
+	TestFalse(TEXT("Cancel clears the current attack"), Combat->IsAttacking());
+	TestFalse(TEXT("Cancel stops montage playback"), Fixture.AnimInstance->Montage_IsPlaying(Montage));
+	TestFalse(TEXT("Cancel clears the recovery timer"), Timers.TimerExists(Combat->RecoveryCancelTimerHandle));
+	TestFalse(TEXT("Idle is not a recovery window"), Combat->CanCancelRecovery());
+
+	Combat->TryLightAttack();
+	TestFalse(TEXT("A new step starts with a closed recovery window"), Combat->CanCancelRecovery());
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(Montage));
+	TestTrue(TEXT("ComboWindow allows cancellation immediately"), Combat->CanCancelRecovery());
+	Combat->CancelAttack();
+	TestFalse(TEXT("Cancel closes the combo window"), Combat->IsComboWindowOpen());
+	TestEqual(TEXT("Cancel resets the combo index"), Combat->GetCurrentComboIndex(), INDEX_NONE);
+
+	Combat->TryLightAttack();
+	const FBranchingPointNotifyPayload OverlapNotify = Fixture.MakeNotify(Montage);
+	const FDelegateHandle RecoveryHandle = Combat->OnRecoveryCancelWindowOpened.AddLambda([Combat]()
+	{
+		if (Combat->CanCancelRecovery())
+		{
+			Combat->CancelAttack(0.08f);
+		}
+	});
+	Combat->HandleMontageNotifyBegin(DamageNotifyName, OverlapNotify);
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, OverlapNotify);
+	TestTrue(TEXT("Buffered defense waits while the damage window is active"), Combat->IsAttacking());
+	Combat->HandleMontageNotifyEnd(DamageNotifyName, OverlapNotify);
+	TestFalse(TEXT("The open combo window accepts buffered defense as soon as damage ends"), Combat->IsAttacking());
+	Combat->OnRecoveryCancelWindowOpened.Remove(RecoveryHandle);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirHitReactDirectionalSelectionTest,
+	"Aesir.Player.CombatFeel.HitReactDirectionalSelection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirHitReactDirectionalSelectionTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	if (!TestNotNull(TEXT("Private world"), Fixture.World))
+		return false;
+
+	AAesirPlayerCharacter* Player = Fixture.World->SpawnActor<AAesirPlayerCharacter>(
+		FVector(200.0, 300.0, 100.0), FRotator(0.0, 90.0, 0.0));
+	ACharacter* DamageCauser = Fixture.World->SpawnActor<ACharacter>(FVector(-400.0, 0.0, 100.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Player"), Player) || !TestNotNull(TEXT("Damage causer"), DamageCauser))
+		return false;
+
+	UAnimMontage* Front = NewObject<UAnimMontage>(GetTransientPackage());
+	UAnimMontage* Back = NewObject<UAnimMontage>(GetTransientPackage());
+	UAnimMontage* Left = NewObject<UAnimMontage>(GetTransientPackage());
+	UAnimMontage* Right = NewObject<UAnimMontage>(GetTransientPackage());
+	Player->HitReactFrontMontage = Front;
+	Player->HitReactBackMontage = Back;
+	Player->HitReactLeftMontage = Left;
+	Player->HitReactRightMontage = Right;
+
+	const FVector Origin = Player->GetActorLocation();
+	const FVector Forward = Player->GetActorForwardVector() * 300.0;
+	const FVector Side = Player->GetActorRightVector() * 300.0;
+	TestEqual(TEXT("Front hit"), Player->ResolveHitReactMontage(Origin + Forward, nullptr), Front);
+	TestEqual(TEXT("Back hit"), Player->ResolveHitReactMontage(Origin - Forward, nullptr), Back);
+	TestEqual(TEXT("Left hit"), Player->ResolveHitReactMontage(Origin - Side, nullptr), Left);
+	TestEqual(TEXT("Right hit"), Player->ResolveHitReactMontage(Origin + Side, nullptr), Right);
+	TestEqual(TEXT("A vertical-only hit falls back to front"),
+		Player->ResolveHitReactMontage(Origin + FVector(0.0, 0.0, 300.0), nullptr), Front);
+
+	DamageCauser->SetActorLocation(Origin - Forward);
+	TestEqual(TEXT("Damage causer location takes precedence over hit location"),
+		Player->ResolveHitReactMontage(Origin + Side, DamageCauser), Back);
+
+	Player->HitReactBackMontage = nullptr;
+	TestEqual(TEXT("Missing direction falls back to front"), Player->ResolveHitReactMontage(Origin - Forward, nullptr), Front);
+	Player->HitReactFrontMontage = nullptr;
+	TestEqual(TEXT("Missing front falls back to another montage"), Player->ResolveHitReactMontage(Origin + Forward, nullptr), Left);
+	Player->HitReactLeftMontage = nullptr;
+	Player->HitReactRightMontage = nullptr;
+	TestNull(TEXT("No configured montage returns null"), Player->ResolveHitReactMontage(Origin, nullptr));
+
+	Player->HandleHitReceived(Origin, DamageCauser, true);
+	TestTrue(TEXT("The fatal hit is left to the death handler"), Player->CombatStateComponent->IsInCombatState(EAesirCombatState::Idle));
+	TestFalse(TEXT("A fatal hit does not start a stun timer"), Fixture.World->GetTimerManager().TimerExists(Player->HitStunTimerHandle));
+
+	Player->HandleHitReceived(Origin, DamageCauser, false);
+	TestTrue(TEXT("A non-fatal hit enters HitReact"), Player->CombatStateComponent->IsInCombatState(EAesirCombatState::HitReact));
+	TestTrue(TEXT("A non-fatal hit starts hitstun"), Player->bIsHitStunned);
+	TestEqual(TEXT("Hitstun disables movement"), Player->GetCharacterMovement()->MovementMode.GetValue(), MOVE_None);
+	TestTrue(TEXT("A non-fatal hit schedules recovery"), Fixture.World->GetTimerManager().TimerExists(Player->HitStunTimerHandle));
+	return true;
+}
+
+#endif

@@ -1,0 +1,64 @@
+// Copyright (c) 2026 YYchainsaw. All rights reserved.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Framework/Flow/AesirLevelFlowTypes.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "TimerManager.h"
+#include "AesirEncounterAudioSubsystem.generated.h"
+
+class AAesirCombatPrototypeGameMode;
+class UAudioComponent;
+class USoundAttenuation;
+class USoundBase;
+
+enum class EAesirMatchResult : uint8;
+
+/** Owns encounter audio within the current world, including crossfades and teardown. */
+UCLASS()
+class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	void SetEncounterPhase(EAesirLevelFlowState Phase);
+	void PlayPerfectGuard(const FVector& Location);
+	void PlayPoiseBreak(const FVector& Location);
+	void PlayMatchResult(EAesirMatchResult Result);
+
+	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
+	virtual void Deinitialize() override;
+
+private:
+	enum class EBed : uint8 { Silent, Campfire, Approach, Combat };
+
+	void UpdateExplorationBed();
+	void SwitchBed(EBed Desired);
+	void PlaySpatialCue(FName Name, const FVector& Location, float Volume);
+	USoundBase* FindSound(FName Name);
+	bool CanPlayInWorld() const;
+
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<USoundBase>> Sounds;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> SpatialAttenuation;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> ActiveBed;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> FadingBed;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> ResultCue;
+
+	TOptional<FVector> CampAnchor;
+	FTimerHandle ExplorationBedTimer;
+	EBed CurrentBed = EBed::Silent;
+	double LastPerfectGuardAt = -1.0;
+	double LastPoiseBreakAt = -1.0;
+	bool bPlayedResult = false;
+	TWeakObjectPtr<AAesirCombatPrototypeGameMode> ObservedMode;
+	FDelegateHandle MatchFinishedHandle;
+};
