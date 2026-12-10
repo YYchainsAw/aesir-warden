@@ -24,6 +24,7 @@ struct FBranchingPointNotifyPayload;
 struct FOnAttributeChangeData;
 struct FGameplayEventData;
 struct FGameplayTag;
+enum class EAesirAttackType : uint8;
 
 UENUM(BlueprintType)
 enum class EAesirPlayerGait : uint8
@@ -119,10 +120,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Input")
 	void DoEvade();
 
+	UFUNCTION(BlueprintCallable, Category = "Aesir|Input")
+	void HandleGuardPressed();
+
+	UFUNCTION(BlueprintCallable, Category = "Aesir|Input")
+	void HandleGuardReleased();
+
 	UFUNCTION(BlueprintPure, Category = "Aesir|Movement")
 	bool IsEvading() const { return EvadeState != EAesirEvadeState::None; }
 
 protected:
+	UAnimMontage* ResolveHitReactMontage(const FVector& HitLocation, const AActor* DamageCauser) const;
+
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	
@@ -131,12 +140,33 @@ protected:
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAesirHitReactDirectionalSelectionTest;
+#endif
+
+	enum class EAesirBufferedPlayerAction : uint8
+	{
+		None,
+		LightAttack,
+		HeavyAttack,
+		Evade,
+		Guard
+	};
+
 	void HandleToggleGaitInput();
 	void HandleMoveInputReleased();
 	void ApplyDesiredGait();
 	void UpdateFacingMode();
 	void HandleLightAttackInput();
 	void HandleHeavyAttackInput();
+	void ReleaseActiveGuard();
+	bool TryActivateGuardAbility();
+	void BufferPlayerAction(EAesirBufferedPlayerAction Action);
+	void ClearBufferedPlayerAction();
+	bool TryConsumeBufferedPlayerAction();
+	void HandleRecoveryCancelWindowOpened();
+	void HandleComboStepStarted(EAesirAttackType AttackType, int32 ComboIndex);
+	void StopActiveHitReactMontage(float BlendOutTime = 0.12f);
 	AActor* ResolveAttackAssistTarget() const;
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
@@ -205,7 +235,27 @@ private:
 	
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat",
 		meta = (ClampMin = "0.05"))
-	float HitStunDuration = 0.8f;
+	float HitStunDuration = 0.45f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|HitReact")
+	TObjectPtr<UAnimMontage> HitReactFrontMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|HitReact")
+	TObjectPtr<UAnimMontage> HitReactBackMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|HitReact")
+	TObjectPtr<UAnimMontage> HitReactLeftMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|HitReact")
+	TObjectPtr<UAnimMontage> HitReactRightMontage;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|HitReact",
+		meta = (ClampMin = "0.5", ClampMax = "2.5"))
+	float HitReactMontagePlayRate = 1.25f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|InputBuffer",
+		meta = (ClampMin = "0.05", ClampMax = "0.50"))
+	float ActionInputBufferDuration = 0.22f;
 	
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Aesir|Health",
 		meta=(AllowPrivateAccess="true"))
@@ -407,6 +457,13 @@ private:
 	FTimerHandle GuardCounterWindowTimerHandle;
 	TWeakObjectPtr<AActor> GuardCounterTarget;
 	bool bIsHitStunned = false;
+
+	EAesirBufferedPlayerAction BufferedPlayerAction = EAesirBufferedPlayerAction::None;
+	double BufferedPlayerActionExpireTime = -1.0;
+	bool bGuardInputHeld = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveHitReactMontage;
 	
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimMontage> ActiveEvadeMontage;

@@ -31,6 +31,8 @@ enum class EAesirAttackType : uint8
 	UnblockableArea
 };
 
+DECLARE_MULTICAST_DELEGATE_TwoParams(FAesirComboStepStartedSignature, EAesirAttackType, int32);
+
 UENUM(BlueprintType)
 enum class EAesirGuardInteraction : uint8
 {
@@ -70,10 +72,18 @@ public:
 	
 	bool IsAttacking() const;
 	bool IsDamageWindowActive() const;
+	void SetAllowCrossTypeComboBranching(bool bAllow) { bAllowCrossTypeComboBranching = bAllow; }
+	bool IsComboWindowOpen() const { return bComboWindowOpen; }
+	bool CanCancelRecovery() const;
+	void ClearBufferedAttack();
+	int32 GetCurrentComboIndex() const { return CurrentComboIndex; }
 	EAesirAttackType GetCurrentAttackType() const { return CurrentAttackType; }
 	EAesirGuardInteraction GetGuardInteractionForAttack(EAesirAttackType AttackType) const;
 
-	void CancelAttack();
+	/** Populates both outputs when an attack telegraph is active. */
+	bool GetActiveTelegraph(EAesirAttackType& OutAttackType, EAesirGuardInteraction& OutGuardInteraction) const;
+
+	void CancelAttack(float BlendOutTime = 0.1f);
 
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Combat|Guard Counter")
 	void ApplyCounterStagger(float Duration = 0.8f);
@@ -92,15 +102,24 @@ public:
 
 	FAesirAttackTelegraphStartedSignature OnAttackTelegraphStarted;
 	FAesirAttackTelegraphEndedSignature OnAttackTelegraphEnded;
+	FSimpleMulticastDelegate OnRecoveryCancelWindowOpened;
+	FAesirComboStepStartedSignature OnComboStepStarted;
 
 protected:
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAesirCrossComboAndBufferTTLTest;
+	friend class FAesirRecoveryCancelGatingTest;
+#endif
+
 	UAnimInstance* GetOwnerAnimInstance() const;
 	UAnimMontage* GetCurrentMontage() const;
+	void TryComboAttack(EAesirAttackType RequestedType);
 	void PlayAttack(EAesirAttackType AttackType, int32 ComboIndex);
 	const TArray<TObjectPtr<UAnimMontage>>* GetAttackMontages(
 		EAesirAttackType AttackType) const;
@@ -132,6 +151,17 @@ private:
 		const FVector& ImpactLocation,
 		const FVector& ImpactNormal,
 		bool& bOutHitNegated);
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Combo")
+	bool bAllowCrossTypeComboBranching = false;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Combo",
+		meta = (ClampMin = "0.05", ClampMax = "0.60"))
+	float ComboInputBufferDuration = 0.25f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Combo",
+		meta = (ClampMin = "0.0", ClampMax = "0.30"))
+	float RecoveryCancelPostAttackWindowDelay = 0.08f;
 
 	UPROPERTY(EditDefaultsOnly, Category="Aesir|Combat|Damage")
 	TSubclassOf<UGameplayEffect> GameplayDamageEffect;
@@ -286,9 +316,14 @@ private:
 	EAesirAttackType CurrentAttackType = EAesirAttackType::None;
 	int32 CurrentComboIndex = INDEX_NONE;
 	int32 CurrentAttackWindowIndex = INDEX_NONE;
+	EAesirAttackType BufferedAttackType = EAesirAttackType::None;
+	double BufferedAttackExpireTime = -1.0;
 	bool bAttackInputBuffered = false;
 	bool bComboWindowOpen = false;
+	bool bHasCompletedAttackWindowThisStep = false;
+	double AttackWindowEndedTime = -1.0;
 	bool bAttackTraceActive = false;
 	bool bTelegraphActive = false;
+	FTimerHandle RecoveryCancelTimerHandle;
 	FTimerHandle AttackRecoilTimerHandle;
 };

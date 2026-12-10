@@ -87,6 +87,17 @@ void UAesirCombatComponent::BeginPlay()
 	CacheWeaponMesh();
 }
 
+void UAesirCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(RecoveryCancelTimerHandle);
+		World->GetTimerManager().ClearTimer(AttackRecoilTimerHandle);
+	}
+
+	Super::EndPlay(EndPlayReason);
+}
+
 void UAesirCombatComponent::TickComponent(float DeltaTime, enum ELevelTick TickType,
 	FActorComponentTickFunction* ThisTickFunction)
 {
@@ -607,33 +618,43 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 
 void UAesirCombatComponent::TryLightAttack()
 {
-	if (CurrentComboIndex == INDEX_NONE)
-	{
-		PlayAttack(EAesirAttackType::Light, 0);
-		return;
-	}
-
-	if (CurrentAttackType != EAesirAttackType::Light)
-		return;
-
-	bAttackInputBuffered = true;
-
-	if (bComboWindowOpen)
-		AdvanceCombo();
+	TryComboAttack(EAesirAttackType::Light);
 }
 
 void UAesirCombatComponent::TryHeavyAttack()
 {
+	TryComboAttack(EAesirAttackType::Heavy);
+}
+
+void UAesirCombatComponent::TryComboAttack(EAesirAttackType RequestedType)
+{
 	if (CurrentComboIndex == INDEX_NONE)
 	{
-		PlayAttack(EAesirAttackType::Heavy, 0);
+		PlayAttack(RequestedType, 0);
 		return;
 	}
 
-	if (CurrentAttackType != EAesirAttackType::Heavy)
+	if (bAllowCrossTypeComboBranching)
+	{
+		if (CurrentAttackType != EAesirAttackType::Light &&
+			CurrentAttackType != EAesirAttackType::Heavy)
+		{
+			return;
+		}
+	}
+	else if (CurrentAttackType != RequestedType)
+	{
 		return;
+	}
 
+	BufferedAttackType = RequestedType;
 	bAttackInputBuffered = true;
+
+	// Only the player opts into expiring inputs. AI can queue its existing combo ahead of the window.
+	const UWorld* World = GetWorld();
+	BufferedAttackExpireTime = bAllowCrossTypeComboBranching && World
+		? World->GetTimeSeconds() + ComboInputBufferDuration
+		: -1.0;
 
 	if (bComboWindowOpen)
 		AdvanceCombo();
@@ -650,13 +671,32 @@ bool UAesirCombatComponent::IsDamageWindowActive() const
 	return bAttackTraceActive;
 }
 
-void UAesirCombatComponent::CancelAttack()
+bool UAesirCombatComponent::CanCancelRecovery() const
+{
+	if (!IsAttacking() || IsDamageWindowActive())
+		return false;
+
+	const UWorld* World = GetWorld();
+	return bComboWindowOpen ||
+		(bHasCompletedAttackWindowThisStep && World &&
+			World->GetTimeSeconds() >= AttackWindowEndedTime + RecoveryCancelPostAttackWindowDelay);
+}
+
+void UAesirCombatComponent::ClearBufferedAttack()
+{
+	bAttackInputBuffered = false;
+	BufferedAttackType = EAesirAttackType::None;
+	BufferedAttackExpireTime = -1.0;
+}
+
+void UAesirCombatComponent::CancelAttack(float BlendOutTime)
 {
 	if (UAnimInstance* AnimInstance = GetOwnerAnimInstance())
 	{
-		if (UAnimMontage* CurrentMontage = GetCurrentMontage())
+		if (UAnimMontage* CurrentMontage = GetCurrentMontage();
+			CurrentMontage && AnimInstance->Montage_IsPlaying(CurrentMontage))
 		{
-			AnimInstance->Montage_Stop(0.1f, CurrentMontage);
+			AnimInstance->Montage_Stop(BlendOutTime, CurrentMontage);
 		}
 	}
 
@@ -939,7 +979,13 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 	{
 		CurrentAttackWindowIndex = INDEX_NONE;
 	}
-	bAttackInputBuffered = false;
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(RecoveryCancelTimerHandle);
+	}
+	bHasCompletedAttackWindowThisStep = false;
+	AttackWindowEndedTime = -1.0;
+	ClearBufferedAttack();
 	bComboWindowOpen = false;
 
 	if (AnimInstance->Montage_Play(
@@ -953,6 +999,8 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 	
 	if (!bWasAttacking)
 		OnAttackStateChanged.Broadcast(true);
+
+	OnComboStepStarted.Broadcast(AttackType, ComboIndex);
 }
 
 const TArray<TObjectPtr<UAnimMontage>>* UAesirCombatComponent::GetAttackMontages(EAesirAttackType AttackType) const
@@ -978,21 +1026,32 @@ const TArray<TObjectPtr<UAnimMontage>>* UAesirCombatComponent::GetAttackMontages
 
 void UAesirCombatComponent::AdvanceCombo()
 {
-	const int32 NextComboIndex = CurrentComboIndex + 1;
-
-	const TArray<TObjectPtr<UAnimMontage>>* AttackMontages =
-		GetAttackMontages(CurrentAttackType);
-
-	if (!AttackMontages ||
-		!AttackMontages->IsValidIndex(NextComboIndex) ||
-		!(*AttackMontages)[NextComboIndex])
+	const UWorld* World = GetWorld();
+	if (BufferedAttackExpireTime >= 0.0 && World &&
+		World->GetTimeSeconds() > BufferedAttackExpireTime)
 	{
-		bAttackInputBuffered = false;
-		bComboWindowOpen = false;
+		ClearBufferedAttack();
 		return;
 	}
 
-	PlayAttack(CurrentAttackType, NextComboIndex);
+	const EAesirAttackType TargetType =
+		bAllowCrossTypeComboBranching && BufferedAttackType != EAesirAttackType::None
+			? BufferedAttackType
+			: CurrentAttackType;
+	const int32 NextComboIndex = CurrentComboIndex + 1;
+	const TArray<TObjectPtr<UAnimMontage>>* AttackMontages =
+		GetAttackMontages(TargetType);
+
+	if (AttackMontages &&
+		AttackMontages->IsValidIndex(NextComboIndex) &&
+		IsValid((*AttackMontages)[NextComboIndex].Get()))
+	{
+		PlayAttack(TargetType, NextComboIndex);
+		return;
+	}
+
+	ClearBufferedAttack();
+	bComboWindowOpen = false;
 }
 
 void UAesirCombatComponent::HandleMontageNotifyBegin(
@@ -1020,8 +1079,9 @@ void UAesirCombatComponent::HandleMontageNotifyBegin(
 	}
 
 	bComboWindowOpen = true;
+	OnRecoveryCancelWindowOpened.Broadcast();
 
-	if (bAttackInputBuffered)
+	if (IsAttacking() && bComboWindowOpen && bAttackInputBuffered)
 	{
 		AdvanceCombo();
 	}
@@ -1040,6 +1100,33 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 	if (NotifyName == AttackWindowName)
 	{
 		EndAttackTrace();
+		if (!IsAttacking())
+			return;
+
+		UWorld* World = GetWorld();
+		bHasCompletedAttackWindowThisStep = true;
+		AttackWindowEndedTime = World ? World->GetTimeSeconds() : -1.0;
+
+		if (World && RecoveryCancelPostAttackWindowDelay > KINDA_SMALL_NUMBER)
+		{
+			World->GetTimerManager().SetTimer(
+				RecoveryCancelTimerHandle,
+				FTimerDelegate::CreateWeakLambda(this, [this]()
+				{
+					if (CanCancelRecovery() && !bComboWindowOpen)
+					{
+						OnRecoveryCancelWindowOpened.Broadcast();
+					}
+				}),
+				RecoveryCancelPostAttackWindowDelay,
+				false);
+		}
+
+		// A combo notify may have opened while the damage window still blocked cancellation.
+		if (bComboWindowOpen || RecoveryCancelPostAttackWindowDelay <= KINDA_SMALL_NUMBER)
+		{
+			OnRecoveryCancelWindowOpened.Broadcast();
+		}
 		return;
 	}
 
@@ -1049,7 +1136,7 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 	}
 
 	bComboWindowOpen = false;
-	bAttackInputBuffered = false;
+	ClearBufferedAttack();
 }
 
 void UAesirCombatComponent::HandleMontageEnded(
@@ -1068,10 +1155,16 @@ void UAesirCombatComponent::ResetCombo()
 
 	EndAttackTelegraph();
 	EndAttackTrace();
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(RecoveryCancelTimerHandle);
+	}
+	bHasCompletedAttackWindowThisStep = false;
+	AttackWindowEndedTime = -1.0;
+	ClearBufferedAttack();
 	CurrentAttackType = EAesirAttackType::None;
 	CurrentComboIndex = INDEX_NONE;
 	CurrentAttackWindowIndex = INDEX_NONE;
-	bAttackInputBuffered = false;
 	bComboWindowOpen = false;
 
 	if (bWasAttacking)
@@ -1092,6 +1185,19 @@ EAesirGuardInteraction UAesirCombatComponent::GetGuardInteractionForAttack(EAesi
 	default:
 		return LightAttackGuardInteraction;
 	}
+}
+
+bool UAesirCombatComponent::GetActiveTelegraph(
+	EAesirAttackType& OutAttackType, EAesirGuardInteraction& OutGuardInteraction) const
+{
+	if (!bTelegraphActive || !IsAttacking())
+	{
+		return false;
+	}
+
+	OutAttackType = CurrentAttackType;
+	OutGuardInteraction = GetGuardInteractionForAttack(CurrentAttackType);
+	return true;
 }
 
 void UAesirCombatComponent::BeginAttackTelegraph(EAesirAttackType AttackType)
