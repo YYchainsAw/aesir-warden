@@ -28,6 +28,7 @@
 namespace
 {
 	const FName ComboWindowName(TEXT("ComboWindow"));
+	constexpr float HeavyOpenerBufferSeconds = 0.40f;
 	const FName AttackWindowName(TEXT("AttackWindow"));
 	const FName AttackTelegraphName(TEXT("AttackTelegraph"));
 
@@ -662,11 +663,22 @@ void UAesirCombatComponent::TryComboAttack(EAesirAttackType RequestedType)
 	BufferedAttackType = RequestedType;
 	bAttackInputBuffered = true;
 
-	// Only the player opts into expiring inputs. AI can queue its existing combo ahead of the window.
-	const UWorld* World = GetWorld();
-	BufferedAttackExpireTime = bAllowCrossTypeComboBranching && World
-		? World->GetTimeSeconds() + ComboInputBufferDuration
-		: -1.0;
+	// The opening heavy can branch into either chain. Hit stop slows its montage, not world time.
+	BufferedOpenerEndPosition = -1.0f;
+	BufferedAttackExpireTime = -1.0;
+	if (bAllowCrossTypeComboBranching && !bComboWindowOpen)
+	{
+		UAnimInstance* Anim = GetOwnerAnimInstance();
+		if (CurrentAttackType == EAesirAttackType::Heavy && CurrentComboIndex == 0 && Anim && GetCurrentMontage())
+		{
+			BufferedOpenerEndPosition = Anim->Montage_GetPosition(GetCurrentMontage())
+				+ FMath::Max(ComboInputBufferDuration, HeavyOpenerBufferSeconds);
+		}
+		else if (const UWorld* World = GetWorld())
+		{
+			BufferedAttackExpireTime = World->GetTimeSeconds() + ComboInputBufferDuration;
+		}
+	}
 
 	if (bComboWindowOpen)
 		AdvanceCombo();
@@ -699,6 +711,7 @@ void UAesirCombatComponent::ClearBufferedAttack()
 	bAttackInputBuffered = false;
 	BufferedAttackType = EAesirAttackType::None;
 	BufferedAttackExpireTime = -1.0;
+	BufferedOpenerEndPosition = -1.0f;
 }
 
 void UAesirCombatComponent::CancelAttack(float BlendOutTime)
@@ -1104,6 +1117,19 @@ void UAesirCombatComponent::HandleMontageNotifyBegin(
 
 	if (IsAttacking() && bComboWindowOpen && bAttackInputBuffered)
 	{
+		if (BufferedOpenerEndPosition >= 0.0f)
+		{
+			// Use the authored window edge even if a slow frame dispatched this notify late.
+			const UAnimInstance* Anim = GetOwnerAnimInstance();
+			const float WindowAt = BranchingPointPayload.NotifyEvent
+				? BranchingPointPayload.NotifyEvent->GetTriggerTime()
+				: (Anim ? Anim->Montage_GetPosition(GetCurrentMontage()) : MAX_flt);
+			if (WindowAt > BufferedOpenerEndPosition)
+			{
+				ClearBufferedAttack();
+				return;
+			}
+		}
 		AdvanceCombo();
 	}
 }
