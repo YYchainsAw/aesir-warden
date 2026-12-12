@@ -95,10 +95,35 @@ void AAesirBossEntrance::UpdateLayout()
 	EntranceSign->SetText(EntranceTitle);
 }
 
+bool AAesirBossEntrance::IsOnApproach(const FVector& Position) const
+{
+	const FVector Local = GetActorTransform().InverseTransformPositionNoScale(Position);
+	return !RouteHint.IsEmpty() && Local.X >= -950.0 && Local.X <= 130.0 &&
+		FMath::Abs(Local.Y) <= 450.0 && FMath::Abs(Local.Z) <= 350.0;
+}
+
 void AAesirBossEntrance::BeginPlay()
 {
 	Super::BeginPlay();
-	if (bRouteMarkerOnly) return;
+	if (bRouteMarkerOnly)
+	{
+		// Recognize the three titles already cooked into Main. Leave custom signs and real gates alone.
+		const FString Title = EntranceTitle.ToString();
+		if (Title == TEXT("UP THE STAIRS"))
+			RouteHint = NSLOCTEXT("AesirRoute", "Stairs", "沿石阶上行");
+		else if (Title == TEXT("TO THE BRIDGE"))
+			RouteHint = NSLOCTEXT("AesirRoute", "Bridge", "穿过洞口，前往石桥");
+		else if (Title == TEXT("JUMP"))
+			RouteHint = NSLOCTEXT("AesirRoute", "Cliff", "从崖边跃下");
+
+		if (!RouteHint.IsEmpty())
+		{
+			EntranceSign->SetHiddenInGame(true);
+			LeftPost->SetHiddenInGame(true);
+			RightPost->SetHiddenInGame(true);
+		}
+		return;
+	}
 
 	if (AAesirCombatPrototypeGameMode* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>())
 	{

@@ -35,6 +35,9 @@
 #include "EngineUtils.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
+#include "Framework/Flow/AesirBossEntrance.h"
+#include "Framework/Flow/AesirCombatTutorial.h"
+#include "AesirWarden.h"
 #include "GameFramework/Pawn.h"
 #include "GameplayEffect.h"
 #include "Services/Companion/CompanionCombatSubsystem.h"
@@ -116,6 +119,8 @@ void UAesirCombatHUDWidget::ResolveWidgets()
 	AbilityPanel = Cast<UHorizontalBox>(GetWidgetFromName(TEXT("HB_Abilities")));
 	BossTelegraphPanel = Cast<UBorder>(GetWidgetFromName(TEXT("BossTelegraphPanel")));
 	BossTelegraphText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_BossTelegraph")));
+	RoutePanel = GetWidgetFromName(TEXT("RouteHintPanel"));
+	RouteText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_RouteHint")));
 	CombatCalloutText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_CombatCallout")));
 	AlicePanel = Cast<UBorder>(GetWidgetFromName(TEXT("AliceCombatPanel")));
 	AliceBurstText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_AliceBurstState")));
@@ -240,6 +245,31 @@ void UAesirCombatHUDWidget::EnsureCombatReadouts()
 		BossTelegraphPanel = Panel;
 		BossTelegraphText = Label;
 	}
+	if (!RoutePanel.IsValid())
+	{
+		auto* Panel = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("RouteHintPanel"));
+		auto AddOrnament = [this, Panel](bool bMirror)
+		{
+			const auto* Ornament = Cast<UImage>(BossDivider.Get());
+			if (!Ornament) return;
+			auto* Rule = WidgetTree->ConstructWidget<UImage>();
+			FSlateBrush Brush = Ornament->GetBrush();
+			Brush.ImageSize = FVector2D(100.0, 18.0);
+			Brush.Mirroring = bMirror ? ESlateBrushMirrorType::Horizontal : ESlateBrushMirrorType::NoMirror;
+			Rule->SetBrush(Brush);
+			Rule->SetColorAndOpacity(FLinearColor(0.91f, 0.65f, 0.31f, 0.95f));
+			Panel->AddChildToHorizontalBox(Rule)->SetVerticalAlignment(VAlign_Center);
+		};
+		AddOrnament(false);
+		auto* Label = CreateLabel(TEXT("Txt_RouteHint"), 21, ETextJustify::Center);
+		Label->SetColorAndOpacity(FSlateColor(AesirHUD::Ivory));
+		Panel->AddChildToHorizontalBox(Label)->SetPadding(FMargin(14.0f, 0.0f));
+		AddOrnament(true);
+		Panel->SetVisibility(ESlateVisibility::Collapsed);
+		Place(Panel, FVector2D(0.5, 0.10), FVector2D(0.5, 0.5), FVector2D::ZeroVector);
+		RoutePanel = Panel;
+		RouteText = Label;
+	}
 	if (!CombatCalloutText.IsValid())
 	{
 		UTextBlock* Label = CreateLabel(TEXT("Txt_CombatCallout"), 26, ETextJustify::Center);
@@ -316,6 +346,17 @@ void UAesirCombatHUDWidget::NativeConstruct()
 	DisplayedAliceMaxResource = INDEX_NONE;
 	if (UWorld* World = GetWorld())
 	{
+		RouteMarkers.Reset();
+		CurrentMarker.Reset();
+		for (TActorIterator<AAesirBossEntrance> It(World); It; ++It)
+		{
+			if (It->IsRouteMarkerOnly()) RouteMarkers.Add(*It);
+		}
+		for (TActorIterator<AAesirCombatTutorial> It(World); It; ++It)
+		{
+			RouteLesson = *It;
+			break;
+		}
 		for (TActorIterator<AAesirLevelFlowDirector> It(World); It; ++It)
 		{
 			FlowDirector = *It;
@@ -496,8 +537,47 @@ void UAesirCombatHUDWidget::RefreshHUDSources()
 	}
 	BindBoss(AesirHUD::IsLiveBoss(Candidate, GetWorld()) ? Candidate : nullptr);
 	RefreshBossVitals();
+	RefreshRouteHint();
 	RefreshAbilitySlots();
 	RefreshAliceStatus();
+}
+
+void UAesirCombatHUDWidget::RefreshRouteHint()
+{
+	UWidget* Panel = RoutePanel.Get();
+	if (!Panel || !RouteText.IsValid()) return;
+	AAesirBossEntrance* Nearby = nullptr;
+	if (BoundPlayer.IsValid() && FlowDirector.IsValid() &&
+		FlowDirector->GetFlowState() == EAesirLevelFlowState::Exploration &&
+		!DisplayedBoss.IsValid() && (!RouteLesson.IsValid() || !RouteLesson->IsActive()))
+	{
+		for (const auto& Marker : RouteMarkers)
+		{
+			if (Marker.IsValid() && Marker->IsOnApproach(BoundPlayer->GetActorLocation()))
+			{
+				Nearby = Marker.Get();
+				break;
+			}
+		}
+	}
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Nearby != CurrentMarker.Get())
+	{
+		CurrentMarker = Nearby;
+		MarkerEnteredAt = Now;
+		if (Nearby)
+		{
+			RouteText->SetText(Nearby->GetRouteHint());
+			UE_LOG(LogAesirWarden, Display, TEXT("Route hint: marker=%s text=%s"),
+				*Nearby->GetName(), *Nearby->GetRouteHint().ToString());
+		}
+	}
+	const double Age = Now - MarkerEnteredAt;
+	const bool bShow = Nearby && Age < 5.0 && CombatCalloutTimeRemaining <= 0.0f;
+	const ESlateVisibility HintVisibility = bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+	if (Panel->GetVisibility() != HintVisibility) Panel->SetVisibility(HintVisibility);
+	if (bShow) Panel->SetRenderOpacity(FMath::Clamp(FMath::Min(Age / 0.3, (5.0 - Age) / 0.5), 0.0, 1.0));
 }
 
 void UAesirCombatHUDWidget::HandlePlayerAttributeChanged(const FOnAttributeChangeData& Data)

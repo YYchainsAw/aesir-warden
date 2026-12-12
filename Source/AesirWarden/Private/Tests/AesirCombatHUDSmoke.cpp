@@ -311,6 +311,10 @@ private:
 				Finish(TEXT("Exploration did not restore the same combat HUD instance."));
 				return;
 			}
+			const auto* Guide = HUD->GetWidgetFromName(TEXT("RouteHintPanel"));
+			const auto* Hint = Cast<UTextBlock>(HUD->GetWidgetFromName(TEXT("Txt_RouteHint")));
+			if (!Guide || !Guide->IsVisible() || Guide->GetRenderOpacity() < 0.95f ||
+				!Hint || Hint->GetText().IsEmpty()) { return; }
 			if (!VerifyPlayerVitals(true)) { return; }
 			FScreenshotRequest::RequestScreenshot(Output / TEXT("Gameplay.png"), true, false);
 			Stage = EStage::AwaitGameplayImage;
@@ -329,6 +333,8 @@ private:
 				if (!bFinished) { Finish(TEXT("The temporary vitals preview lost its visible gameplay HUD.")); }
 				return;
 			}
+			const auto* Guide = HUD->GetWidgetFromName(TEXT("RouteHintPanel"));
+			if (Guide && Guide->IsVisible()) { Finish(TEXT("Route hint overlapped the boss readout.")); return; }
 			if (!VerifyPoise(false)) { return; }
 			FScreenshotRequest::RequestScreenshot(Output / TEXT("VitalsAndBoss.png"), true, false);
 			Stage = EStage::AwaitVitalsImage;
