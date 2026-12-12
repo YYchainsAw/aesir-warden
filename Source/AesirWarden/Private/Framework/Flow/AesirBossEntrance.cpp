@@ -110,7 +110,20 @@ void AAesirBossEntrance::BeginPlay()
 		// Recognize the three titles already cooked into Main. Leave custom signs and real gates alone.
 		const FString Title = EntranceTitle.ToString();
 		if (Title == TEXT("UP THE STAIRS"))
+		{
 			RouteHint = NSLOCTEXT("AesirRoute", "Stairs", "沿石阶上行");
+			// The first flight runs diagonally from the approach to the landing.
+			// Reuse the two existing shadowless lights to pick out its treads.
+			LeftLight->SetRelativeLocation(FVector(455.0, -240.0, 165.0));
+			RightLight->SetRelativeLocation(FVector(810.0, 160.0, 355.0));
+			for (UPointLightComponent* Light : {LeftLight.Get(), RightLight.Get()})
+			{
+				Light->SetIntensityUnits(ELightUnits::Candelas);
+				Light->SetIntensity(52000.0f);
+				Light->SetAttenuationRadius(510.0f);
+				Light->SetLightColor(FLinearColor(1.0f, 0.61f, 0.29f));
+			}
+		}
 		else if (Title == TEXT("TO THE BRIDGE"))
 			RouteHint = NSLOCTEXT("AesirRoute", "Bridge", "穿过洞口，前往石桥");
 		else if (Title == TEXT("JUMP"))
