@@ -22,6 +22,9 @@ class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
 
 public:
 	void SetEncounterPhase(EAesirLevelFlowState Phase);
+	void PlayPlayerSwing(const FVector& Location, bool bHeavy);
+	void PlayPlayerHit(const FVector& Location, bool bHeavy);
+	void PlayGuardContact(const FVector& Location, bool bBroken);
 	void PlayPerfectGuard(const FVector& Location);
 	void PlayPoiseBreak(const FVector& Location);
 	void PlayMatchResult(EAesirMatchResult Result);
@@ -34,7 +37,7 @@ private:
 
 	void UpdateExplorationBed();
 	void SwitchBed(EBed Desired);
-	void PlaySpatialCue(FName Name, const FVector& Location, float Volume);
+	void PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch = 1.0f, float StartTime = 0.0f);
 	USoundBase* FindSound(FName Name);
 	bool CanPlayInWorld() const;
 
@@ -56,6 +59,8 @@ private:
 	TOptional<FVector> CampAnchor;
 	FTimerHandle ExplorationBedTimer;
 	EBed CurrentBed = EBed::Silent;
+	int32 SwingVariant = 0;
+	int32 ImpactVariant = 0;
 	double LastPerfectGuardAt = -1.0;
 	double LastPoiseBreakAt = -1.0;
 	bool bPlayedResult = false;

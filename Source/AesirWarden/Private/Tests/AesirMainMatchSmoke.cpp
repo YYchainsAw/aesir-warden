@@ -360,7 +360,7 @@ private:
 				return Finish(TEXT("Guard feedback requires the local pawn and combat feedback subsystem."));
 			}
 
-			// Send both resolved outcomes because a live spar may never land a blockable attack on the held shield.
+			// Exercise all resolved guard outcomes independently of which attacks the live Boss selects.
 			FAesirCombatImpactEvent Event;
 			Event.Attacker = Boss;
 			Event.Target = Defender;
@@ -369,6 +369,8 @@ private:
 			Event.ImpactType = EAesirCombatImpactType::Blocked;
 			Feedback->TriggerCombatImpact(Event);
 			Event.ImpactType = EAesirCombatImpactType::PerfectGuard;
+			Feedback->TriggerCombatImpact(Event);
+			Event.ImpactType = EAesirCombatImpactType::GuardBroken;
 			Feedback->TriggerCombatImpact(Event);
 		}
 		CombatFrameTimes.Reset();
