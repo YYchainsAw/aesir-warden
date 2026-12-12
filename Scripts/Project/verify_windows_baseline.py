@@ -1,4 +1,4 @@
-"""Verify Main result flows in a cooked Windows Development package."""
+"""Verify Main result flows and combat feedback in a cooked Windows Development package."""
 
 import argparse
 from datetime import datetime, timezone
@@ -11,6 +11,11 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[2]
+FEEDBACK = {
+    "Combo": ("Aesir.Player.ComboSmoke", "PLAYER_COMBO_SMOKE_", "PASS: cases=15 "),
+    "BossHUD": ("Aesir.HUD.Smoke", "HUD_MAIN_SMOKE_", "PASS: real WBP_CombatHUD viewport_count=1;"),
+    "GuardAudio": ("Aesir.Match.Smoke Victory", "MATCH_MAIN_SMOKE_", "PASS: case=Victory "),
+}
 
 
 def sha256(path):
@@ -21,13 +26,59 @@ def sha256(path):
     return digest.hexdigest()
 
 
+def combo_checks(text):
+    expected = {f"H{kind}{ms}" for kind in "HL" for ms in (100, 200, 300, 400)}
+    expected.update(("LL033", "LL100", "LH200", "HH200_Guard", "HH200_Evade", "Light_HitStop", "HH200_HitStop"))
+    sounds = {"A": "Combat/Boss/S_Boss_Heavy", "B": "Combat/Alice/S_Alice_Basic"}
+    contact = {"Light_HitStop": sounds["B"], "HH200_HitStop": sounds["A"]}
+    cases = {}
+    start = 0
+    for match in re.finditer(r"PLAYER_COMBO_SMOKE_CASE_PASS: case=(\w+) .*?steps=(\d+)", text):
+        name, steps = match.groups()
+        block = text[start:match.start()]
+        start = match.end()
+        # Check each case separately so a missing swing cannot offset an extra cue elsewhere.
+        types = re.findall(rf"PLAYER_COMBO_SMOKE_EVENT: case={name} event=step .*?montage=AM_Player_Attack_([AB])_", block)
+        swings = re.findall(r"Encounter audio cue: cue=(\S+)_Windup ", block)
+        impacts = re.findall(r"Encounter audio cue: cue=(\S+)_Impact ", block)
+        hits = sum(float(before) > float(after) for before, after in re.findall(
+            r"GAS hit: target=\S+ Health=([\d.]+)->([\d.]+)", block))
+        hit_ok = not hits and not impacts
+        if name in contact:
+            hit_ok = (hits > 0 and impacts == [contact[name]] * hits
+                      and f"PLAYER_COMBO_SMOKE_CONTACT: case={name} " in block)
+        cases[name] = {"steps": int(steps), "swings": len(swings), "hits": hits, "impacts": len(impacts),
+                       "passed": name not in cases and len(types) == int(steps) > 0
+                                 and swings == [sounds[t] for t in types] and hit_ok}
+    return {"combo_cases": cases, "passed": set(cases) == expected and all(c["passed"] for c in cases.values())}
+
+
+def feedback_checks(case, text, user_dir):
+    if case == "Combo":
+        return combo_checks(text)
+    if case == "GuardAudio":
+        # Block and perfect guard share one asset. The three resolved outcomes have distinct mixes.
+        cues = re.findall(r"Encounter audio cue: cue=(S_Encounter_(?:PerfectGuard|PoiseBreak)) .*?"
+                          r"pitch=([\d.]+) gain=([\d.]+)", text)
+        expected = [("S_Encounter_PerfectGuard", "0.720", "0.32"),
+                    ("S_Encounter_PerfectGuard", "1.000", "0.56"),
+                    ("S_Encounter_PoiseBreak", "1.230", "0.53")]
+        return {"guard_cues": cues, "passed": cues == expected}
+    preview = user_dir / "Saved/HUD/Preview"
+    images = (preview / f"{name}.png" for name in ("Menu", "Gameplay", "VitalsAndBoss", "PoiseBreak"))
+    sizes = {str(p): p.stat().st_size if p.is_file() else 0 for p in images}
+    restored = any("HUD_MAIN_SMOKE_PASS:" in line and "boss=real;" in line and "poise_recovered=true;" in line
+                   and "player_attributes_restored=true;" in line for line in text.splitlines())
+    return {"screenshot_bytes": sizes, "restored": restored, "passed": restored and all(sizes.values())}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, default=ROOT / "Saved/Builds/WindowsBT",
                         help="Staged Windows directory containing AesirWarden/Binaries/Win64.")
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument("--only", choices=("Victory", "Defeat", "Retry", "MenuQuit", "VictoryQuit", "DefeatQuit", "BTCombat",
-                                        "Checkpoint", "CheckpointFromBeginning"))
+                                        "Checkpoint", "CheckpointFromBeginning", *FEEDBACK))
     cases.add_argument("--quit", action="store_true", help="Verify the menu and both result Quit buttons")
     args = parser.parse_args()
     package = args.package.resolve()
@@ -57,6 +108,16 @@ def main():
         },
         "cases": {},
     }
+    if args.only in FEEDBACK:
+        report["scope"].update({
+            "Combo": {"boss_entry": None, "death_trigger": "real tutorial contact", "player_test_placement": True,
+                      "scenario": "scripted pawn attacks, misses and real hits on the training opponent"},
+            "BossHUD": {"boss_entry": None, "death_trigger": None,
+                        "scenario": "real HUD and Boss with synthetic vitals and poise preview"},
+            "GuardAudio": {"scenario": "synthetic blocked, perfect guard and guard broken events before forced Victory"},
+        }[args.only])
+        if args.only != "BossHUD":
+            report["scope"]["audio_evidence"] = "logged cue requests only, audibility and mix quality untested"
     selected_cases = ("MenuQuit", "VictoryQuit", "DefeatQuit") if args.quit else ("Victory", "Defeat")
     for case in ((args.only,) if args.only else selected_cases):
         log = output / f"{case}.log"
@@ -71,10 +132,21 @@ def main():
             success_marker = f"{marker_prefix}PASS:"
         if is_quit:
             success_marker = f"{marker_prefix}QUIT: case={case}"
-        command = [str(executable), "/Game/Main", "-unattended", "-nop4", "-nosound", "-NoSplash",
+        if case in FEEDBACK:
+            smoke_command, marker_prefix, suffix = FEEDBACK[case]
+            success_marker = marker_prefix + suffix
+        user_dir = output / (case + "_UEUser")
+        audio = "-AudioMixer" if case in FEEDBACK else "-nosound"
+        command = [str(executable), "/Game/Main", "-unattended", "-nop4", audio, "-NoSplash",
                    "-RenderOffscreen", "-windowed", "-ForceRes", "-ResX=1920", "-ResY=1080",
-                   f"-UserDir={output / (case + '_UEUser')}", f"-AbsLog={log}",
+                   f"-UserDir={user_dir}", f"-AbsLog={log}",
                    f"-ExecCmds=DisableAllScreenMessages,{smoke_command}"]
+        if case in FEEDBACK:
+            command.append("-AesirBossPolicy=BT")
+        if case == "Combo":
+            command.extend(("-UseFixedTimeStep", "-FPS=60"))
+        elif case == "GuardAudio":
+            command.append("-AesirGuardFeedbackProbe")
         if checkpoint:
             command.append("-AesirCheckpointSmoke")
             if case == "CheckpointFromBeginning":
@@ -106,6 +178,10 @@ def main():
                                                 and "MAIN_ROUTE_SMOKE_FAIL:" not in text
                                                 and "Blueprint Runtime Error" not in text))),
         }
+        if case in FEEDBACK:
+            checks = feedback_checks(case, text, user_dir)
+            result["passed"] &= checks["passed"] and "Blueprint Runtime Error" not in text
+            result["checks"] = checks
         if checkpoint:
             seconds = [float(value) for value in re.findall(
                 r"CHECKPOINT_SMOKE_READY: target=boss retry=[1-3] click_to_control_s=([0-9.]+)", text)]
