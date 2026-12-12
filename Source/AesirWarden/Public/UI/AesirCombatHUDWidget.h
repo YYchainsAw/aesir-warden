@@ -110,6 +110,7 @@ private:
 	void UnbindBoss();
 	void RefreshPlayerVitals();
 	void RefreshBossVitals();
+	void RefreshBossPoise();
 	void RefreshAliceStatus();
 	void RebuildAbilitySlots();
 	void RefreshAbilitySlots();
@@ -179,6 +180,9 @@ private:
 	};
 	TArray<FAbilitySlot> AbilitySlots;
 
+	TWeakObjectPtr<UWidget> BossDivider;
+	TWeakObjectPtr<UProgressBar> BossPoiseBar;
+	TWeakObjectPtr<UTextBlock> BossPoiseText;
 	TWeakObjectPtr<UBorder> BossTelegraphPanel;
 	TWeakObjectPtr<UTextBlock> BossTelegraphText;
 	TWeakObjectPtr<UTextBlock> CombatCalloutText;

@@ -11,6 +11,8 @@
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirPoiseComponent.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
@@ -290,9 +292,17 @@ bool FExerciseHUD::Update()
 	}
 	if (Mode == TEXT("BossTarget"))
 	{
+		auto* PoiseBar = Widget<UProgressBar>(HUD, TEXT("PB_BossPoise"));
+		auto* PoiseState = Widget<UTextBlock>(HUD, TEXT("Txt_BossPoiseState"));
+		if (!Test->TestNotNull(TEXT("The existing HUD gains a Boss poise bar"), PoiseBar) ||
+			!Test->TestNotNull(TEXT("The Boss poise bar has a readable state"), PoiseState))
+		{
+			return true;
+		}
 		if (Stage == 0)
 		{
 			Test->TestFalse(TEXT("There is no boss panel without a real boss target"), BossPanel->IsVisible());
+			Test->TestFalse(TEXT("Poise starts hidden without a target"), PoiseBar->IsVisible() || PoiseState->IsVisible());
 			Boss = Fixture->CreateBoss();
 			if (!Test->TestNotNull(TEXT("A real enemy with its own GAS health is available"), Boss))
 			{
@@ -305,14 +315,53 @@ bool FExerciseHUD::Update()
 			Boss->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 250.0f);
 			Test->TestTrue(TEXT("The boss health bar follows actual enemy health"), FMath::IsNearlyEqual(BossHealth->GetPercent(), 0.5f));
 			UAesirCombatComponent* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
+			UAesirPoiseComponent* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
 			UWidget* TelegraphPanel = HUD->GetWidgetFromName(TEXT("BossTelegraphPanel"));
 			UTextBlock* Telegraph = Widget<UTextBlock>(HUD, TEXT("Txt_BossTelegraph"));
 			if (!Test->TestNotNull(TEXT("The boss has its native combat event source"), Combat) ||
+				!Test->TestNotNull(TEXT("The boss has a real poise component"), Poise) ||
 				!Test->TestNotNull(TEXT("The HUD has a boss warning panel"), TelegraphPanel) ||
 				!Test->TestNotNull(TEXT("The HUD has readable boss warning text"), Telegraph))
 			{
 				return true;
 			}
+			const auto* HealthFrame = HUD->GetWidgetFromName(TEXT("BossHealthFrame"));
+			const auto* Divider = HUD->GetWidgetFromName(TEXT("Img_BossDivider"));
+			const auto* HealthSlot = HealthFrame ? Cast<UCanvasPanelSlot>(HealthFrame->Slot) : nullptr;
+			const auto* PanelSlot = Cast<UCanvasPanelSlot>(BossPanel->Slot);
+			const auto* BarSlot = Cast<UCanvasPanelSlot>(PoiseBar->Slot);
+			const auto* LabelSlot = Cast<UCanvasPanelSlot>(PoiseState->Slot);
+			const auto* WarningSlot = Cast<UCanvasPanelSlot>(TelegraphPanel->Slot);
+			if (!Test->TestTrue(TEXT("Boss readouts have measurable canvas slots"),
+				HealthSlot && PanelSlot && BarSlot && LabelSlot && WarningSlot)) { return true; }
+			const double HealthBottom = HealthSlot->GetPosition().Y + HealthSlot->GetSize().Y;
+			Test->TestTrue(TEXT("Poise fits beneath health and leaves the attack warning clear"),
+				HealthBottom < LabelSlot->GetPosition().Y && HealthBottom < BarSlot->GetPosition().Y &&
+				LabelSlot->GetPosition().X + LabelSlot->GetSize().X < BarSlot->GetPosition().X &&
+				BarSlot->GetPosition().X + BarSlot->GetSize().X <= PanelSlot->GetSize().X &&
+				BarSlot->GetPosition().Y + BarSlot->GetSize().Y <= PanelSlot->GetSize().Y &&
+				LabelSlot->GetPosition().Y + LabelSlot->GetSize().Y <= PanelSlot->GetSize().Y &&
+				PanelSlot->GetPosition().Y + PanelSlot->GetSize().Y < WarningSlot->GetPosition().Y);
+			Test->TestTrue(TEXT("Live poise replaces the decorative divider"),
+				PoiseBar->IsVisible() && PoiseState->IsVisible() && (!Divider || !Divider->IsVisible()) &&
+				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) && !PoiseState->GetText().IsEmpty());
+			const FText NormalState = PoiseState->GetText();
+			const FSlateColor NormalTrack = PoiseBar->GetWidgetStyle().BackgroundImage.TintColor;
+			Poise->ApplyPoiseDamage(Poise->GetMaxPoise() * 0.25f);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Poise loss is independent of the half-empty health bar"),
+				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 0.75f) && FMath::IsNearlyEqual(BossHealth->GetPercent(), 0.5f));
+			Poise->ApplyPoiseDamage(Poise->GetMaxPoise());
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("A poise break has a visible label and tinted empty track"),
+				Poise->IsBroken() && FMath::IsNearlyZero(PoiseBar->GetPercent()) &&
+				PoiseState->GetText().ToString().Contains(TEXT("破韧")) &&
+				PoiseBar->GetWidgetStyle().BackgroundImage.TintColor != NormalTrack);
+			Poise->ResetPoise();
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Recovery clears both break indicators"),
+				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) && PoiseState->GetText().EqualTo(NormalState) &&
+				PoiseBar->GetWidgetStyle().BackgroundImage.TintColor == NormalTrack);
 			Test->TestFalse(TEXT("An idle boss has no attack warning"), TelegraphPanel->IsVisible());
 			struct FTelegraphCase
 			{
@@ -342,21 +391,30 @@ bool FExerciseHUD::Update()
 			HUD->RefreshHUDSources();
 			Test->TestNull(TEXT("Clearing the encounter pin clears the displayed boss"), HUD->GetDisplayedBoss());
 			Test->TestFalse(TEXT("Clearing an untracked boss hides its panel"), BossPanel->IsVisible());
+			Poise->ApplyPoiseDamage(Poise->GetMaxPoise());
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("The old target cannot leave stale poise behind"),
+				!PoiseBar->IsVisible() && !PoiseState->IsVisible() && PoiseState->GetText().IsEmpty() &&
+				FMath::IsNearlyZero(PoiseBar->GetPercent()));
 			Combat->OnAttackTelegraphStarted.Broadcast(EAesirAttackType::Heavy, EAesirGuardInteraction::PerfectGuardRequired);
 			Test->TestFalse(TEXT("Clearing a boss hides its warning and detaches it from later updates"), TelegraphPanel->IsVisible());
 			HUD->SetBossTarget(Boss, FText::FromString(TEXT("Test Warden")));
 			Boss->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.0f);
 			HUD->RefreshHUDSources();
 			Test->TestFalse(TEXT("A dead boss does not leave an active boss panel"), BossPanel->IsVisible());
+			Test->TestFalse(TEXT("Death hides the break state"), PoiseBar->IsVisible() || PoiseState->IsVisible());
 			Boss->Destroy();
 			Boss = Fixture->CreateBoss();
 			HUD->SetBossTarget(Boss, FText::FromString(TEXT("Replacement Warden")));
+			Test->TestTrue(TEXT("A replacement target has its own full poise and normal label"),
+				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) && PoiseState->GetText().EqualTo(NormalState));
 			Boss->Destroy();
 			Stage = 1;
 			return false;
 		}
 		Test->TestNull(TEXT("Automatic refresh drops a destroyed boss"), HUD->GetDisplayedBoss());
 		Test->TestFalse(TEXT("A destroyed boss does not leave a stale health bar"), BossPanel->IsVisible());
+		Test->TestFalse(TEXT("Destroying the boss clears its poise row"), PoiseBar->IsVisible() || PoiseState->IsVisible());
 		return true;
 	}
 	if (Mode == TEXT("ConfiguredAbility"))

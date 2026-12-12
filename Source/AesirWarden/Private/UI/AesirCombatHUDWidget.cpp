@@ -12,6 +12,7 @@
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Combat/AesirTargetingComponent.h"
 #include "Components/Border.h"
 #include "Components/CanvasPanel.h"
@@ -109,6 +110,9 @@ void UAesirCombatHUDWidget::ResolveWidgets()
 	CachedBossPanel = GetWidgetFromName(TEXT("BossPanel"));
 	BossHealthBar = Cast<UProgressBar>(GetWidgetFromName(TEXT("PB_BossHealth")));
 	BossNameText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_BossName")));
+	BossDivider = GetWidgetFromName(TEXT("Img_BossDivider"));
+	BossPoiseBar = Cast<UProgressBar>(GetWidgetFromName(TEXT("PB_BossPoise")));
+	BossPoiseText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_BossPoiseState")));
 	AbilityPanel = Cast<UHorizontalBox>(GetWidgetFromName(TEXT("HB_Abilities")));
 	BossTelegraphPanel = Cast<UBorder>(GetWidgetFromName(TEXT("BossTelegraphPanel")));
 	BossTelegraphText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_BossTelegraph")));
@@ -187,13 +191,52 @@ void UAesirCombatHUDWidget::EnsureCombatReadouts()
 		return Panel;
 	};
 
+	// Older cooked HUDs have a decorative divider immediately below the health frame.
+	// Use that space for live poise and keep the attack warning below both rows.
+	double TelegraphTop = 150.0;
+	auto* BossCanvas = Cast<UCanvasPanel>(CachedBossPanel.Get());
+	UWidget* HealthFrame = GetWidgetFromName(TEXT("BossHealthFrame"));
+	auto* HealthSlot = HealthFrame ? Cast<UCanvasPanelSlot>(HealthFrame->Slot) : nullptr;
+	auto* BossSlot = BossCanvas ? Cast<UCanvasPanelSlot>(BossCanvas->Slot) : nullptr;
+	if (BossSlot && HealthSlot && HealthFrame->GetParent() == BossCanvas && HealthSlot->GetSize().X > 80.0)
+	{
+		const FVector2D Row = HealthSlot->GetPosition() + FVector2D(0.0, HealthSlot->GetSize().Y + 1.0);
+		constexpr double LabelWidth = 72.0;
+		constexpr double RowHeight = 26.0;
+		if (!BossPoiseText.IsValid())
+		{
+			UTextBlock* Label = CreateLabel(TEXT("Txt_BossPoiseState"), 15, ETextJustify::Center);
+			Label->SetVisibility(ESlateVisibility::Collapsed);
+			UCanvasPanelSlot* LabelSlot = BossCanvas->AddChildToCanvas(Label);
+			LabelSlot->SetPosition(Row);
+			LabelSlot->SetSize(FVector2D(LabelWidth, RowHeight));
+			BossPoiseText = Label;
+		}
+		if (!BossPoiseBar.IsValid())
+		{
+			UProgressBar* Bar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("PB_BossPoise"));
+			Bar->bIsVariable = false;
+			Bar->SetBarFillStyle(EProgressBarFillStyle::Scale);
+			Bar->SetBorderPadding(FVector2D(1.0, 1.0));
+			Bar->SetFillColorAndOpacity(AesirHUD::Amber);
+			Bar->SetVisibility(ESlateVisibility::Collapsed);
+			UCanvasPanelSlot* BarSlot = BossCanvas->AddChildToCanvas(Bar);
+			BarSlot->SetPosition(Row + FVector2D(LabelWidth + 4.0, 9.0));
+			BarSlot->SetSize(FVector2D(HealthSlot->GetSize().X - LabelWidth - 7.0, 8.0));
+			BossPoiseBar = Bar;
+		}
+		FVector2D PanelSize = BossSlot->GetSize();
+		PanelSize.Y = FMath::Max(PanelSize.Y, Row.Y + RowHeight);
+		BossSlot->SetSize(PanelSize);
+		TelegraphTop = FMath::Max(TelegraphTop, BossSlot->GetPosition().Y + PanelSize.Y + 8.0);
+	}
 	if (!BossTelegraphText.IsValid())
 	{
 		UBorder* Panel = CreatePanel(TEXT("BossTelegraphPanel"), FMargin(22.0f, 5.0f));
 		UTextBlock* Label = CreateLabel(TEXT("Txt_BossTelegraph"), 24, ETextJustify::Center);
 		Label->SetVisibility(ESlateVisibility::Collapsed);
 		Panel->SetContent(Label);
-		Place(Panel, FVector2D(0.5f, 0.0f), FVector2D(0.5f, 0.0f), FVector2D(0.0f, 150.0f));
+		Place(Panel, FVector2D(0.5f, 0.0f), FVector2D(0.5f, 0.0f), FVector2D(0.0, TelegraphTop));
 		BossTelegraphPanel = Panel;
 		BossTelegraphText = Label;
 	}
@@ -413,6 +456,7 @@ void UAesirCombatHUDWidget::UnbindBoss()
 	BossCombat.Reset();
 	BossASC.Reset();
 	DisplayedBoss.Reset();
+	RefreshBossPoise();
 	HandleBossTelegraphEnded();
 }
 
@@ -535,6 +579,50 @@ void UAesirCombatHUDWidget::RefreshBossVitals()
 	}
 	const FText Name = bBossPinned && !PinnedBossName.IsEmpty() ? PinnedBossName : LOCTEXT("Boss", "首领");
 	if (BossNameText && !BossNameText->GetText().IdenticalTo(Name)) BossNameText->SetText(Name);
+	RefreshBossPoise();
+}
+
+void UAesirCombatHUDWidget::RefreshBossPoise()
+{
+	UProgressBar* Bar = BossPoiseBar.Get();
+	UTextBlock* Label = BossPoiseText.Get();
+	if (!Bar || !Label) return;
+
+	AActor* Boss = DisplayedBoss.Get();
+	const auto* Poise = Boss ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+	const bool bShow = IsValid(Poise) && FMath::IsFinite(Poise->GetMaxPoise()) && Poise->GetMaxPoise() > 0.0f &&
+		FMath::IsFinite(Poise->GetCurrentPoise());
+	const ESlateVisibility PoiseVisibility = bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+	if (Bar->GetVisibility() != PoiseVisibility) Bar->SetVisibility(PoiseVisibility);
+	if (Label->GetVisibility() != PoiseVisibility) Label->SetVisibility(PoiseVisibility);
+	if (UWidget* Divider = BossDivider.Get())
+	{
+		const ESlateVisibility Ornament = Boss && !bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
+		if (Divider->GetVisibility() != Ornament) Divider->SetVisibility(Ornament);
+	}
+	const float Ratio = bShow ? SafeRatio(Poise->GetCurrentPoise(), Poise->GetMaxPoise()) : 0.0f;
+	if (Bar->GetPercent() != Ratio) Bar->SetPercent(Ratio);
+	if (!bShow)
+	{
+		if (!Label->GetText().IsEmpty()) Label->SetText(FText::GetEmpty());
+		return;
+	}
+
+	const bool bBroken = Poise->IsBroken();
+	const FText State = bBroken ? LOCTEXT("BossPoiseBroken", "已破韧") : LOCTEXT("BossPoise", "韧性");
+	if (!Label->GetText().IdenticalTo(State))
+	{
+		Label->SetText(State);
+		Label->SetColorAndOpacity(FSlateColor(bBroken ? AesirHUD::Danger : AesirHUD::Amber));
+		// A broken target has zero fill. Color the exposed track to keep the break visible.
+		FProgressBarStyle Style;
+		Style.BackgroundImage.DrawAs = ESlateBrushDrawType::Image;
+		Style.BackgroundImage.TintColor = FSlateColor(bBroken ? FLinearColor(0.66f, 0.12f, 0.055f, 0.88f)
+			: FLinearColor(0.026f, 0.019f, 0.015f, 0.92f));
+		Style.FillImage.DrawAs = ESlateBrushDrawType::Image;
+		Style.FillImage.TintColor = FSlateColor(FLinearColor::White);
+		Bar->SetWidgetStyle(Style);
+	}
 }
 
 void UAesirCombatHUDWidget::NativeTick(const FGeometry& MyGeometry, float DeltaSeconds)

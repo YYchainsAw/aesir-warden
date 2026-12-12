@@ -1,6 +1,6 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved.
 
-#if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
+#if !UE_BUILD_SHIPPING && WITH_DEV_AUTOMATION_TESTS
 
 #include "AesirWarden.h"
 #include "Abilities/AesirAttributeSet.h"
@@ -10,9 +10,13 @@
 #include "AI/Boss/AesirBossAIController.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Components/Button.h"
 #include "Components/ProgressBar.h"
+#include "Components/TextBlock.h"
+#if WITH_EDITOR
 #include "Editor.h"
+#endif
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
@@ -34,7 +38,8 @@ enum class EStage : uint8
 	AwaitExploration,
 	AwaitGameplayImage,
 	AwaitVitalsRender,
-	AwaitVitalsImage
+	AwaitVitalsImage,
+	AwaitPoiseRecovery
 };
 
 class FRun : public TSharedFromThis<FRun>
@@ -57,7 +62,7 @@ public:
 			Finish(TEXT("Could not create Saved/HUD/Preview."));
 			return;
 		}
-		for (const TCHAR* Name : {TEXT("Menu.png"), TEXT("Gameplay.png"), TEXT("VitalsAndBoss.png")})
+		for (const TCHAR* Name : {TEXT("Menu.png"), TEXT("Gameplay.png"), TEXT("VitalsAndBoss.png"), TEXT("PoiseBreak.png")})
 		{
 			const FString Filename = Output / Name;
 			if (FPaths::FileExists(Filename) && !IFileManager::Get().Delete(*Filename, false, true))
@@ -99,20 +104,20 @@ private:
 		}
 		else
 		{
-			UE_LOG(LogAesirWarden, Display, TEXT("HUD_MAIN_SMOKE_PASS: real WBP_CombatHUD viewport_count=1; menu_hidden=true; real_Start_clicked=true; opening_hidden=%s; exploration_visible=true; initial_health_ratio=%.4f; preview_health_ratio=%.4f; preview_guard_ratio=%.4f; boss=%s; player_attributes_restored=true; maps_and_assets_saved=false; screenshots=%s/Menu.png,%s/Gameplay.png,%s/VitalsAndBoss.png"),
+			UE_LOG(LogAesirWarden, Display, TEXT("HUD_MAIN_SMOKE_PASS: real WBP_CombatHUD viewport_count=1; menu_hidden=true; real_Start_clicked=true; opening_hidden=%s; exploration_visible=true; initial_health_ratio=%.4f; preview_health_ratio=%.4f; preview_guard_ratio=%.4f; boss=real; poise_recovered=true; player_attributes_restored=true; maps_and_assets_saved=false; screenshots=%s/Menu.png,%s/Gameplay.png,%s/VitalsAndBoss.png,%s/PoiseBreak.png"),
 				bSawOpening ? TEXT("true") : TEXT("false"), InitialHealthRatio, PreviewHealthRatio, PreviewGuardRatio,
-				bBossFound ? TEXT("real BossController pawn pinned temporarily") : TEXT("not loaded (optional)"), *Output, *Output, *Output);
+				*Output, *Output, *Output, *Output);
 		}
 		// Keep ActiveRun alive until the callback returns. Ending PIE must never
 		// close the user's editor; a separate -game process may exit normally.
-		if (GIsEditor && GEditor)
+#if WITH_EDITOR
+		if (GIsEditor)
 		{
-			GEditor->RequestEndPlayMap();
+			if (GEditor) { GEditor->RequestEndPlayMap(); }
+			return;
 		}
-		else
-		{
-			FPlatformMisc::RequestExit(false);
-		}
+#endif
+		FPlatformMisc::RequestExit(false);
 	}
 
 	bool ImageWritten(const TCHAR* Name) const
@@ -204,13 +209,29 @@ private:
 				ASC->GetNumericAttribute(UAesirAttributeSet::GetHealthAttribute()) > 0.0f)
 			{
 				HUD->SetBossTarget(Pawn, NSLOCTEXT("AesirCombatHUDSmoke", "Boss", "首领"));
-				bBossFound = HUD->GetDisplayedBoss() == Pawn;
+				BossPoise = Pawn->FindComponentByClass<UAesirPoiseComponent>();
 				break;
 			}
 		}
 		HUD->RefreshHUDSources();
 		VitalsChangedAt = FPlatformTime::Seconds();
 		Stage = EStage::AwaitVitalsRender;
+	}
+
+	bool VerifyPoise(bool bBroken)
+	{
+		HUD->RefreshHUDSources();
+		const auto* Bar = Cast<UProgressBar>(HUD->GetWidgetFromName(TEXT("PB_BossPoise")));
+		const auto* State = Cast<UTextBlock>(HUD->GetWidgetFromName(TEXT("Txt_BossPoiseState")));
+		if (!BossPoise.IsValid() || HUD->GetDisplayedBoss() != BossPoise->GetOwner() ||
+			!Bar || !Bar->IsVisible() || !State || !State->IsVisible() || State->GetText().IsEmpty() ||
+			BossPoise->IsBroken() != bBroken || State->GetText().ToString().Contains(TEXT("破韧")) != bBroken ||
+			!FMath::IsNearlyEqual(Bar->GetPercent(), bBroken ? 0.0f : 1.0f))
+		{
+			Finish(TEXT("The real Boss and its poise readout disagree."));
+			return false;
+		}
+		return true;
 	}
 
 	void Tick()
@@ -308,12 +329,24 @@ private:
 				if (!bFinished) { Finish(TEXT("The temporary vitals preview lost its visible gameplay HUD.")); }
 				return;
 			}
+			if (!VerifyPoise(false)) { return; }
 			FScreenshotRequest::RequestScreenshot(Output / TEXT("VitalsAndBoss.png"), true, false);
 			Stage = EStage::AwaitVitalsImage;
 			return;
 		}
 		if (Stage == EStage::AwaitVitalsImage && ImageWritten(TEXT("VitalsAndBoss.png")))
 		{
+			if (!BossPoise.IsValid()) { Finish(TEXT("The preview Boss was unloaded.")); return; }
+			BossPoise->ApplyPoiseDamage(BossPoise->GetMaxPoise());
+			if (!VerifyPoise(true)) { return; }
+			FScreenshotRequest::RequestScreenshot(Output / TEXT("PoiseBreak.png"), true, false);
+			Stage = EStage::AwaitPoiseRecovery;
+			return;
+		}
+		if (Stage == EStage::AwaitPoiseRecovery && ImageWritten(TEXT("PoiseBreak.png")))
+		{
+			if (BossPoise.IsValid() && BossPoise->IsBroken()) { return; }
+			if (!VerifyPoise(false)) { return; }
 			RestoreVitals();
 			if (!PlayerASC.IsValid() ||
 				!FMath::IsNearlyEqual(PlayerASC->GetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute()), OriginalHealthBase, 0.001f) ||
@@ -331,6 +364,7 @@ private:
 	TWeakObjectPtr<UAesirCombatHUDWidget> HUD;
 	TWeakObjectPtr<UButton> StartButton;
 	TWeakObjectPtr<UAbilitySystemComponent> PlayerASC;
+	TWeakObjectPtr<UAesirPoiseComponent> BossPoise;
 	FTimerHandle Timer;
 	FString Output;
 	double StartedAt;
@@ -344,13 +378,12 @@ private:
 	EStage Stage = EStage::AwaitMenu;
 	bool bSawOpening = false;
 	bool bVitalsChanged = false;
-	bool bBossFound = false;
 	bool bFinished = false;
 };
 
 TSharedPtr<FRun> ActiveRun;
 FAutoConsoleCommandWithWorld RunCommand(TEXT("Aesir.HUD.Smoke"),
-	TEXT("Verify the existing HUD in real Main via its Start button; save three screenshots, restore temporary vitals, and exit only the game session. Never saves maps/assets."),
+	TEXT("Verify the HUD and Boss poise in real Main; save four screenshots, restore temporary vitals, and exit only the game session. Never saves maps/assets."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
 	{
 		if (!World || !World->IsGameWorld() || (ActiveRun.IsValid() && !ActiveRun->IsFinished())) { return; }
