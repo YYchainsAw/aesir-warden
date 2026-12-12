@@ -4,19 +4,25 @@
 
 #include "AesirWarden.h"
 #include "Abilities/AesirAttributeSet.h"
+#include "Abilities/AesirPlayerAttributeSet.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "AI/Boss/AesirBossAIController.h"
+#include "AI/Boss/AesirBossTelemetryComponent.h"
 #include "AIController.h"
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/WorldPartitionStreamingSourceComponent.h"
 #include "Containers/Ticker.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossDropGate.h"
 #include "Framework/Flow/AesirCampfireStart.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
@@ -25,12 +31,15 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformTime.h"
+#include "InputKeyEventArgs.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 #include "Tags/AesirGameplayTags.h"
+#include "UI/AesirCombatResultWidget.h"
 #include "UObject/Package.h"
+#include "UnrealClient.h"
 
 namespace AesirMainRouteSmoke
 {
@@ -66,8 +75,10 @@ class FRun final : public TSharedFromThis<FRun>
 {
 public:
 	explicit FRun(UWorld* InWorld)
-		: World(InWorld), StartedAt(FPlatformTime::Seconds()),
-		  bWalkRoute(FParse::Param(FCommandLine::Get(), TEXT("AesirMainRouteWalk"))) {}
+		: World(InWorld), GameInstance(InWorld->GetGameInstance()), StartedAt(FPlatformTime::Seconds()),
+		  bWalkRoute(FParse::Param(FCommandLine::Get(), TEXT("AesirMainRouteWalk"))),
+		  bCheckpoints(FParse::Param(FCommandLine::Get(), TEXT("AesirCheckpointSmoke"))),
+		  bFromBeginning(FParse::Param(FCommandLine::Get(), TEXT("AesirCheckpointFromBeginning"))) {}
 
 	void Begin()
 	{
@@ -88,7 +99,12 @@ private:
 		CliffStreaming,
 		CliffWalking,
 		Cliff,
-		BossIntro
+		BossIntro,
+		Result,
+		Travel,
+		RetryLesson,
+		RetryBoss,
+		Restart
 	};
 
 	bool Finish(const TCHAR* Error = nullptr) const
@@ -109,6 +125,11 @@ private:
 				TEXT("MAIN_ROUTE_SMOKE_PASS: player=%s route=%s tutorial=cleared cliff=descending intro_ticks=%d boss=%s alice=%s"),
 				*Position, bWalkRoute ? TEXT("full-walk") : TEXT("checkpoint-assisted"), IntroTicks, *GetNameSafe(Boss.Get()),
 				*Alice->GetActorLocation().ToCompactString());
+			if (bCheckpoints)
+			{
+				UE_LOG(LogAesirWarden, Display, TEXT("CHECKPOINT_SMOKE_PASS: tutorial_retries=1 boss_retries=%d episodes=%d final=%s campfire=%s"),
+					Episodes.Num() - 1, Episodes.Num(), bFromBeginning ? TEXT("from_beginning") : TEXT("menu"), *Position);
+			}
 		}
 		FPlatformMisc::RequestExitWithStatus(false, Error ? 1 : 0);
 		return false;
@@ -316,12 +337,181 @@ private:
 		return Brain && Brain->IsRunning();
 	}
 
+	const UAesirBossTelemetryComponent* GetTelemetry() const
+	{
+		const auto* Pawn = Cast<APawn>(Boss.Get());
+		const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
+		return AI ? AI->GetBossTelemetryComponent() : nullptr;
+	}
+
+	bool SetPracticeDamage() const
+	{
+		UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Player.Get());
+		if (!ASC) { return false; }
+		const auto HP = UAesirAttributeSet::GetHealthAttribute();
+		const auto Pressure = UAesirPlayerAttributeSet::GetGuardPressureAttribute();
+		const float Before = ASC->GetNumericAttribute(HP);
+		ASC->SetNumericAttributeBase(HP, Before * 0.65f);
+		ASC->SetNumericAttributeBase(Pressure, 35.0f);
+		return ASC->GetNumericAttribute(HP) > 0.0f && ASC->GetNumericAttribute(HP) < Before &&
+			ASC->GetNumericAttribute(Pressure) > 0.0f;
+	}
+
+	bool HasRecovered() const
+	{
+		const auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Player.Get());
+		const auto* Health = Player->FindComponentByClass<UAesirHealthComponent>();
+		return ASC && Health && !Health->IsDead() && !Health->IsInvulnerable() &&
+			!ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable) &&
+			FMath::IsNearlyEqual(Health->GetCurrentHealth(), Health->GetMaxHealth()) &&
+			FMath::IsNearlyEqual(ASC->GetNumericAttribute(UAesirAttributeSet::GetHealthAttribute()), Health->GetMaxHealth()) &&
+			FMath::IsNearlyZero(ASC->GetNumericAttribute(UAesirPlayerAttributeSet::GetGuardPressureAttribute()));
+	}
+
+	bool CanPlay() const
+	{
+		const auto* PC = Cast<AAesirCombatPrototypePlayerController>(Player->GetController());
+		return PC && !PC->GetCombatResultWidget() && !PC->IsMoveInputIgnored() && !PC->IsLookInputIgnored() &&
+			!PC->bShowMouseCursor && Player->GetCharacterMovement()->MovementMode != MOVE_None;
+	}
+
+	bool DefeatPlayer()
+	{
+		auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Player.Get());
+		const auto* Health = Player->FindComponentByClass<UAesirHealthComponent>();
+		if (!ASC || !Health || !SetPracticeDamage()) { return Finish(TEXT("Could not prepare a checkpoint defeat.")); }
+		ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.0f);
+		if (!Health->IsDead()) { return Finish(TEXT("The player's lethal GAS change did not trigger death.")); }
+		Stage = EStage::Result;
+		ResultReadyAt = ScreenshotAt = 0.0;
+		return true;
+	}
+
+	bool CheckArena()
+	{
+		const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+		const auto* Health = Boss.IsValid() ? Boss->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+		const auto* Telemetry = GetTelemetry();
+		if (!Mode || Mode->GetMatchResult() != EAesirMatchResult::None || !Boss.IsValid() ||
+			Mode->GetMatchBoss() != Boss.Get() || Flow->GetActiveEncounterBoss() != Boss.Get() ||
+			!Health || Health->IsDead() || Health->IsInvulnerable() ||
+			!FMath::IsNearlyEqual(Health->GetCurrentHealth(), Health->GetMaxHealth()) ||
+			!CanPlay() || !HasRecovered() || !Alice.IsValid() || !Alice->GetController() ||
+			!IsAtArena(*Player.Get()) || !IsAtArena(*Alice.Get()) || !IsAtArena(*Boss.Get()))
+		{
+			return Finish(TEXT("Arena handoff left stale health, pressure, input, Alice or Boss state."));
+		}
+		int32 ActiveEpisodes = 0;
+		for (TActorIterator<AAesirBossAIController> It(World.Get()); It; ++It)
+		{
+			const auto* Other = It->GetBossTelemetryComponent();
+			if (Other && Other->IsEpisodeActive()) { ++ActiveEpisodes; }
+		}
+		if (!Telemetry || !Telemetry->IsEpisodeActive() || ActiveEpisodes != 1)
+		{
+			return Finish(TEXT("Expected exactly one active Boss telemetry episode."));
+		}
+		const auto Summary = Telemetry->GetEpisodeSummary();
+		if (Summary.Result != EAesirBossEpisodeResult::InProgress || Summary.EpisodeId.IsEmpty() ||
+			Episodes.Contains(Summary.EpisodeId)) { return Finish(TEXT("Missing or reused Boss episode.")); }
+		CurrentEpisode = Summary.EpisodeId;
+		Episodes.Add(CurrentEpisode);
+		UE_LOG(LogAesirWarden, Display, TEXT("CHECKPOINT_SMOKE_READY: target=boss retry=%d click_to_control_s=%.3f episode=%s player=%s alice=%s"),
+			Episodes.Num() - 1, Episodes.Num() == 1 ? 0.0 : FPlatformTime::Seconds() - ClickedAt, *CurrentEpisode,
+			*Player->GetActorLocation().ToCompactString(), *Alice->GetActorLocation().ToCompactString());
+		// Make a stale Boss distinguishable even if its actor has been moved back to the arena.
+		auto* BossASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss.Get());
+		if (!BossASC) { return Finish(TEXT("No ability system for the match Boss.")); }
+		BossASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), Health->GetMaxHealth() * 0.8f);
+		return DefeatPlayer();
+	}
+
+	bool ClickResult()
+	{
+		auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+		const auto* PC = Cast<AAesirCombatPrototypePlayerController>(World->GetFirstPlayerController());
+		if (!Mode || !PC) { return Finish(TEXT("Lost game mode or controller before the result.")); }
+		if (Mode->GetMatchResult() == EAesirMatchResult::None) { return true; }
+		const bool bLesson = Episodes.IsEmpty();
+		const bool bFinal = Episodes.Num() == 4;
+		auto* Widget = PC->GetCombatResultWidget();
+		if (Mode->GetMatchResult() != EAesirMatchResult::Defeat || Flow->GetFlowState() != EAesirLevelFlowState::Results ||
+			Mode->CanRetryTutorial() != bLesson || Mode->CanRetryBoss() == bLesson ||
+			!Widget || !Widget->IsInViewport() || Widget->GetDisplayedResult() != EAesirMatchResult::Defeat)
+		{
+			return Finish(TEXT("Defeat did not present the expected checkpoint result."));
+		}
+		const auto* Telemetry = GetTelemetry();
+		if (!Telemetry || Telemetry->IsEpisodeActive() || (!bLesson &&
+			(Telemetry->GetEpisodeSummary().EpisodeId != CurrentEpisode ||
+			 Telemetry->GetEpisodeSummary().Result != EAesirBossEpisodeResult::BossVictory)))
+		{
+			return Finish(TEXT("Defeat did not finalize the current Boss episode."));
+		}
+		const double Now = FPlatformTime::Seconds();
+		if (Episodes.Num() <= 1)
+		{
+			if (ResultReadyAt == 0.0) { ResultReadyAt = Now; }
+			if (Now - ResultReadyAt < 0.4) { return true; }
+			if (ScreenshotAt == 0.0)
+			{
+				FScreenshotRequest::RequestScreenshot(bLesson ? TEXT("LessonResult") : TEXT("BossResult"), true, false);
+				ScreenshotAt = Now;
+				return true;
+			}
+			if (Now - ScreenshotAt < 0.2) { return true; }
+		}
+		const TCHAR* Action = !bFinal ? TEXT("BTN_Restart") :
+			bFromBeginning ? TEXT("BTN_RestartFromBeginning") : TEXT("BTN_ReturnToMenu");
+		UButton* Button = Cast<UButton>(Widget->GetWidgetFromName(FName(Action)));
+		if (!Button || !Button->IsVisible() || !Button->GetIsEnabled())
+		{
+			return Finish(TEXT("The required checkpoint action is unavailable."));
+		}
+		UE_LOG(LogAesirWarden, Display, TEXT("CHECKPOINT_SMOKE_CLICK: episodes=%d action=%s"), Episodes.Num(), Action);
+		ClickedAt = FPlatformTime::Seconds();
+		Button->OnClicked.Broadcast();
+		Stage = EStage::Travel;
+		return true;
+	}
+
+	bool AwaitTravel()
+	{
+		UWorld* NextWorld = GameInstance.IsValid() ? GameInstance->GetWorld() : nullptr;
+		if (!NextWorld || NextWorld == World.Get() || !NextWorld->HasBegunPlay()) { return true; }
+		const auto* Mode = NextWorld->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+		if (NextWorld->WorldType != EWorldType::Game || NextWorld->GetOutermost()->GetName() != TEXT("/Game/Main") ||
+			!Mode || Mode->GetMatchResult() != EAesirMatchResult::None || (Boss.IsValid() && Mode->GetMatchBoss() == Boss.Get()))
+		{
+			return Finish(TEXT("The checkpoint action did not produce a fresh Main world."));
+		}
+		World = NextWorld;
+		Flow.Reset();
+		Tutorial.Reset();
+		Gate.Reset();
+		Player.Reset();
+		Boss.Reset();
+		Alice.Reset();
+		StreamingHost.Reset();
+		StreamingSource.Reset();
+		Stage = Episodes.IsEmpty() ? EStage::RetryLesson : Episodes.Num() < 4 ? EStage::RetryBoss :
+			bFromBeginning ? EStage::Restart : EStage::Menu;
+		return true;
+	}
+
 	bool Tick(float)
 	{
-		if (!World.IsValid() || FPlatformTime::Seconds() - StartedAt > (bWalkRoute ? 205.0 : 95.0))
+		const double Now = FPlatformTime::Seconds();
+		if (Now - StartedAt > (bWalkRoute ? 205.0 : 95.0) + (bCheckpoints ? 240.0 : 0.0))
 		{
 			return Finish(TEXT("Timed out waiting for the authored route."));
 		}
+		if (Stage == EStage::Travel)
+		{
+			return Now - ClickedAt > 60.0 ? Finish(TEXT("Checkpoint travel timed out.")) : AwaitTravel();
+		}
+		if (!World.IsValid()) { return Finish(TEXT("The Main world was lost outside result travel.")); }
+		if (Stage == EStage::Result) { return ClickResult(); }
 		if (!Flow.IsValid())
 		{
 			for (TActorIterator<AAesirCampfireStart> It(World.Get()); It; ++It) { Flow = *It; break; }
@@ -332,6 +522,51 @@ private:
 		APlayerController* Controller = World->GetFirstPlayerController();
 		switch (Stage)
 		{
+		case EStage::RetryLesson:
+		case EStage::RetryBoss:
+		case EStage::Restart:
+			if (Now - ClickedAt > 60.0) { return Finish(TEXT("Timed out restoring checkpoint control.")); }
+			if (Phase == EAesirLevelFlowState::MainMenu || Phase == EAesirLevelFlowState::OpeningCinematic)
+			{
+				return Finish(TEXT("A direct retry displayed the menu or opening."));
+			}
+			if (Phase == EAesirLevelFlowState::Uninitialized || !Controller) { return true; }
+			Player = Cast<ACharacter>(Controller->GetPawn());
+			if (!Player.IsValid() || !ResolveActors()) { return true; }
+			if (Stage == EStage::RetryBoss)
+			{
+				if (Phase == EAesirLevelFlowState::BossIntro)
+				{
+					const auto* Telemetry = GetTelemetry();
+					if (!Controller->IsMoveInputIgnored() || Flow->GetActiveEncounterBoss() || IsBossBrainRunning() ||
+						(Telemetry && Telemetry->IsEpisodeActive()))
+					{
+						return Finish(TEXT("A retry started fighting before arena streaming completed."));
+					}
+					return true;
+				}
+				return Phase == EAesirLevelFlowState::BossCombat ? CheckArena() :
+					Finish(TEXT("The Boss checkpoint fell back to the wrong phase."));
+			}
+			if (Phase != EAesirLevelFlowState::Exploration) { return Finish(TEXT("Expected exploration after reload.")); }
+			if (Stage == EStage::RetryLesson)
+			{
+				if (!Tutorial->IsActive()) { return true; }
+				if (!CanPlay() || !HasRecovered() || Flow->GetActiveEncounterBoss() || IsBossBrainRunning() ||
+					FVector::DistSquared(Player->GetActorLocation(), TutorialFloor) > FMath::Square(900.0))
+				{
+					return Finish(TEXT("The lesson retry did not restore the real player at the tutorial."));
+				}
+				bRetriedLesson = true;
+				Stage = EStage::Tutorial;
+				UE_LOG(LogAesirWarden, Display, TEXT("CHECKPOINT_SMOKE_READY: target=lesson retry=1 click_to_control_s=%.3f player=%s"),
+					Now - ClickedAt, *Player->GetActorLocation().ToCompactString());
+				return true;
+			}
+			// A direct restart and a new run from the menu share the campfire assertions.
+			Stage = EStage::Opening;
+			return true;
+
 		case EStage::Menu:
 			if (Phase == EAesirLevelFlowState::Uninitialized) { return true; }
 			if (Phase != EAesirLevelFlowState::MainMenu) { return Finish(TEXT("Main has no startup menu.")); }
@@ -354,6 +589,17 @@ private:
 				FVector::DistSquared(Player->GetActorLocation(), StartArea) > FMath::Square(275.0))
 			{
 				return Finish(TEXT("The gameplay handoff did not land at the foot of the authored stair route."));
+			}
+			if (bCheckpoints && Episodes.Num() == 4)
+			{
+				if (!ResolveActors()) { return true; }
+				const auto* Telemetry = GetTelemetry();
+				if (!bRetriedLesson || !CanPlay() || !HasRecovered() || !Telemetry || Telemetry->IsEpisodeActive() ||
+					IsBossBrainRunning() || Flow->GetActiveEncounterBoss() || Tutorial->IsActive() || Tutorial->IsComplete())
+				{
+					return Finish(TEXT("The final campfire retained the previous checkpoint, input lock or episode."));
+				}
+				return Finish();
 			}
 			InitialPawnPosition = Player->GetActorLocation();
 			Stage = EStage::StartWalk;
@@ -389,7 +635,7 @@ private:
 			{
 				return Finish(TEXT("The introduction did not hand the real player, Alice and undamaged registered Boss into arena combat."));
 			}
-			return Finish();
+			return bCheckpoints ? CheckArena() : Finish();
 		}
 		if (Stage == EStage::Cliff && Phase == EAesirLevelFlowState::BossIntro)
 		{
@@ -454,7 +700,17 @@ private:
 			if (!Tutorial.IsValid()) { return Finish(TEXT("The tutorial disappeared during its fight.")); }
 			if (Tutorial->IsComplete())
 			{
-				UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_TUTORIAL: real health defeat completed the authored lesson."));
+				if (bCheckpoints && bFromBeginning)
+				{
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::K, IE_Released, 0));
+					if (!bSkipPressed) { return Finish(TEXT("The lesson ended without the skip shortcut.")); }
+				}
+				if (bCheckpoints && (!bRetriedLesson || !bTutorialDamageApplied || !HasRecovered()))
+				{
+					return Finish(TEXT("Defeating the practice opponent did not restore HP and guard pressure."));
+				}
+				UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_TUTORIAL: lesson completed via %s."),
+					bSkipPressed ? TEXT("practice restart and skip") : TEXT("opponent defeat"));
 				if (bWalkRoute)
 				{
 					if (!PlanWalk(CliffFloor, false)) { return Finish(TEXT("Could not start the continuous walk to the cliff.")); }
@@ -465,7 +721,21 @@ private:
 				Stage = EStage::CliffStreaming;
 				return true;
 			}
+			if (bCheckpoints && bFromBeginning && bTutorialDamageApplied && !bSkipPressed)
+			{
+				// Require a neutral frame between the two long presses.
+				if (World->GetTimeSeconds() - PracticeInputAt < 0.1) { return true; }
+				PracticeInputAt = World->GetTimeSeconds();
+				bSkipPressed = true;
+				Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::K, IE_Pressed, 0));
+				return true;
+			}
+			if (bSkipPressed && World->GetTimeSeconds() - PracticeInputAt > 2.0)
+			{
+				return Finish(TEXT("Holding the default skip key did not open the exit."));
+			}
 			if (!Tutorial->IsActive() || bTutorialDamageApplied) { return true; }
+			if (bCheckpoints && !bRetriedLesson) { return DefeatPlayer(); }
 			for (TActorIterator<AActor> It(World.Get()); It; ++It)
 			{
 				if (!It->ActorHasTag(TutorialOpponentTag)) { continue; }
@@ -481,12 +751,42 @@ private:
 				{
 					TutorialHealthBeforeHit = Health->GetCurrentHealth();
 					bTutorialHitApplied = true;
+					PracticeInputAt = World->GetTimeSeconds();
 					ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), TutorialHealthBeforeHit * 0.8f);
+					return true;
+				}
+				if (bCheckpoints && !bPracticeCaptured)
+				{
+					// Capture the defense prompt once the retry camera has faded back in.
+					if (World->GetTimeSeconds() - PracticeInputAt < 0.45) { return true; }
+					FScreenshotRequest::RequestScreenshot(TEXT("LessonPractice"), true, false);
+					bPracticeCaptured = true;
+					return true;
+				}
+				if (bCheckpoints && bFromBeginning && bRehearsePressed)
+				{
+					if (Health->GetCurrentHealth() < TutorialHealthBeforeHit)
+					{
+						return World->GetTimeSeconds() - PracticeInputAt < 2.0 ? true :
+							Finish(TEXT("Holding the default retry key did not reset the opponent."));
+					}
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::R, IE_Released, 0));
+					if (!HasRecovered() || !SetPracticeDamage()) { return Finish(TEXT("Practice retry did not restore the player.")); }
+					PracticeInputAt = World->GetTimeSeconds();
+					bTutorialDamageApplied = true;
 					return true;
 				}
 				if (Health->GetCurrentHealth() >= TutorialHealthBeforeHit)
 				{
 					return Finish(TEXT("The tutorial opponent did not register a nonfatal practice hit."));
+				}
+				if (bCheckpoints && !SetPracticeDamage()) { return Finish(TEXT("Could not lower HP and raise guard pressure.")); }
+				if (bCheckpoints && bFromBeginning)
+				{
+					bRehearsePressed = true;
+					PracticeInputAt = World->GetTimeSeconds();
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::R, IE_Pressed, 0));
+					return true;
 				}
 				bTutorialDamageApplied = true;
 				ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.0f);
@@ -520,6 +820,7 @@ private:
 			const UCharacterMovementComponent* Movement = Player->GetCharacterMovement();
 			if (!bJumpPressed && Movement->IsMovingOnGround())
 			{
+				if (bCheckpoints && !SetPracticeDamage()) { return Finish(TEXT("Could not prepare the arena recovery check.")); }
 				Player->Jump();
 				bJumpPressed = true;
 			}
@@ -538,6 +839,7 @@ private:
 	}
 
 	TWeakObjectPtr<UWorld> World;
+	TWeakObjectPtr<UGameInstance> GameInstance;
 	TWeakObjectPtr<AAesirCampfireStart> Flow;
 	TWeakObjectPtr<AAesirBossDropGate> Gate;
 	TWeakObjectPtr<AAesirCombatTutorial> Tutorial;
@@ -553,6 +855,18 @@ private:
 	double LastWalkProgressAt = 0.0;
 	const double StartedAt;
 	const bool bWalkRoute;
+	const bool bCheckpoints;
+	const bool bFromBeginning;
+	TSet<FString> Episodes;
+	FString CurrentEpisode;
+	double ResultReadyAt = 0.0;
+	double ScreenshotAt = 0.0;
+	double ClickedAt = 0.0;
+	bool bRetriedLesson = false;
+	bool bPracticeCaptured = false;
+	bool bRehearsePressed = false;
+	bool bSkipPressed = false;
+	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
 	int32 IntroTicks = 0;
 	float TutorialHealthBeforeHit = 0.0f;
@@ -565,7 +879,8 @@ private:
 TSharedPtr<FRun> ActiveRun;
 FAutoConsoleCommandWithWorld RunCommand(
 	TEXT("Aesir.MainRoute.Smoke"),
-	TEXT("Verify the authored Main tutorial and falling-only transfer via BossIntro. Add -AesirMainRouteWalk for the full walk."),
+	TEXT("Verify Main tutorial and falling-only transfer. Add -AesirMainRouteWalk for the full walk, ")
+	TEXT("-AesirCheckpointSmoke for checkpoint retries and optionally -AesirCheckpointFromBeginning to finish via restart."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
 	{
 		if (GIsEditor || !World || World->WorldType != EWorldType::Game ||
