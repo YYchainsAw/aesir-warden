@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.request import ProxyHandler, Request, build_opener
 
@@ -61,6 +63,19 @@ def extract_kv(line: str) -> dict[str, str]:
 def inspect_sqlite(db_path: Path) -> dict:
     if not db_path.is_file():
         return {"exists": False}
+    # The fixture process has exited. Keep its evidence intact and let SQLite rebuild
+    # the WAL index in a writable directory, without reopening stale shared memory.
+    with tempfile.TemporaryDirectory(prefix="aesir-receipts-") as temp:
+        snapshot = Path(temp) / db_path.name
+        shutil.copyfile(db_path, snapshot)
+        for suffix in ("-wal", "-journal"):
+            sidecar = db_path.with_name(db_path.name + suffix)
+            if sidecar.is_file():
+                shutil.copyfile(sidecar, snapshot.with_name(snapshot.name + suffix))
+        return read_receipt_snapshot(snapshot)
+
+
+def read_receipt_snapshot(db_path: Path) -> dict:
     conn = sqlite3.connect(str(db_path))
     try:
         tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
