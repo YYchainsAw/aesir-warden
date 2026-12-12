@@ -6,23 +6,33 @@
 #include "AIController.h"
 #include "AesirWarden.h"
 #include "Abilities/AesirAttributeSet.h"
+#include "Abilities/GameplayAbilityTypes.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
+#include "Combat/AesirCombatStateComponent.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Combat/AesirPoiseComponent.h"
+#include "Combat/AesirTargetingComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/InputComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "EnhancedActionKeyMapping.h"
 #include "EnhancedInputSubsystems.h"
+#include "EnhancedPlayerInput.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Framework/AesirCombatPrototypePlayerController.h"
+#include "Framework/Flow/AesirEncounterReset.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
+#include "InputCoreTypes.h"
 #include "Tags/AesirGameplayTags.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -32,9 +42,35 @@ namespace
 {
 const FName TutorialOpponentTag(TEXT("Aesir.TutorialOpponent"));
 const FName MatchBossTag(TEXT("Aesir.MatchBoss"));
-constexpr float IntroDelay = 1.0f;
+constexpr float FirstCounterDelay = 1.5f;
+constexpr float ShortcutHoldTime = 0.75f;
 constexpr float TutorialTipDuration = 5.0f;
 const FLinearColor TutorialTipColor(1.0f, 0.84f, 0.58f);
+
+FText TutorialKeyLabel(const FKey& Key)
+{
+	if (Key == EKeys::LeftMouseButton) return LOCTEXT("MouseLeft", "鼠标左键");
+	if (Key == EKeys::RightMouseButton) return LOCTEXT("MouseRight", "鼠标右键");
+	if (Key == EKeys::MiddleMouseButton) return LOCTEXT("MouseMiddle", "鼠标中键");
+	if (Key == EKeys::SpaceBar) return LOCTEXT("Space", "空格");
+	return Key.GetDisplayName();
+}
+
+bool TutorialKeyAvailable(const APlayerController& PC, const FKey& Key)
+{
+	const UEnhancedPlayerInput* Input = Cast<UEnhancedPlayerInput>(PC.PlayerInput);
+	if (!Input || Input->GetEnhancedActionMappingsView().ContainsByPredicate(
+		[&Key](const FEnhancedActionKeyMapping& Mapping) { return Mapping.Key == Key; }))
+	{
+		return false;
+	}
+	const auto Bound = [&Key](const UInputComponent* Component)
+	{
+		return Component && Component->KeyBindings.ContainsByPredicate(
+			[&Key](const FInputKeyBinding& Binding) { return Binding.Chord.Key == Key; });
+	};
+	return !Bound(PC.InputComponent) && PC.GetPawn() && !Bound(PC.GetPawn()->InputComponent);
+}
 }
 
 AAesirCombatTutorial::AAesirCombatTutorial()
@@ -107,6 +143,25 @@ void AAesirCombatTutorial::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	GetWorldTimerManager().ClearTimer(AwaitPlayerTimer);
 	ReleaseOpponentProtection();
+	UnbindLesson();
+	Super::EndPlay(EndPlayReason);
+}
+
+void AAesirCombatTutorial::UnbindLesson()
+{
+	if (UAbilitySystemComponent* ASC = LessonPlayer.IsValid() ? LessonPlayer->GetAbilitySystemComponent() : nullptr)
+	{
+		const FGameplayTag GuardEvents[] = {
+			AesirGameplayTags::Event_Player_Guard_Blocked, AesirGameplayTags::Event_Player_Guard_Perfect
+		};
+		for (const FGameplayTag& Tag : GuardEvents)
+		{
+			if (FGameplayEventMulticastDelegate* Delegate = ASC->GenericGameplayEventCallbacks.Find(Tag))
+			{
+				Delegate->RemoveAll(this);
+			}
+		}
+	}
 	if (AAesirEnemyCharacter* Enemy = Opponent.Get())
 	{
 		if (UAesirHealthComponent* Health = Enemy->FindComponentByClass<UAesirHealthComponent>())
@@ -115,7 +170,7 @@ void AAesirCombatTutorial::EndPlay(const EEndPlayReason::Type EndPlayReason)
 			Health->OnDeath.RemoveAll(this);
 		}
 	}
-	Super::EndPlay(EndPlayReason);
+	LessonPlayer.Reset();
 }
 
 bool AAesirCombatTutorial::PrepareOpponent()
@@ -244,14 +299,109 @@ void AAesirCombatTutorial::StartLesson(AAesirPlayerCharacter& Player)
 
 	ReleaseOpponentProtection();
 	LessonPlayer = &Player;
+	if (UAbilitySystemComponent* ASC = Player.GetAbilitySystemComponent())
+	{
+		ASC->GenericGameplayEventCallbacks.FindOrAdd(AesirGameplayTags::Event_Player_Guard_Blocked)
+			.AddUObject(this, &ThisClass::HandleGuard);
+		ASC->GenericGameplayEventCallbacks.FindOrAdd(AesirGameplayTags::Event_Player_Guard_Perfect)
+			.AddUObject(this, &ThisClass::HandleGuard);
+	}
 	Health->OnHealthChanged.AddUniqueDynamic(this, &ThisClass::HandleOpponentHealthChanged);
 	Health->OnDeath.AddUniqueDynamic(this, &ThisClass::HandleOpponentDefeated);
 	GetWorldTimerManager().ClearTimer(AwaitPlayerTimer);
-	NextAttackAt = GetWorld()->GetTimeSeconds() + IntroDelay;
 	SetActorTickEnabled(true);
-	ShowTip();
+	ResetPractice();
 
 	UE_LOG(LogAesirWarden, Display, TEXT("COMBAT_TUTORIAL_STARTED: opponent=%s"), *Opponent->GetPathName());
+}
+
+void AAesirCombatTutorial::ResetPractice()
+{
+	bWaitForRelease = true;
+	bLandedHit = false;
+	bPracticedDefense = false;
+	HealthAtSwingStart = 0.0f;
+	bEvadedDuringSwing = false;
+	ShowTip();
+}
+
+bool AAesirCombatTutorial::UpdateShortcuts(bool bInArena)
+{
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(LessonPlayer->GetController());
+	if (!bInArena || !PC || !PC->IsLocalPlayerController() || PC->GetPawn() != LessonPlayer.Get() ||
+		!PC->PlayerInput || !LessonPlayer->InputComponent || !PC->InputEnabled() || !LessonPlayer->InputEnabled() || PC->IsPaused() ||
+		PC->IsCompanionChatOpen() || PC->IsMoveInputIgnored() || PC->IsLookInputIgnored())
+	{
+		bWaitForRelease = true;
+		return false;
+	}
+	const bool bRetry = RetryKey.IsValid() && PC->IsInputKeyDown(RetryKey);
+	const bool bSkip = SkipKey.IsValid() && PC->IsInputKeyDown(SkipKey);
+	if (bRetry == bSkip)
+	{
+		// Both keys together cancel. A fresh press is required after re-entry or a restart.
+		bWaitForRelease = bRetry;
+		return false;
+	}
+	const FKey& Key = bSkip ? SkipKey : RetryKey;
+	if (bWaitForRelease || PC->GetInputKeyTimeDown(Key) < ShortcutHoldTime)
+	{
+		return false;
+	}
+	bWaitForRelease = true;
+	return TutorialKeyAvailable(*PC, Key) && ApplyShortcut(bSkip);
+}
+
+bool AAesirCombatTutorial::ApplyShortcut(bool bSkip)
+{
+	if (!IsActive()) return false;
+	AAesirEnemyCharacter* Enemy = Opponent.Get();
+	AAesirPlayerCharacter* Player = LessonPlayer.Get();
+	const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	if (Enemy->IsDead() || Enemy->ActorHasTag(MatchBossTag) || (Mode && Mode->GetMatchBoss() == Enemy) ||
+		(TrainingOpponent.Get() != Enemy && !Enemy->ActorHasTag(TutorialOpponentTag)))
+	{
+		return false;
+	}
+	UAbilitySystemComponent* EnemyASC = Enemy->GetAbilitySystemComponent();
+	UAbilitySystemComponent* PlayerASC = Player->GetAbilitySystemComponent();
+	UAesirHealthComponent* Health = Enemy->FindComponentByClass<UAesirHealthComponent>();
+	if (!PlayerASC || !EnemyASC || !Health || Player->GetGASHealth() <= 0.0f) return false;
+
+	// CancelAttack closes active windows with a final sweep. Protect both actors during that sweep.
+	PlayerASC->AddLooseGameplayTag(AesirGameplayTags::State_Invulnerable);
+	EnemyASC->AddLooseGameplayTag(AesirGameplayTags::State_Invulnerable);
+	if (auto* Combat = Enemy->FindComponentByClass<UAesirCombatComponent>()) Combat->CancelAttack();
+	if (auto* Combat = Player->FindComponentByClass<UAesirCombatComponent>()) Combat->CancelAttack();
+	EnemyASC->RemoveLooseGameplayTag(AesirGameplayTags::State_Invulnerable);
+	PlayerASC->RemoveLooseGameplayTag(AesirGameplayTags::State_Invulnerable);
+	Player->HandleGuardReleased();
+	Enemy->GetCharacterMovement()->StopMovementImmediately();
+	if (bSkip)
+	{
+		if (auto* Targeting = Player->FindComponentByClass<UAesirTargetingComponent>();
+			Targeting && Targeting->GetCurrentTarget() == Enemy)
+		{
+			Targeting->ClearTarget();
+		}
+		// Despawn the training actor without damage, kill credit or a death event.
+		Enemy->SetActorEnableCollision(false);
+		Enemy->Destroy();
+		FinishLesson(true);
+		return true;
+	}
+
+	AesirEncounter::RestorePlayer(*Player);
+	EnemyASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), OpponentHealth);
+	Health->SynchronizeHealthFromGAS(Enemy->GetGASHealth(), Enemy->GetGASMaxHealth());
+	if (auto* Poise = Enemy->FindComponentByClass<UAesirPoiseComponent>()) Poise->ResetPoise();
+	if (auto* State = Enemy->FindComponentByClass<UAesirCombatStateComponent>())
+	{
+		State->SetCombatState(EAesirCombatState::Combat);
+	}
+	ResetPractice();
+	UE_LOG(LogAesirWarden, Display, TEXT("COMBAT_TUTORIAL_RESTARTED"));
+	return true;
 }
 
 void AAesirCombatTutorial::Tick(float DeltaSeconds)
@@ -260,38 +410,37 @@ void AAesirCombatTutorial::Tick(float DeltaSeconds)
 
 	if (!LessonPlayer.IsValid() || !Flow.IsValid() || Flow->GetFlowState() != EAesirLevelFlowState::Exploration)
 	{
+		bWaitForRelease = true;
 		return;
 	}
-	if (const UAesirHealthComponent* PlayerHealth = LessonPlayer->FindComponentByClass<UAesirHealthComponent>();
-		!PlayerHealth || PlayerHealth->IsDead())
+	const UAesirHealthComponent* PlayerHealth = LessonPlayer->FindComponentByClass<UAesirHealthComponent>();
+	if (!PlayerHealth || PlayerHealth->IsDead())
 	{
+		bWaitForRelease = true;
 		return;
 	}
 
 	if (!Opponent.IsValid())
 	{
 		// World Partition can unload the opponent if the player retreats far enough.
-		LessonPlayer.Reset();
-		bLandedHit = false;
-		bPracticedDefense = false;
+		UnbindLesson();
 		SetActorTickEnabled(false);
 		GetWorldTimerManager().SetTimer(AwaitPlayerTimer, this, &ThisClass::CheckForPlayer, 0.2f, true, 0.0f);
 		return;
 	}
 
-	UpdateOpponent(DeltaSeconds);
-
-	if (bLandedHit && !bPracticedDefense)
+	const bool bInArena = FVector::DistSquared(LessonPlayer->GetActorLocation(), OpponentHome) <= FMath::Square(OpponentLeashRadius);
+	if (UpdateShortcuts(bInArena)) return;
+	if (!bPracticedDefense && HealthAtSwingStart > 0.0f)
 	{
-		const UAbilitySystemComponent* ASC = LessonPlayer->GetAbilitySystemComponent();
-		if (LessonPlayer->IsEvading() || (ASC && ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Blocking)))
+		if (const UAesirCombatComponent* Combat = Opponent->FindComponentByClass<UAesirCombatComponent>())
 		{
-			bPracticedDefense = true;
-			ShowTip();
+			ObserveEvade(Combat->IsAttacking(), Combat->IsDamageWindowActive(),
+				LessonPlayer->IsEvading() && PlayerHealth->IsInvulnerable(), PlayerHealth->GetCurrentHealth());
 		}
 	}
-	if (FVector::DistSquared2D(LessonPlayer->GetActorLocation(), OpponentHome) <= FMath::Square(OpponentLeashRadius) &&
-		GetWorld()->GetTimeSeconds() >= NextTipAt)
+	UpdateOpponent(DeltaSeconds);
+	if (bInArena && GetWorld()->GetTimeSeconds() >= NextTipAt)
 	{
 		ShowTip();
 	}
@@ -324,12 +473,57 @@ void AAesirCombatTutorial::UpdateOpponent(float DeltaSeconds)
 		return;
 	}
 
-	if (GetWorld()->GetTimeSeconds() >= NextAttackAt &&
+	if (bLandedHit && GetWorld()->GetTimeSeconds() >= NextAttackAt &&
 		FVector::DotProduct(Facing.Vector(), Direction) > 0.9 &&
 		FMath::Abs(PlayerLocation.Z - From.Z) < 100.0 && Enemy->TryAttack())
 	{
 		Enemy->GetCharacterMovement()->StopMovementImmediately();
 		NextAttackAt = GetWorld()->GetTimeSeconds() + AttackInterval;
+		// Only arm a dodge check for a close, facing attack actually started against this player.
+		if (!bPracticedDefense)
+		{
+			HealthAtSwingStart = LessonPlayer->GetGASHealth();
+			bEvadedDuringSwing = false;
+		}
+	}
+}
+
+void AAesirCombatTutorial::HandleGuard(const FGameplayEventData* Event)
+{
+	if (!IsActive() || !bLandedHit || bPracticedDefense || !Event ||
+		Event->Instigator.Get() != Opponent.Get() || Event->Target.Get() != LessonPlayer.Get())
+	{
+		return;
+	}
+
+	bPracticedDefense = true;
+	// The regular block or perfect guard callout uses the same HUD slot for up to 0.85 s.
+	NextTipAt = GetWorld()->GetTimeSeconds() + 0.9;
+}
+
+void AAesirCombatTutorial::ObserveEvade(bool bAttacking, bool bDamageWindow, bool bEvadingWithImmunity, float PlayerHealth)
+{
+	// Invulnerability suppresses the hit before GAS emits an event. Wait for the window's
+	// final sweep before crediting an overlap, since a late hit can still land in this swing.
+	if (PlayerHealth < HealthAtSwingStart)
+	{
+		HealthAtSwingStart = 0.0f;
+		bEvadedDuringSwing = false;
+		return;
+	}
+	if (bDamageWindow)
+	{
+		bEvadedDuringSwing |= bEvadingWithImmunity;
+		return;
+	}
+	if (bEvadedDuringSwing)
+	{
+		bPracticedDefense = true;
+		NextTipAt = 0.0;
+	}
+	if (!bAttacking || bEvadedDuringSwing)
+	{
+		HealthAtSwingStart = 0.0f;
 	}
 }
 
@@ -352,7 +546,7 @@ FText AAesirCombatTutorial::FormatAction(const UInputAction* Action, const FText
 		}
 		if (Key)
 		{
-			return FText::Format(LOCTEXT("ActionWithKey", "[{0}] {1}"), Key->GetDisplayName(), ActionName);
+			return FText::Format(LOCTEXT("ActionWithKey", "[{0}] {1}"), TutorialKeyLabel(*Key), ActionName);
 		}
 	}
 	return ActionName;
@@ -360,24 +554,49 @@ FText AAesirCombatTutorial::FormatAction(const UInputAction* Action, const FText
 
 void AAesirCombatTutorial::ShowTip()
 {
+	if (!IsActive()) return;
 	NextTipAt = GetWorld()->GetTimeSeconds() + TutorialTipDuration + 0.6;
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(LessonPlayer->GetController());
+	const auto PickKey = [PC](const FKey& Preferred, const FKey& Alternate)
+	{
+		if (PC && TutorialKeyAvailable(*PC, Preferred)) return Preferred;
+		if (PC && TutorialKeyAvailable(*PC, Alternate)) return Alternate;
+		return FKey();
+	};
+	const FKey NewRetryKey = PickKey(EKeys::R, EKeys::Y);
+	const FKey NewSkipKey = PickKey(EKeys::K, EKeys::L);
+	if (NewRetryKey != RetryKey || NewSkipKey != SkipKey)
+	{
+		bWaitForRelease = true;
+		RetryKey = NewRetryKey;
+		SkipKey = NewSkipKey;
+	}
 	if (UAesirCombatFeedbackSubsystem* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
 	{
 		FText Tip;
 		if (!bLandedHit)
 		{
-			Tip = FText::Format(LOCTEXT("LandLightAttack", "靠近对手，{0}。"),
+			Tip = FText::Format(LOCTEXT("LandLightAttack", "靠近对手，用{0}命中一次。"),
 				FormatAction(LightAttackAction, LOCTEXT("LightAttack", "轻击")));
 		}
 		else if (!bPracticedDefense)
 		{
-			Tip = FText::Format(LOCTEXT("PracticeDefense", "对手挥击时，{0}或{1}。击败对手后过桥。"),
-				FormatAction(GuardAction, LOCTEXT("Guard", "按住格挡")),
+			Tip = FText::Format(LOCTEXT("PracticeDefense", "对手挥击时，按住{0}或{1}。"),
+				FormatAction(GuardAction, LOCTEXT("Guard", "格挡")),
 				FormatAction(EvadeAction, LOCTEXT("Evade", "闪避")));
 		}
 		else
 		{
-			Tip = LOCTEXT("FinishFight", "格挡或闪避后反击。击败对手后过桥。");
+			Tip = FText::Format(LOCTEXT("FinishFight", "防守成功！用{0}反击，击败对手后过桥。"),
+				FormatAction(LightAttackAction, LOCTEXT("LightAttack", "轻击")));
+		}
+		if (RetryKey.IsValid() || SkipKey.IsValid())
+		{
+			const FText Retry = RetryKey.IsValid()
+				? FText::Format(LOCTEXT("Retry", "[{0}] 重练"), TutorialKeyLabel(RetryKey)) : FText::GetEmpty();
+			const FText Skip = SkipKey.IsValid()
+				? FText::Format(LOCTEXT("Skip", "[{0}] 跳过"), TutorialKeyLabel(SkipKey)) : FText::GetEmpty();
+			Tip = FText::Format(LOCTEXT("Shortcuts", "{0}\n长按 0.75 秒  {1}  {2}"), Tip, Retry, Skip);
 		}
 		Feedback->OnCombatCallout.Broadcast(Tip, TutorialTipColor, TutorialTipDuration);
 	}
@@ -388,11 +607,17 @@ void AAesirCombatTutorial::HandleOpponentHealthChanged(float CurrentHealth, floa
 	if (HealthDelta < 0.0f && CurrentHealth > 0.0f && !bLandedHit)
 	{
 		bLandedHit = true;
+		NextAttackAt = GetWorld()->GetTimeSeconds() + FirstCounterDelay;
 		ShowTip();
 	}
 }
 
 void AAesirCombatTutorial::HandleOpponentDefeated(AController* InstigatedBy, AActor* DamageCauser)
+{
+	FinishLesson(false);
+}
+
+void AAesirCombatTutorial::FinishLesson(bool bSkipped)
 {
 	if (bComplete)
 	{
@@ -404,13 +629,22 @@ void AAesirCombatTutorial::HandleOpponentDefeated(AController* InstigatedBy, AAc
 	EntryTrigger->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	ExitBlocker->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
+	if (AAesirPlayerCharacter* Player = LessonPlayer.Get())
+	{
+		AesirEncounter::RestorePlayer(*Player);
+	}
+	UnbindLesson();
+
 	if (UAesirCombatFeedbackSubsystem* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
 	{
-		Feedback->OnCombatCallout.Broadcast(LOCTEXT("TutorialComplete", "训练完成。沿石桥继续前进。"),
-			TutorialTipColor, TutorialTipDuration);
+		const FText Tip = bSkipped ? LOCTEXT("TutorialSkipped", "已跳过练习。沿石桥继续前进。") : bPracticedDefense
+			? LOCTEXT("TutorialComplete", "攻防练习完成。沿石桥继续前进。")
+			: LOCTEXT("TutorialSkippedDefense", "已击败对手。沿石桥继续前进。");
+		Feedback->OnCombatCallout.Broadcast(Tip, TutorialTipColor, TutorialTipDuration);
 	}
 
-	UE_LOG(LogAesirWarden, Display, TEXT("COMBAT_TUTORIAL_COMPLETED"));
+	UE_LOG(LogAesirWarden, Display, TEXT("COMBAT_TUTORIAL_COMPLETED: defense=%s outcome=%s"),
+		bPracticedDefense ? TEXT("success") : TEXT("skipped"), bSkipped ? TEXT("skipped") : TEXT("defeated"));
 	OnTutorialCompleted.Broadcast();
 }
 

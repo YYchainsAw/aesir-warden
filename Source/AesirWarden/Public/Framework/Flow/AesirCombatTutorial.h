@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "InputCoreTypes.h"
 #include "TimerManager.h"
 #include "AesirCombatTutorial.generated.h"
 
@@ -14,6 +15,7 @@ class AController;
 class UAbilitySystemComponent;
 class UBoxComponent;
 class UInputAction;
+struct FGameplayEventData;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FAesirCombatTutorialCompleted);
 
@@ -29,6 +31,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Aesir|Combat Tutorial")
 	bool IsComplete() const { return bComplete; }
 
+	bool IsReadyForRetry() const { return !bComplete && Opponent.IsValid(); }
+
 	UFUNCTION(BlueprintPure, Category = "Aesir|Combat Tutorial")
 	bool IsActive() const { return !bComplete && LessonPlayer.IsValid() && Opponent.IsValid(); }
 
@@ -42,12 +46,23 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAesirCombatTutorialDefenseTest;
+#endif
+
 	void UpdateVolumes();
 	void CheckForPlayer();
 	bool PrepareOpponent();
 	void ReleaseOpponentProtection();
 	void StartLesson(AAesirPlayerCharacter& Player);
+	void UnbindLesson();
+	void ResetPractice();
+	bool UpdateShortcuts(bool bInArena);
+	bool ApplyShortcut(bool bSkip);
+	void FinishLesson(bool bSkipped);
 	void UpdateOpponent(float DeltaSeconds);
+	void HandleGuard(const FGameplayEventData* Event);
+	void ObserveEvade(bool bAttacking, bool bDamageWindow, bool bEvadingWithImmunity, float PlayerHealth);
 	void ShowTip();
 	FText FormatAction(const UInputAction* Action, const FText& ActionName) const;
 
@@ -107,8 +122,13 @@ private:
 	TWeakObjectPtr<UAbilitySystemComponent> ProtectedOpponentASC;
 	FTimerHandle AwaitPlayerTimer;
 	FVector OpponentHome = FVector::ZeroVector;
+	FKey RetryKey;
+	FKey SkipKey;
+	bool bWaitForRelease = true;
 	double NextAttackAt = 0.0;
 	double NextTipAt = 0.0;
+	float HealthAtSwingStart = 0.0f;
+	bool bEvadedDuringSwing = false;
 	bool bLoggedUnavailable = false;
 	bool bLandedHit = false;
 	bool bPracticedDefense = false;
