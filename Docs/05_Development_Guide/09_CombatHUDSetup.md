@@ -4,6 +4,16 @@
 
 本机已完成素材导入、HUD 升级和完整编译，直接打开原 `WBP_CombatHUD` 即可调整。下节脚本供其他工作区恢复或日后维护使用，不需要为了查看本轮结果再执行一次。
 
+## 探索指引和首领韧性
+
+进入探索后，HUD 从 Main 的三个路线标记读取提示，在玩家接近石阶、洞口和崖边时依次显示“沿石阶上行”“穿过洞口，前往石桥”和“从崖边跃下”。提示最多保留 5 秒，越过路标、进入教学或显示首领面板后隐藏。战斗信息优先显示。路线提示沿用现有字体和镜像的金色分隔纹。
+
+[入口组件](../../Source/AesirWarden/Private/Framework/Flow/AesirBossEntrance.cpp) 在 BeginPlay 按已有标题 `UP THE STAIRS`、`TO THE BRIDGE` 和 `JUMP` 识别路标，仅在运行时隐藏对应的文字和方柱。改名时需同步调整映射。石阶的两盏灯按路标局部坐标布置，搬动路标时应检查踏步上的照明。实际首领入口和其他标题仍使用原有布局。
+
+[战斗 HUD](../../Source/AesirWarden/Private/UI/AesirCombatHUDWidget.cpp) 在首领血条下方生成 `PB_BossPoise` 与 `Txt_BossPoiseState`。金色长度表示剩余韧性，破韧时空槽变红并显示“已破韧”，恢复后同步回填。没有有效韧性值的目标沿用原装饰。血条、韧性条与攻击预警的纵向位置由 `BossHealthFrame` 决定。
+
+现有蓝图可直接使用这些运行时控件。可用[包内回归](18_WindowsBTBaseline.md#战斗反馈与路线提示)检查首领绑定、破韧、恢复及路线提示让位。
+
 ## 现有 HUD 升级与素材恢复
 
 恢复入口为 [setup_combat_hud.py](../../Scripts/Editor/setup_combat_hud.py)。已有玩家蓝图继续创建同一个 `WBP_CombatHUD`，不会另外添加第二个 HUD 或修改地图。
