@@ -520,7 +520,7 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 		if (IsPlayerActor(Event.Target.Get()) || IsPlayerActor(Event.Attacker.Get()))
 		{
 			OnCombatCallout.Broadcast(
-				LOCTEXT("PerfectGuardCallout", "完美格挡"),
+				LOCTEXT("PerfectGuardCallout", "精准格挡"),
 				FLinearColor(1.0f, 0.84f, 0.28f, 1.0f),
 				0.85f);
 		}
@@ -538,7 +538,7 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 
 	case EAesirCombatImpactType::PoiseBroken:
 		OnCombatCallout.Broadcast(
-			LOCTEXT("PoiseBrokenCallout", "Boss 破韧！"),
+			LOCTEXT("PoiseBrokenCallout", "破韧 · 趁机追击"),
 			FLinearColor(1.0f, 0.80f, 0.22f, 1.0f),
 			1.20f);
 		break;
