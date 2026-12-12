@@ -46,6 +46,9 @@ public:
 	bool RegisterMatchPlayer(APawn* Player);
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
 	bool RequestRetryMatch();
+	bool CanRetryBoss() const { return MatchResult == EAesirMatchResult::Defeat && !RetryGate.IsNone(); }
+	bool CanRetryTutorial() const { return MatchResult == EAesirMatchResult::Defeat && !RetryTutorial.IsNone(); }
+	bool RequestRestartFromBeginning();
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
 	bool RequestReturnToMenu();
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
@@ -80,7 +83,9 @@ private:
 	void QueueMatchResult(bool bPlayerDied);
 	void ResolvePendingMatchResult();
 	void StopMatchCombat();
-	bool RequestReload(bool bRetry);
+	bool RequestReload(const FString& Options);
+	FName RetryGate;
+	FName RetryTutorial;
 	void HandleMatchTravelFailure(UWorld* FailedWorld, ETravelFailure::Type FailureType, const FString& Error);
 	void DiscoverTaggedBoss();
 	void UnbindMatchDeaths();

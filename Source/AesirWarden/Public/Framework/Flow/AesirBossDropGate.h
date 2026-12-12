@@ -38,7 +38,11 @@ protected:
 private:
 	enum class ETransferStage : uint8 { WaitingForDrop, StreamingArena, PlayingIntro, Finished };
 
+	friend class AAesirLevelFlowDirector;
 	void DetectDrop();
+	bool IsRetryReady() const;
+	bool BeginTransfer(AAesirLevelFlowDirector& Flow, APlayerController& Controller, ACharacter& Player, bool bRetry);
+	void RollbackTransfer();
 	void AdvanceTransfer();
 	void HandleMontageEnded(UAnimMontage* Montage, bool bInterrupted);
 	void EndTransfer(bool bCompleted);
@@ -46,7 +50,6 @@ private:
 	void RestorePlayerInputCamera();
 	void ApplyPlayerFade(float From, float To, float Seconds, bool bHold) const;
 	bool ReturnToCliff(ACharacter& Player) const;
-	bool MoveToFloorMarker(ACharacter& Character, const AActor& Marker) const;
 	AActor* CreateIntroCamera();
 
 	UPROPERTY(VisibleAnywhere, Category = "Aesir|Boss Drop")
@@ -94,6 +97,9 @@ private:
 	TWeakObjectPtr<AActor> TransientCamera;
 	TWeakObjectPtr<UWorldPartitionStreamingSourceComponent> ArenaStreamingSource;
 	FTransform AliceBeforeTransfer;
+	FTransform PlayerBeforeTransfer;
+	FRotator ViewBeforeTransfer = FRotator::ZeroRotator;
+	bool bFastRetry = false;
 	EVisibilityBasedAnimTickOption PreviousMeshTickOption{};
 	ETransferStage Stage = ETransferStage::WaitingForDrop;
 	double StageStartedAt = 0.0;

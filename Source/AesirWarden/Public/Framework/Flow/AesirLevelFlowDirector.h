@@ -11,6 +11,7 @@
 
 class ACameraActor;
 class AAesirBossDropGate;
+class AAesirCombatTutorial;
 class ALevelSequenceActor;
 class APawn;
 class APlayerController;
@@ -59,6 +60,7 @@ public:
 
 	/** Returns the current encounter boss during BossCombat. */
 	AActor* GetActiveEncounterBoss() const;
+	FName GetEncounterGateName() const { return EncounterGateName; }
 
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Level Flow")
 	FAesirLevelFlowStateChanged OnFlowStateChanged;
@@ -155,6 +157,8 @@ private:
 	void RecoverMainMenuAfterOpeningFailure();
 	void RefreshMenuStreamingState();
 	void TryCompleteRetry();
+	void PrepareRetryCheckpoint(const FString& Options);
+	void ReleaseRetryCheckpoint();
 	bool IsStartupStreamingReady() const;
 	void PresentMainMenu();
 	void HideGameplayHUD();
@@ -196,6 +200,10 @@ private:
 	FTimerHandle RetryStreamingTimerHandle;
 	TWeakObjectPtr<AActor> EncounterBoss;
 	TWeakObjectPtr<AAesirBossDropGate> ActiveBossDropGate;
+	FName EncounterGateName;
+	TWeakObjectPtr<AAesirBossDropGate> RetryGate;
+	TWeakObjectPtr<AAesirCombatTutorial> RetryLesson;
+	TWeakObjectPtr<UWorldPartitionStreamingSourceComponent> RetryLessonSource;
 	double InitializationStartedAt = 0.0;
 	double GameplayStreamingStartedAt = 0.0;
 	bool bInitialized = false;
