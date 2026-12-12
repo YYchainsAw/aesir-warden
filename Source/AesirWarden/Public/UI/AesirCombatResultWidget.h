@@ -41,6 +41,7 @@ protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
+	virtual void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 	UPROPERTY(BlueprintReadOnly, meta = (BindWidgetOptional), Category = "Aesir|Match")
 	TObjectPtr<UTextBlock> TXT_Result;
@@ -55,9 +56,15 @@ protected:
 	TObjectPtr<UButton> BTN_Quit;
 
 private:
+	// Owned by the runtime widget tree. Keep the serialized Blueprint layout unchanged.
+	TWeakObjectPtr<UButton> BTN_RestartFromBeginning;
+	TWeakObjectPtr<UButton> LastFocusedAction;
+	void StyleActions(UButton* FocusedButton);
 	void RefreshResult();
 	UFUNCTION()
 	void HandleRetry();
+	UFUNCTION()
+	void HandleRestartFromBeginning();
 	UFUNCTION()
 	void HandleReturnToMenu();
 	UFUNCTION()
