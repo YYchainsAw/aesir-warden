@@ -381,6 +381,8 @@ private:
 		{
 			if (Phase == EAesirLevelFlowState::Uninitialized) return true;
 			if (Phase != EAesirLevelFlowState::MainMenu) return Finish(TEXT("Expected a fresh Main menu."));
+			if (!PC || !PC->GetPawn()) return true;
+			SeatedLocation = PC->GetPawn()->GetActorLocation();
 			if (Flow->RequestStartGame()) Stage = EStage::Opening;
 			return true;
 		}
@@ -391,9 +393,10 @@ private:
 			auto* Pawn = Cast<AAesirPlayerCharacter>(PC->GetPawn());
 			if (!Pawn || !Pawn->GetMesh() || !Pawn->GetMesh()->GetAnimInstance()) return Finish(TEXT("Missing real player or animation instance."));
 			if (Pawn->GetClass() == AAesirPlayerCharacter::StaticClass() ||
-				FVector::DistSquared(Pawn->GetActorLocation(), FVector(-900, 185, 153)) > FMath::Square(275.0))
+				FVector::DistSquared2D(SeatedLocation, Flow->GetActorLocation()) > FMath::Square(275.0) ||
+				FVector::DistSquared2D(Pawn->GetActorLocation(), SeatedLocation) > FMath::Square(5.0))
 			{
-				return Finish(TEXT("Expected the Main character Blueprint at the campfire."));
+				return Finish(TEXT("Expected the Main character Blueprint to stay at its campfire seat after skipping."));
 			}
 			Player = Pawn;
 			OriginalTickOption = Pawn->GetMesh()->VisibilityBasedAnimTickOption;
@@ -429,6 +432,7 @@ private:
 	TWeakObjectPtr<UWorldPartitionStreamingSourceComponent> Source;
 	TWeakObjectPtr<AAesirCombatTutorial> Tutorial;
 	TWeakObjectPtr<AAesirEnemyCharacter> Enemy;
+	FVector SeatedLocation = FVector::ZeroVector;
 	FTransform StartPose = FTransform::Identity;
 	EVisibilityBasedAnimTickOption OriginalTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPose;
 	EStage Stage = EStage::Menu;

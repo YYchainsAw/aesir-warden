@@ -75,6 +75,7 @@ protected:
 
 	/** Native presentation hooks run on the possessed pawn without replacing its AnimInstance. */
 	virtual void PrepareMainMenuPresentation();
+	virtual void ApplyGameplayStartMarker();
 	virtual bool BeginOpeningPresentation();
 	virtual void FinishOpeningPresentation(bool bSkipped);
 	virtual bool TrySkipOpeningPresentation();
@@ -104,7 +105,7 @@ protected:
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Aesir|Level Flow|Scene")
 	TObjectPtr<ALevelSequenceActor> OpeningSequenceActor;
 
-	/** Optional post-opening and retry start. Marker origin is the player capsule center. */
+	/** Optional capsule-center start for opening and retry. Campfires keep the seated player spawn. */
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Aesir|Level Flow|Scene")
 	TSoftObjectPtr<AActor> GameplayStartMarker;
 
@@ -168,7 +169,6 @@ private:
 	void ShowEncounterGuide(EAesirLevelFlowState Phase);
 	void AcquireInputLocks();
 	void ReleaseInputLocks();
-	void ApplyGameplayStartMarker();
 	void BeginGameplayCameraHandoff();
 	void PlayOpeningSequenceOrHandoff();
 	void CompleteGameplayCameraHandoff();
