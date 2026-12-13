@@ -1,6 +1,7 @@
 #include "Combat/AesirCombatComponent.h"
 
 #include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "AbilitySystemBlueprintLibrary.h"
@@ -177,6 +178,8 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 		}
 	}
 
+	const APawn* Attacker = Cast<APawn>(OwnerActor);
+	const bool bPlayerAttack = Attacker && Attacker->IsPlayerControlled();
 	FCollisionObjectQueryParams ObjectQueryParams;
 	ObjectQueryParams.AddObjectTypesToQuery(ECC_Pawn);
 
@@ -268,7 +271,8 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 		{
 			AActor* HitActor = HitResult.GetActor();
 
-			if (!IsValid(HitActor))
+			// A nearby follower must not receive a player hit or trigger impact feedback.
+			if (!IsValid(HitActor) || (bPlayerAttack && HitActor->IsA<AAesirCompanionCharacter>()))
 			{
 				continue;
 			}
@@ -282,10 +286,7 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 
 			HitActorsThisAttack.Add(HitActorKey);
 			
-			AController* InstigatorController = nullptr;
-
-			if (const APawn* OwnerPawn = Cast<APawn>(OwnerActor))
-				InstigatorController = OwnerPawn->GetController();
+			AController* InstigatorController = Attacker ? Attacker->GetController() : nullptr;
 			
 			const FVector HitFromDirection =
 				(HitResult.ImpactPoint - OwnerActor->GetActorLocation())

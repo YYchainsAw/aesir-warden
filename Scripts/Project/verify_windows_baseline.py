@@ -50,7 +50,10 @@ def combo_checks(text):
         cases[name] = {"steps": int(steps), "swings": len(swings), "hits": hits, "impacts": len(impacts),
                        "passed": name not in cases and len(types) == int(steps) > 0
                                  and swings == [sounds[t] for t in types] and hit_ok}
-    return {"combo_cases": cases, "passed": set(cases) == expected and all(c["passed"] for c in cases.values())}
+    # The companion can walk into range while the player tries combos at the campfire.
+    ally_hits = len(re.findall(r"GAS hit: target=BP_AliceCompanion\S*", text))
+    return {"combo_cases": cases, "ally_hits": ally_hits,
+            "passed": not ally_hits and set(cases) == expected and all(c["passed"] for c in cases.values())}
 
 
 def feedback_checks(case, text, user_dir):
