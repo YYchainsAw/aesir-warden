@@ -156,7 +156,7 @@ def main() -> int:
     parser.add_argument("--service-root", type=Path, default=Path(r"D:\YYchainsaw\PycharmProjects\aesir-ai-service"))
     parser.add_argument("--python", type=Path, default=Path(sys.executable), help="Python interpreter with service + sqlalchemy dependencies.")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--mode", choices=("single", "retry"), default="single")
+    parser.add_argument("--mode", choices=("single", "retry", "follow"), default="single")
     args = parser.parse_args()
 
     package = args.package.resolve()
@@ -169,9 +169,12 @@ def main() -> int:
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     retry = args.mode == "retry"
-    verification_name = "CompanionMainRetry" if retry else "CompanionMain"
-    smoke_command = "Aesir.Companion.MainRetrySmoke" if retry else "Aesir.Companion.MainSmoke"
-    marker_prefix = "COMPANION_RETRY_SMOKE_" if retry else "COMPANION_MAIN_SMOKE_"
+    follow = args.mode == "follow"
+    verification_name, smoke_command, marker_prefix = {
+        "single": ("CompanionMain", "Aesir.Companion.MainSmoke", "COMPANION_MAIN_SMOKE_"),
+        "retry": ("CompanionMainRetry", "Aesir.Companion.MainRetrySmoke", "COMPANION_RETRY_SMOKE_"),
+        "follow": ("CompanionFollow", "Aesir.MainRoute.Smoke", "FOLLOW_WALK_"),
+    }[args.mode]
     output_dir = args.output.resolve() if args.output else (PROJECT_ROOT / "Saved/Verification" / verification_name / ts)
     output_dir.mkdir(parents=True, exist_ok=True)
     # run_recovery_contract_service requires runtime-root to live inside Saved/Companion.
@@ -224,6 +227,8 @@ def main() -> int:
             f"-AbsLog={ue_log}",
             f"-ExecCmds={OFFSCREEN_EXEC_CMDS},{smoke_command}",
         ]
+        if follow:
+            cmd.extend(("-AesirFollowWalk", "-AesirFollowCommand", "-UseFixedTimeStep", "-FPS=60", "-AesirBossPolicy=BT"))
         started = time.monotonic()
         exit_code = None
         try:
@@ -265,9 +270,15 @@ def main() -> int:
     pass_lines = [line for line in markers if f"{marker_prefix}PASS:" in line]
     fail_lines = [line for line in markers if f"{marker_prefix}FAIL:" in line]
     pass_kv = extract_kv(pass_lines[-1]) if pass_lines else {}
-    sqlite_info = inspect_sqlite(service_runtime / "recovery.sqlite3")
+    # Exploration follow has no combat order or SQL receipt.
+    sqlite_info = None if follow else inspect_sqlite(service_runtime / "recovery.sqlite3")
     passed = exit_code == 0 and len(pass_lines) == 1 and not fail_lines
-    if retry:
+    if follow:
+        stops = re.findall(r"FOLLOW_WALK_READY: stop=(\d+)\b", text)
+        passed = (passed and pass_kv.get("waits") == "3" and stops == ["1", "2", "3"]
+                  and "FOLLOW_WALK_COMMAND: wait_then_follow=true" in text and "FOLLOW_WALK_JUMP:" not in text
+                  and "MAIN_ROUTE_SMOKE_FAIL:" not in text and "Blueprint Runtime Error" not in text)
+    elif retry:
         encounters = [extract_kv(line) for line in markers if "COMPANION_RETRY_SMOKE_ENCOUNTER:" in line]
         metrics_passed, receipt_evidence = check_retry_metrics(pass_kv, encounters, sqlite_info)
         passed = passed and metrics_passed
@@ -298,6 +309,8 @@ def main() -> int:
         "sqlite": sqlite_info,
         "passed": passed,
     }
+    if follow:
+        summary["follow_stops"] = stops
     if retry:
         summary["receipt_evidence"] = receipt_evidence
     summary_path = output_dir / "summary.json"

@@ -10,6 +10,8 @@
 #include "AI/Boss/AesirBossAIController.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
 #include "AIController.h"
+#include "AI/Companion/AesirCompanionAIController.h"
+#include "Services/Companion/CompanionChatSubsystem.h"
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirHealthComponent.h"
@@ -34,6 +36,7 @@
 #include "InputKeyEventArgs.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 #include "Tags/AesirGameplayTags.h"
@@ -45,7 +48,8 @@ namespace AesirMainRouteSmoke
 {
 namespace
 {
-const FVector StartArea(-900.0, 185.0, 153.0);
+const FVector StartArea(-2230.0, -1600.0, 164.0);
+const FVector StairFoot(-900.0, 185.0, 75.0);
 const FVector TutorialFloor(6250.0, -1030.0, 2538.0);
 const FVector CliffFloor(16845.0, 12020.0, 4180.0);
 const FVector ArenaCenter(16940.0, 12715.0, 9215.0);
@@ -76,14 +80,23 @@ class FRun final : public TSharedFromThis<FRun>
 public:
 	explicit FRun(UWorld* InWorld)
 		: World(InWorld), GameInstance(InWorld->GetGameInstance()), StartedAt(FPlatformTime::Seconds()),
-		  bWalkRoute(FParse::Param(FCommandLine::Get(), TEXT("AesirMainRouteWalk"))),
+		  bFollowCommand(FParse::Param(FCommandLine::Get(), TEXT("AesirFollowCommand"))),
+		  bFollowWalk(bFollowCommand || FParse::Param(FCommandLine::Get(), TEXT("AesirFollowWalk"))),
+		  bWalkRoute(bFollowWalk || FParse::Param(FCommandLine::Get(), TEXT("AesirMainRouteWalk"))),
 		  bCheckpoints(FParse::Param(FCommandLine::Get(), TEXT("AesirCheckpointSmoke"))),
 		  bFromBeginning(FParse::Param(FCommandLine::Get(), TEXT("AesirCheckpointFromBeginning"))) {}
 
 	void Begin()
 	{
-		UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_BEGIN: authored Main; route=%s, physical cliff crossing."),
-			bWalkRoute ? TEXT("full-walk") : TEXT("checkpoint-assisted"));
+		if (bFollowWalk)
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("FOLLOW_WALK_BEGIN: campfire to tutorial, no assisted movement."));
+		}
+		else
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_BEGIN: authored Main; route=%s, physical cliff crossing."),
+				bWalkRoute ? TEXT("full-walk") : TEXT("checkpoint-assisted"));
+		}
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateSP(AsShared(), &FRun::Tick));
 	}
 
@@ -114,7 +127,23 @@ private:
 			Host->Destroy();
 		}
 		const FString Position = Player.IsValid() ? Player->GetActorLocation().ToCompactString() : TEXT("unavailable");
-		if (Error)
+		if (bFollowWalk)
+		{
+			const FString Follower = Alice.IsValid() ? Alice->GetActorLocation().ToCompactString() : TEXT("unavailable");
+			if (Error)
+			{
+				UE_LOG(LogAesirWarden, Error, TEXT("FOLLOW_WALK_FAIL: stage=%d waits=%d player=%s alice=%s detail=%s"),
+					int32(Stage), FollowStops, *Position, *Follower, Error);
+			}
+			else
+			{
+				UE_LOG(LogAesirWarden, Display,
+					TEXT("FOLLOW_WALK_PASS: waits=%d player=%s alice=%s max_gap_cm=%.1f max_stall_s=%.2f max_step_cm=%.1f"),
+					FollowStops, *Position.Replace(TEXT(" "), TEXT("")), *Follower.Replace(TEXT(" "), TEXT("")),
+					MaxGap, MaxStall, MaxStep);
+			}
+		}
+		else if (Error)
 		{
 			UE_LOG(LogAesirWarden, Error, TEXT("MAIN_ROUTE_SMOKE_FAIL: stage=%d player=%s detail=%s"),
 				static_cast<int32>(Stage), *Position, Error);
@@ -189,6 +218,7 @@ private:
 		TArray<FVector> Destinations;
 		if (bApproachingTutorial)
 		{
+			Destinations.Add(StairFoot);
 			Destinations.Append(FirstSwitchbackWalkPoints, UE_ARRAY_COUNT(FirstSwitchbackWalkPoints));
 			Destinations.Append(UpperStairWalkPoints, UE_ARRAY_COUNT(UpperStairWalkPoints));
 		}
@@ -297,6 +327,95 @@ private:
 
 		Player->GetCharacterMovement()->StopMovementImmediately();
 		return EWalkStatus::Arrived;
+	}
+
+	// Sample the real controller each frame. An end-position check alone would also pass
+	// when an out-of-view recovery moved Alice past the stairs.
+	bool CheckFollow(bool& bHold)
+	{
+		if (!Alice.IsValid() || !Tutorial.IsValid()) return Finish(TEXT("Lost Alice or tutorial."));
+		const AAIController* AI = Cast<AAIController>(Alice->GetController());
+		const UPathFollowingComponent* Path = AI ? AI->GetPathFollowingComponent() : nullptr;
+		const UCharacterMovementComponent* Move = Alice->GetCharacterMovement();
+		if (!Path || !Move) return Finish(TEXT("Alice has no path follower or movement component."));
+		const FVector Here = Alice->GetActorLocation();
+		const FVector Lead = Player->GetActorLocation();
+		const FVector Offset = Lead - Here;
+		const double Gap = Offset.Size();
+		const double Time = World->GetTimeSeconds();
+		if (PreviousSampleAt < 0.0)
+		{
+			if (FVector::DistSquared(Here, StartArea) > FMath::Square(680.0))
+				return Finish(TEXT("Alice did not start near the campfire."));
+			PreviousPlayer = Lead;
+			LastProgressPosition = PreviousAlice = Here;
+			LastProgressAt = PreviousSampleAt = Time;
+		}
+		const double Step = FVector::Dist(Here, PreviousAlice);
+		MaxStep = FMath::Max(MaxStep, Step);
+		MaxGap = FMath::Max(MaxGap, Gap);
+		const double Delta = Time - PreviousSampleAt;
+		const auto Jumped = [Delta](const TCHAR* Name, const UCharacterMovementComponent& Movement,
+			const FVector& Previous, const FVector& Current)
+		{
+			const double Speed = FMath::Max(double(Movement.GetMaxSpeed()), Movement.Velocity.Size());
+			const double Distance = FVector::Dist(Previous, Current);
+			if (Distance <= 95.0 + Delta * (Speed + 160.0)) return false;
+			UE_LOG(LogAesirWarden, Error, TEXT("FOLLOW_WALK_JUMP: actor=%s previous=%s now=%s dt=%.4f step=%.1f speed=%.1f"),
+				Name, *Previous.ToCompactString(), *Current.ToCompactString(), Delta, Distance, Speed);
+			return true;
+		};
+		if (Jumped(TEXT("player"), *Player->GetCharacterMovement(), PreviousPlayer, Lead) ||
+			Jumped(TEXT("alice"), *Move, PreviousAlice, Here))
+			return Finish(TEXT("A character moved discontinuously during the walk."));
+		PreviousPlayer = Lead;
+		PreviousAlice = Here;
+		PreviousSampleAt = Time;
+		const bool bNear = Gap <= 400.0 && FMath::Abs(Offset.Z) <= 120.0;
+		if (bNear || FVector::DistSquared(Here, LastProgressPosition) > FMath::Square(32.0))
+		{
+			LastProgressAt = Time;
+			LastProgressPosition = Here;
+		}
+		const double Stall = Time - LastProgressAt;
+		MaxStall = FMath::Max(MaxStall, Stall);
+		if (Time >= NextTraceAt)
+		{
+			NextTraceAt = Time + 0.5;
+			const FVector Target = Path->GetCurrentTargetLocation();
+			FHitResult Hit;
+			if (Stall > 0.5)
+			{
+				const UCapsuleComponent* Cap = Alice->GetCapsuleComponent();
+				const FCollisionQueryParams Query(SCENE_QUERY_STAT(FollowWalkBlocker), false, Alice.Get());
+				World->SweepSingleByChannel(Hit, Here, Here + (Target - Here).GetSafeNormal2D() * 100.0,
+					FQuat::Identity, ECC_Pawn, FCollisionShape::MakeCapsule(Cap->GetScaledCapsuleRadius() - 2.0f,
+						Cap->GetScaledCapsuleHalfHeight() - 2.0f), Query);
+			}
+			UE_LOG(LogAesirWarden, Display,
+				TEXT("FOLLOW_WALK_TRACE: t=%.2f player=%s alice=%s gap=%.1f dz=%.1f stall=%.2f speed=%.1f mode=%d status=%d segment=%u partial=%d target=%s blocker=%s normal=%s"),
+				Time, *Lead.ToCompactString(), *Here.ToCompactString(), Gap, Offset.Z, Stall, Move->Velocity.Size(),
+				int32(Move->MovementMode), int32(Path->GetStatus()), Path->GetCurrentPathIndex(), int32(Path->HasPartialPath()),
+				*Target.ToCompactString(), *GetNameSafe(Hit.GetActor()), *Hit.ImpactNormal.ToCompactString());
+		}
+		if (Stall > 5.0) return Finish(TEXT("Alice made no progress while separated for five seconds."));
+
+		// Pause at the top landing, then at the cave approach, then at the lesson trigger.
+		const bool bLesson = Tutorial->IsActive();
+		if (bLesson && FollowStops < 2) return Finish(TEXT("Skipped a required walking checkpoint."));
+		bHold = (FollowStops == 0 && Lead.Z > 2550.0 && Lead.X > 2100.0) ||
+			(FollowStops == 1 && Lead.X > 5150.0 && Lead.Y < -450.0) || bLesson;
+		if (!bHold) return true;
+		Player->GetCharacterMovement()->StopMovementImmediately();
+		if (FollowWaitAt < 0.0) FollowWaitAt = Time;
+		if (Time - FollowWaitAt > 8.0) return Finish(TEXT("Alice failed to catch up at the same elevation."));
+		if (!bNear || !Move->IsMovingOnGround() || Time - FollowWaitAt < 0.4) return true;
+		++FollowStops;
+		UE_LOG(LogAesirWarden, Display, TEXT("FOLLOW_WALK_READY: stop=%d waited=%.2f player=%s alice=%s gap=%.1f dz=%.1f"),
+			FollowStops, Time - FollowWaitAt, *Lead.ToCompactString(), *Here.ToCompactString(), Gap, Offset.Z);
+		FollowWaitAt = -1.0;
+		LastWalkProgressAt = FPlatformTime::Seconds();
+		return bLesson ? Finish() : true;
 	}
 
 	bool ResolveActors()
@@ -502,6 +621,10 @@ private:
 	bool Tick(float)
 	{
 		const double Now = FPlatformTime::Seconds();
+		if (bFollowWalk && (bCheckpoints || bFromBeginning || Now - StartedAt > 130.0))
+		{
+			return Finish(TEXT("Follow walk timed out or used incompatible checkpoint options."));
+		}
 		if (Now - StartedAt > (bWalkRoute ? 205.0 : 95.0) + (bCheckpoints ? 240.0 : 0.0))
 		{
 			return Finish(TEXT("Timed out waiting for the authored route."));
@@ -586,9 +709,9 @@ private:
 			Player = Cast<ACharacter>(Controller->GetPawn());
 			if (!Player.IsValid()) { return true; }
 			if (Phase != EAesirLevelFlowState::Exploration ||
-				FVector::DistSquared(Player->GetActorLocation(), StartArea) > FMath::Square(275.0))
+				FVector::DistSquared(Player->GetActorLocation(), StartArea) > FMath::Square(65.0))
 			{
-				return Finish(TEXT("The gameplay handoff did not land at the foot of the authored stair route."));
+				return Finish(TEXT("The gameplay handoff did not keep the player at the campfire."));
 			}
 			if (bCheckpoints && Episodes.Num() == 4)
 			{
@@ -600,6 +723,12 @@ private:
 					return Finish(TEXT("The final campfire retained the previous checkpoint, input lock or episode."));
 				}
 				return Finish();
+			}
+			if (bFollowWalk)
+			{
+				if (!ResolveActors()) return true;
+				bool bHold = false;
+				if (!CheckFollow(bHold)) return false;
 			}
 			InitialPawnPosition = Player->GetActorLocation();
 			Stage = EStage::StartWalk;
@@ -655,9 +784,45 @@ private:
 		switch (Stage)
 		{
 		case EStage::StartWalk:
-			if (Player->GetActorLocation().X - InitialPawnPosition.X < 100.0)
+			if (bFollowWalk)
 			{
-				Player->AddMovementInput(FVector::ForwardVector);
+				bool bHold = false;
+				if (!CheckFollow(bHold)) return false;
+				if (bFollowCommand)
+				{
+					UCompanionChatSubsystem* Chat = GameInstance->GetSubsystem<UCompanionChatSubsystem>();
+					const auto* AI = Cast<AAesirCompanionAIController>(Alice->GetController());
+					if (!Chat || !AI) return Finish(TEXT("Missing companion command context."));
+					if (!bSentWait)
+					{
+						bSentWait = Chat->SendChatMessage(TEXT("艾莉，原地等待"));
+						return true;
+					}
+					if (!bSentFollow)
+					{
+						if (!AI->IsWaitingForPlayerCommand()) return true;
+						if (WaitStartedAt < 0.0)
+						{
+							WaitStartedAt = World->GetTimeSeconds();
+							WaitPosition = Alice->GetActorLocation();
+						}
+						if (FVector::Dist(WaitPosition, Alice->GetActorLocation()) > 10.0)
+							return Finish(TEXT("Alice moved while instructed to wait."));
+						if (World->GetTimeSeconds() - WaitStartedAt < 1.25)
+						{
+							Player->AddMovementInput(FVector(0.24, 0.97, 0.0).GetSafeNormal());
+							return true;
+						}
+						bSentFollow = Chat->SendChatMessage(TEXT("艾莉，跟紧我"));
+						return true;
+					}
+					if (!AI->IsFollowingPlayerCommand()) return true;
+					UE_LOG(LogAesirWarden, Display, TEXT("FOLLOW_WALK_COMMAND: wait_then_follow=true"));
+				}
+			}
+			if (FVector::DistSquared2D(Player->GetActorLocation(), InitialPawnPosition) < FMath::Square(100.0))
+			{
+				Player->AddMovementInput(FVector(0.24, 0.97, 0.0).GetSafeNormal());
 				return true;
 			}
 			UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_START: start=%s walked=%s"),
@@ -677,8 +842,19 @@ private:
 
 		case EStage::TutorialWalking:
 		{
+			if (bFollowWalk)
+			{
+				const auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+				if (bFollowCommand && (!AI || !AI->IsFollowingPlayerCommand()))
+					return Finish(TEXT("Explicit follow stopped during the stair climb."));
+				bool bHold = false;
+				if (!CheckFollow(bHold)) return false;
+				if (bHold) return true;
+			}
 			const EWalkStatus Status = FollowWalk();
 			if (Status == EWalkStatus::Stalled) { return Finish(TEXT("The player stalled during the walk to the tutorial.")); }
+			if (bFollowWalk && Status == EWalkStatus::Arrived)
+				return Finish(TEXT("Reached the lesson floor without activating the tutorial."));
 			if (Status == EWalkStatus::Arrived || (Tutorial.IsValid() && Tutorial->IsActive()))
 			{
 				Player->GetCharacterMovement()->StopMovementImmediately();
@@ -854,7 +1030,24 @@ private:
 	double BestWalkDistance = TNumericLimits<double>::Max();
 	double LastWalkProgressAt = 0.0;
 	const double StartedAt;
+	const bool bFollowCommand;
+	const bool bFollowWalk;
+	bool bSentWait = false;
+	bool bSentFollow = false;
+	double WaitStartedAt = -1.0;
+	FVector WaitPosition = FVector::ZeroVector;
 	const bool bWalkRoute;
+	FVector PreviousPlayer = FVector::ZeroVector;
+	FVector PreviousAlice = FVector::ZeroVector;
+	FVector LastProgressPosition = FVector::ZeroVector;
+	double PreviousSampleAt = -1.0;
+	double LastProgressAt = 0.0;
+	double NextTraceAt = 0.0;
+	double MaxGap = 0.0;
+	double MaxStall = 0.0;
+	double MaxStep = 0.0;
+	double FollowWaitAt = -1.0;
+	int32 FollowStops = 0;
 	const bool bCheckpoints;
 	const bool bFromBeginning;
 	TSet<FString> Episodes;
@@ -880,6 +1073,7 @@ TSharedPtr<FRun> ActiveRun;
 FAutoConsoleCommandWithWorld RunCommand(
 	TEXT("Aesir.MainRoute.Smoke"),
 	TEXT("Verify Main tutorial and falling-only transfer. Add -AesirMainRouteWalk for the full walk, ")
+	TEXT("-AesirFollowWalk to check Alice through the tutorial entrance, ")
 	TEXT("-AesirCheckpointSmoke for checkpoint retries and optionally -AesirCheckpointFromBeginning to finish via restart."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
 	{
@@ -887,7 +1081,7 @@ FAutoConsoleCommandWithWorld RunCommand(
 			World->GetOutermost()->GetName() != TEXT("/Game/Main"))
 		{
 			UE_LOG(LogAesirWarden, Error, TEXT("MAIN_ROUTE_SMOKE_FAIL: run Aesir.MainRoute.Smoke in standalone /Game/Main."));
-			FPlatformMisc::RequestExitWithStatus(false, 1);
+			if (!GIsEditor) FPlatformMisc::RequestExitWithStatus(false, 1);
 			return;
 		}
 		if (!ActiveRun.IsValid())

@@ -81,7 +81,7 @@ def main():
                         help="Staged Windows directory containing AesirWarden/Binaries/Win64.")
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument("--only", choices=("Victory", "Defeat", "Retry", "MenuQuit", "VictoryQuit", "DefeatQuit", "BTCombat",
-                                        "Checkpoint", "CheckpointFromBeginning", *FEEDBACK))
+                                        "Checkpoint", "CheckpointFromBeginning", "FollowWalk", *FEEDBACK))
     cases.add_argument("--quit", action="store_true", help="Verify the menu and both result Quit buttons")
     args = parser.parse_args()
     package = args.package.resolve()
@@ -111,6 +111,12 @@ def main():
         },
         "cases": {},
     }
+    follow_walk = args.only == "FollowWalk"
+    if follow_walk:
+        report["scope"].update(
+            boss_entry=None, death_trigger=None, scenario="continuous player walk from the campfire to the tutorial",
+            follow_mode="default behavior tree",
+        )
     if args.only in FEEDBACK:
         report["scope"].update({
             "Combo": {"boss_entry": None, "death_trigger": "real tutorial contact", "player_test_placement": True,
@@ -129,9 +135,9 @@ def main():
         marker_prefix = "MATCH_RETRY_SMOKE_" if case == "Retry" else "MATCH_MAIN_SMOKE_"
         success_marker = (f"{marker_prefix}PASS: retries=2 returned_to_menu=true restarted=true"
                           if case == "Retry" else f"{marker_prefix}PASS: case={case}")
-        if checkpoint:
+        if checkpoint or follow_walk:
             smoke_command = "Aesir.MainRoute.Smoke"
-            marker_prefix = "CHECKPOINT_SMOKE_"
+            marker_prefix = "CHECKPOINT_SMOKE_" if checkpoint else "FOLLOW_WALK_"
             success_marker = f"{marker_prefix}PASS:"
         if is_quit:
             success_marker = f"{marker_prefix}QUIT: case={case}"
@@ -144,9 +150,11 @@ def main():
                    "-RenderOffscreen", "-windowed", "-ForceRes", "-ResX=1920", "-ResY=1080",
                    f"-UserDir={user_dir}", f"-AbsLog={log}",
                    f"-ExecCmds=DisableAllScreenMessages,{smoke_command}"]
-        if case in FEEDBACK:
+        if case in FEEDBACK or follow_walk:
             command.append("-AesirBossPolicy=BT")
-        if case == "Combo":
+        if follow_walk:
+            command.append("-AesirFollowWalk")
+        if case == "Combo" or follow_walk:
             command.extend(("-UseFixedTimeStep", "-FPS=60"))
         elif case == "GuardAudio":
             command.append("-AesirGuardFeedbackProbe")
@@ -181,6 +189,13 @@ def main():
                                                 and "MAIN_ROUTE_SMOKE_FAIL:" not in text
                                                 and "Blueprint Runtime Error" not in text))),
         }
+        if follow_walk:
+            stops = re.findall(r"FOLLOW_WALK_READY: stop=(\d+)\b", text)
+            result["follow_stops"] = stops
+            result["passed"] &= (stops == ["1", "2", "3"] and "FOLLOW_WALK_JUMP:" not in text
+                                 and "FOLLOW_WALK_COMMAND:" not in text and "MAIN_ROUTE_SMOKE_FAIL:" not in text
+                                 and text.count("FOLLOW_WALK_PASS:") == 1 and "FOLLOW_WALK_PASS: waits=3 " in text
+                                 and "Blueprint Runtime Error" not in text)
         if case in FEEDBACK:
             checks = feedback_checks(case, text, user_dir)
             result["passed"] &= checks["passed"] and "Blueprint Runtime Error" not in text
