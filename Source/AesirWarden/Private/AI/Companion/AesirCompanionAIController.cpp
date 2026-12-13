@@ -32,6 +32,13 @@ namespace
 	const FName CombatDirectiveKey(TEXT("ScopedCombatDirectiveId"));
 	const FName CombatTargetKey(TEXT("ScopedCombatTarget"));
 
+	// The behavior tree follows the controller, explicit orders follow its pawn.
+	bool IsPlayerMove(const UPathFollowingComponent* Path, const ACharacter* Player)
+	{
+		const AActor* Goal = Path ? Path->GetMoveGoal() : nullptr;
+		return Goal && Player && (Goal == Player || Goal == Player->GetController());
+	}
+
 	bool ContainsCombatTask(const UBTCompositeNode* Composite)
 	{
 		if (!Composite) { return false; }
@@ -82,6 +89,7 @@ void AAesirCompanionAIController::OnPossess(APawn* InPawn)
 		}
 	}
 	StartDefaultBehavior();
+	StartFollowTrail();
 }
 
 bool AAesirCompanionAIController::IsExplorationAllowed() const
@@ -183,6 +191,130 @@ void AAesirCompanionAIController::UpdateCombatBlackboard()
 	}
 }
 
+FPathFollowingRequestResult AAesirCompanionAIController::MoveTo(const FAIMoveRequest& MoveRequest, FNavPathSharedPtr* OutPath)
+{
+	// Keep the behavior tree's tracked actor and path options, but stop as close
+	// as an explicit follow. A wide arrival radius can straddle two stair flights.
+	const APlayerController* Target = Cast<APlayerController>(MoveRequest.GetGoalActor());
+	if (Target && Target->GetPawn() && Target == UGameplayStatics::GetPlayerController(this, 0) &&
+		LevelFlowDirector.IsValid() && IsExplorationAllowed())
+	{
+		FAIMoveRequest Follow = MoveRequest;
+		Follow.SetAcceptanceRadius(FollowAcceptanceRadius);
+		return Super::MoveTo(Follow, OutPath);
+	}
+	return Super::MoveTo(MoveRequest, OutPath);
+}
+
+void AAesirCompanionAIController::StartFollowTrail()
+{
+	UPathFollowingComponent* Path = GetPathFollowingComponent();
+	if (!Path || Path->PostProcessMove.IsBound() || !LevelFlowDirector.IsValid() || !IsExplorationAllowed()) return;
+
+	Path->PostProcessMove.BindUObject(this, &AAesirCompanionAIController::SteerAlongTrail);
+	GetWorldTimerManager().SetTimer(FollowTrailTimer, this, &AAesirCompanionAIController::SampleFollowTrail, 0.05f, true);
+}
+
+void AAesirCompanionAIController::StopFollowTrail()
+{
+	GetWorldTimerManager().ClearTimer(FollowTrailTimer);
+	if (UPathFollowingComponent* Path = GetPathFollowingComponent(); Path && Path->PostProcessMove.IsBoundToObject(this))
+		Path->PostProcessMove.Unbind();
+	FollowTrail.Reset();
+	TrailPlayer.Reset();
+	RestoreFollowSpeed();
+}
+
+void AAesirCompanionAIController::RestoreFollowSpeed()
+{
+	if (!NormalWalkSpeed.IsSet()) return;
+	if (ACharacter* Follower = GetCharacter())
+		Follower->GetCharacterMovement()->MaxWalkSpeed = NormalWalkSpeed.GetValue();
+	NormalWalkSpeed.Reset();
+}
+
+void AAesirCompanionAIController::SampleFollowTrail()
+{
+	ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0);
+	if (!Player || !GetCharacter() || !LevelFlowDirector.IsValid() || !IsExplorationAllowed())
+	{
+		FollowTrail.Reset();
+		TrailPlayer.Reset();
+		RestoreFollowSpeed();
+		return;
+	}
+
+	// Retain a short trail even during wait, so a subsequent follow can retrace the turn.
+	const UCharacterMovementComponent* Leader = Player->GetCharacterMovement();
+	const FVector Feet = Leader->GetActorFeetLocation();
+	if (Player != TrailPlayer.Get() ||
+		(!FollowTrail.IsEmpty() && FVector::DistSquared(Feet, FollowTrail.Last()) > FMath::Square(140.0)))
+	{
+		FollowTrail.Reset();
+		TrailPlayer = Player;
+	}
+	if (Leader->IsMovingOnGround() &&
+		(FollowTrail.IsEmpty() || FVector::DistSquared(Feet, FollowTrail.Last()) >= FMath::Square(22.0)))
+	{
+		constexpr int32 MaxSamples = 128;
+		if (FollowTrail.Num() == MaxSamples) FollowTrail.RemoveAt(0, 1, EAllowShrinking::No);
+		FollowTrail.Add(Feet);
+	}
+
+	const UPathFollowingComponent* Path = GetPathFollowingComponent();
+	if (bWaitingForPlayerCommand || !IsPlayerMove(Path, Player) ||
+		Path->GetStatus() != EPathFollowingStatus::Moving)
+	{
+		RestoreFollowSpeed();
+		return;
+	}
+
+	UCharacterMovementComponent* Movement = GetCharacter()->GetCharacterMovement();
+	// Respect disabled movement and authored speeds above the catch-up cap.
+	constexpr float CatchUpSpeed = 550.0f;
+	if (Movement->MaxWalkSpeed <= 0.0f)
+	{
+		NormalWalkSpeed.Reset();
+		return;
+	}
+	if (!NormalWalkSpeed.IsSet()) NormalWalkSpeed = Movement->MaxWalkSpeed;
+	const double Distance = FVector::Dist(Feet, Movement->GetActorFeetLocation());
+	const float CatchUp = FMath::GetMappedRangeValueClamped(FVector2D(250.0, 650.0), FVector2D(0.0, 1.0), Distance);
+	Movement->MaxWalkSpeed = FMath::Lerp(NormalWalkSpeed.GetValue(), FMath::Max(NormalWalkSpeed.GetValue(), CatchUpSpeed), CatchUp);
+}
+
+void AAesirCompanionAIController::SteerAlongTrail(UPathFollowingComponent* Path, FVector& Move)
+{
+	// Both BT MoveTo and the explicit follow command still own their path, arrival and
+	// abort handling. Only adjust local steering near a path actually walked by the player.
+	if (bWaitingForPlayerCommand || !IsPlayerMove(Path, TrailPlayer.Get()) ||
+		FollowTrail.Num() < 2 || !GetCharacter()) return;
+	const UCharacterMovementComponent* Movement = GetCharacter()->GetCharacterMovement();
+	if (!Movement->IsMovingOnGround()) return;
+
+	const FVector Feet = Movement->GetActorFeetLocation();
+	// Search in 3D to distinguish stacked flights. Prefer recent samples on ties.
+	int32 Nearest = INDEX_NONE;
+	double Best = FMath::Square(135.0);
+	for (int32 Index = FollowTrail.Num() - 1; Index >= 0; --Index)
+	{
+		const double Distance = FVector::DistSquared(Feet, FollowTrail[Index]);
+		if (Distance < Best)
+		{
+			Best = Distance;
+			Nearest = Index;
+		}
+	}
+	if (Nearest == INDEX_NONE) return;
+	int32 Ahead = Nearest;
+	while (Ahead + 1 < FollowTrail.Num() &&
+		FVector::DistSquared2D(FollowTrail[Ahead], FollowTrail[Nearest]) < FMath::Square(45.0))
+		++Ahead;
+
+	const FVector Direction = (FollowTrail[Ahead] - Feet).GetSafeNormal2D();
+	if (Ahead > Nearest && !Direction.IsNearlyZero()) Move = Direction * Move.Size();
+}
+
 void AAesirCompanionAIController::PauseDefaultBehavior()
 {
 	UBrainComponent* Brain = GetBrainComponent();
@@ -244,6 +376,7 @@ void AAesirCompanionAIController::HandleAgentDirective(const FCompanionAgentDire
 	else
 	{
 		StopMovement();
+		RestoreFollowSpeed();
 		Companion->GetCharacterMovement()->StopMovementImmediately();
 		bWaitingForPlayerCommand = true;
 		bFollowingPlayerCommand = false;
@@ -277,9 +410,10 @@ void AAesirCompanionAIController::UpdateExplorationCommand()
 		ResetExplorationCommand(false);
 		return;
 	}
+	const FVector Separation = Player->GetActorLocation() - Companion->GetActorLocation();
 	if (bFollowingPlayerCommand && GetMoveStatus() == EPathFollowingStatus::Idle &&
-		FVector::DistSquared2D(Companion->GetActorLocation(), Player->GetActorLocation()) >
-		FMath::Square(FollowAcceptanceRadius + 60.0f))
+		(Separation.SizeSquared2D() > FMath::Square(FollowAcceptanceRadius + 60.0f) ||
+		 FMath::Abs(Separation.Z) > 120.0))
 	{
 		if (MoveToActor(Player, FollowAcceptanceRadius) == EPathFollowingRequestResult::Failed)
 		{
@@ -292,6 +426,7 @@ void AAesirCompanionAIController::UpdateExplorationCommand()
 
 void AAesirCompanionAIController::ResetExplorationCommand(bool bResumeDefaultBehavior)
 {
+	RestoreFollowSpeed();
 	GetWorldTimerManager().ClearTimer(ExplorationCommandTimer);
 	if (bWaitingForPlayerCommand || bFollowingPlayerCommand)
 		StopMovement();
@@ -335,6 +470,7 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 			Combat->ResetCombatContext(TEXT("PHASE_ENDED"));
 		}
 	}
+	StopFollowTrail();
 	ResetExplorationCommand(false);
 	AppliedDirectiveIds.Reset();
 	bWaitingForLevelStart = NewState == EAesirLevelFlowState::Uninitialized ||
@@ -351,6 +487,7 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 			}
 		}
 		StartDefaultBehavior();
+		StartFollowTrail();
 	}
 	else
 	{
@@ -366,6 +503,7 @@ void AAesirCompanionAIController::HandleCompanionDeath(AController*, AActor*)
 	{
 		Combat->ResetCombatContext(TEXT("COMPANION_DEAD"));
 	}
+	StopFollowTrail();
 	ResetExplorationCommand(false);
 	StopMovement();
 	if (UBrainComponent* Brain = GetBrainComponent())
@@ -374,6 +512,7 @@ void AAesirCompanionAIController::HandleCompanionDeath(AController*, AActor*)
 
 void AAesirCompanionAIController::ReleaseBindings()
 {
+	StopFollowTrail();
 	if (UAesirCompanionCombatComponent* Combat = ScopedCombatComponent.Get())
 	{
 		Combat->OnPendingDirectiveChanged.RemoveAll(this);

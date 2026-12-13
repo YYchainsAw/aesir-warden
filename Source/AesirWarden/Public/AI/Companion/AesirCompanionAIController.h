@@ -19,6 +19,7 @@ class AESIRWARDEN_API AAesirCompanionAIController : public AAIController
 public:
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
+	virtual FPathFollowingRequestResult MoveTo(const FAIMoveRequest& MoveRequest, FNavPathSharedPtr* OutPath = nullptr) override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion AI")
@@ -55,6 +56,11 @@ private:
 
 	bool IsExplorationAllowed() const;
 	void UpdateExplorationCommand();
+	void StartFollowTrail();
+	void StopFollowTrail();
+	void SampleFollowTrail();
+	void SteerAlongTrail(UPathFollowingComponent* Path, FVector& Move);
+	void RestoreFollowSpeed();
 	void ResetExplorationCommand(bool bResumeDefaultBehavior);
 	void ReleaseBindings();
 	void PauseDefaultBehavior();
@@ -73,4 +79,8 @@ private:
 	TWeakObjectPtr<UAesirHealthComponent> CompanionHealth;
 	TWeakObjectPtr<UAesirCompanionCombatComponent> ScopedCombatComponent;
 	FTimerHandle ExplorationCommandTimer;
+	FTimerHandle FollowTrailTimer;
+	TWeakObjectPtr<ACharacter> TrailPlayer;
+	TArray<FVector> FollowTrail;
+	TOptional<float> NormalWalkSpeed;
 };
