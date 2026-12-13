@@ -36,6 +36,7 @@
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "Framework/Flow/AesirBossEntrance.h"
+#include "Framework/Flow/AesirCampfireStart.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
 #include "AesirWarden.h"
 #include "GameFramework/Pawn.h"
@@ -546,7 +547,8 @@ void UAesirCombatHUDWidget::RefreshRouteHint()
 {
 	UWidget* Panel = RoutePanel.Get();
 	if (!Panel || !RouteText.IsValid()) return;
-	AAesirBossEntrance* Nearby = nullptr;
+	AActor* Nearby = nullptr;
+	FText Hint;
 	if (BoundPlayer.IsValid() && FlowDirector.IsValid() &&
 		FlowDirector->GetFlowState() == EAesirLevelFlowState::Exploration &&
 		!DisplayedBoss.IsValid() && (!RouteLesson.IsValid() || !RouteLesson->IsActive()))
@@ -556,8 +558,22 @@ void UAesirCombatHUDWidget::RefreshRouteHint()
 			if (Marker.IsValid() && Marker->IsOnApproach(BoundPlayer->GetActorLocation()))
 			{
 				Nearby = Marker.Get();
+				Hint = Marker->GetRouteHint();
 				break;
 			}
+		}
+		// The first route sign only comes into range near the foot of the stairs.
+		AAesirCampfireStart* Camp = Cast<AAesirCampfireStart>(FlowDirector.Get());
+		if (!Nearby && Camp && IsValid(Camp->GetExitLandmark()) &&
+			FVector::DistSquared(BoundPlayer->GetActorLocation(), Camp->GetActorLocation()) < FMath::Square(750.0))
+		{
+			Nearby = Camp;
+			const FVector Exit = Camp->GetExitLandmark()->GetActorLocation() - BoundPlayer->GetActorLocation();
+			const double Turn = FMath::FindDeltaAngleDegrees(BoundPlayer->GetControlRotation().Yaw, Exit.Rotation().Yaw);
+			if (FMath::Abs(Turn) > 130.0) Hint = LOCTEXT("CampBehind", "转身离开营火，前往石阶");
+			else if (Turn > 35.0) Hint = LOCTEXT("CampRight", "向右转，前往石阶");
+			else if (Turn < -35.0) Hint = LOCTEXT("CampLeft", "向左转，前往石阶");
+			else Hint = LOCTEXT("CampAhead", "沿前路走向石阶");
 		}
 	}
 
@@ -568,15 +584,18 @@ void UAesirCombatHUDWidget::RefreshRouteHint()
 		MarkerEnteredAt = Now;
 		if (Nearby)
 		{
-			RouteText->SetText(Nearby->GetRouteHint());
+			RouteText->SetText(Hint);
 			UE_LOG(LogAesirWarden, Display, TEXT("Route hint: marker=%s text=%s"),
-				*Nearby->GetName(), *Nearby->GetRouteHint().ToString());
+				*Nearby->GetName(), *Hint.ToString());
 		}
 	}
 	const double Age = Now - MarkerEnteredAt;
 	const bool bShow = Nearby && Age < 5.0 && CombatCalloutTimeRemaining <= 0.0f;
 	const ESlateVisibility HintVisibility = bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
 	if (Panel->GetVisibility() != HintVisibility) Panel->SetVisibility(HintVisibility);
+	// Turning updates the direction without restarting the five-second hint.
+	if (bShow && Nearby == FlowDirector.Get() && !RouteText->GetText().EqualTo(Hint))
+		RouteText->SetText(Hint);
 	if (bShow) Panel->SetRenderOpacity(FMath::Clamp(FMath::Min(Age / 0.3, (5.0 - Age) / 0.5), 0.0, 1.0));
 }
 

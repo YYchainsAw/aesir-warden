@@ -266,6 +266,9 @@ private:
 			// frame. Keep the capture useful without changing production startup.
 			if (MenuReadyAt == 0.0) { MenuReadyAt = FPlatformTime::Seconds(); }
 			if (FPlatformTime::Seconds() - MenuReadyAt < 1.5) { return; }
+			if (!HUD->GetOwningPlayerPawn()) { Finish(TEXT("The menu has no player.")); return; }
+			SeatedPlayer = HUD->GetOwningPlayerPawn();
+			SeatedPosition = SeatedPlayer->GetActorLocation();
 			StartButton = Start;
 			FScreenshotRequest::RequestScreenshot(Output / TEXT("Menu.png"), true, false);
 			Stage = EStage::AwaitMenuImage;
@@ -315,6 +318,16 @@ private:
 			const auto* Hint = Cast<UTextBlock>(HUD->GetWidgetFromName(TEXT("Txt_RouteHint")));
 			if (!Guide || !Guide->IsVisible() || Guide->GetRenderOpacity() < 0.95f ||
 				!Hint || Hint->GetText().IsEmpty()) { return; }
+			if (!SeatedPlayer.IsValid() || HUD->GetOwningPlayerPawn() != SeatedPlayer.Get() ||
+				FVector::Dist(SeatedPosition, SeatedPlayer->GetActorLocation()) > 35.0 ||
+				FVector::Dist(SeatedPosition, Flow->GetActorLocation()) > 350.0)
+			{
+				Finish(TEXT("Control did not return to the same player at the campfire."));
+				return;
+			}
+			UE_LOG(LogAesirWarden, Display, TEXT("HUD_CAMP_HANDOFF: seated=%s gameplay=%s facing=%s hint=%s"),
+				*SeatedPosition.ToCompactString(), *SeatedPlayer->GetActorLocation().ToCompactString(),
+				*SeatedPlayer->GetControlRotation().ToCompactString(), *Hint->GetText().ToString());
 			if (!VerifyPlayerVitals(true)) { return; }
 			FScreenshotRequest::RequestScreenshot(Output / TEXT("Gameplay.png"), true, false);
 			Stage = EStage::AwaitGameplayImage;
@@ -369,6 +382,8 @@ private:
 	TWeakObjectPtr<AAesirLevelFlowDirector> Flow;
 	TWeakObjectPtr<UAesirCombatHUDWidget> HUD;
 	TWeakObjectPtr<UButton> StartButton;
+	TWeakObjectPtr<APawn> SeatedPlayer;
+	FVector SeatedPosition = FVector::ZeroVector;
 	TWeakObjectPtr<UAbilitySystemComponent> PlayerASC;
 	TWeakObjectPtr<UAesirPoiseComponent> BossPoise;
 	FTimerHandle Timer;

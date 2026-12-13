@@ -134,7 +134,7 @@ private:
 	TWeakObjectPtr<AAesirCombatTutorial> RouteLesson;
 	TWeakObjectPtr<UWidget> RoutePanel;
 	TWeakObjectPtr<UTextBlock> RouteText;
-	TWeakObjectPtr<AAesirBossEntrance> CurrentMarker;
+	TWeakObjectPtr<AActor> CurrentMarker;
 	double MarkerEnteredAt = 0.0;
 	FText PinnedBossName;
 	bool bBossPinned = false;
