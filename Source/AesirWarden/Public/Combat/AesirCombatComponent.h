@@ -161,6 +161,11 @@ private:
 		meta = (ClampMin = "0.05", ClampMax = "0.60"))
 	float ComboInputBufferDuration = 0.25f;
 
+	/** Montage seconds, so a heavy hit stop does not consume the follow-up buffer. */
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Combo",
+		meta = (ClampMin = "0.05", ClampMax = "0.60"))
+	float HeavyOpenerBufferSeconds = 0.40f;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Combo",
 		meta = (ClampMin = "0.0", ClampMax = "0.30"))
 	float RecoveryCancelPostAttackWindowDelay = 0.08f;
@@ -325,6 +330,7 @@ private:
 	double BufferedAttackExpireTime = -1.0;
 	float BufferedOpenerEndPosition = -1.0f;
 	bool bAttackInputBuffered = false;
+	bool bFollowUpPendingTraceEnd = false;
 	bool bComboWindowOpen = false;
 	bool bHasCompletedAttackWindowThisStep = false;
 	double AttackWindowEndedTime = -1.0;

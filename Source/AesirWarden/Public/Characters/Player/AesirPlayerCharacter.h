@@ -142,6 +142,7 @@ protected:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAesirHitReactDirectionalSelectionTest;
+	friend class FAesirBufferedEvadeDirectionTest;
 #endif
 
 	enum class EAesirBufferedPlayerAction : uint8
@@ -171,6 +172,7 @@ private:
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
 	void HandleEvadeInput();
+	void RequestEvade(EAesirEvadeDirection Direction);
 	EAesirEvadeDirection DetermineEvadeDirection() const;
 	bool TryPlayEvadeMontage(
 		const TMap<EAesirEvadeDirection, TObjectPtr<UAnimMontage>>& MontageMap,
@@ -460,6 +462,7 @@ private:
 
 	EAesirBufferedPlayerAction BufferedPlayerAction = EAesirBufferedPlayerAction::None;
 	double BufferedPlayerActionExpireTime = -1.0;
+	EAesirEvadeDirection BufferedEvadeDirection = EAesirEvadeDirection::Backward;
 	bool bGuardInputHeld = false;
 
 	UPROPERTY(Transient)

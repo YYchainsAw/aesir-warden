@@ -12,6 +12,7 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
 #include "Tags/AesirGameplayTags.h"
 
@@ -20,6 +21,10 @@
 namespace
 {
 	constexpr int32 MaxCachedFlashLights = 4;
+
+	TAutoConsoleVariable<float> CVarAesirImpactShake(
+		TEXT("aesir.Combat.ImpactShake"), 1.0f,
+		TEXT("Combat camera shake multiplier (0 disables, 1 default, 2 maximum)."));
 
 	void ConfigureCombatShakePattern(
 		UAesirCombatCameraShakePattern* Pattern,
@@ -102,20 +107,20 @@ void UAesirCombatCameraShakePattern::StopShakePatternImpl(const FCameraShakePatt
 UAesirLightHitCameraShake::UAesirLightHitCameraShake(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	bSingleInstance = false;
+	bSingleInstance = true;
 	UAesirCombatCameraShakePattern* Pattern =
 		CreateDefaultSubobject<UAesirCombatCameraShakePattern>(TEXT("LightHitShakePattern"));
-	ConfigureCombatShakePattern(Pattern, 0.14f, 0.9f, 0.6f, 0.4f, 2.5f, 34.0f);
+	ConfigureCombatShakePattern(Pattern, 0.12f, 0.85f, 0.42f, 0.16f, 2.2f, 38.0f);
 	SetRootShakePattern(Pattern);
 }
 
 UAesirHeavyHitCameraShake::UAesirHeavyHitCameraShake(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	bSingleInstance = false;
+	bSingleInstance = true;
 	UAesirCombatCameraShakePattern* Pattern =
 		CreateDefaultSubobject<UAesirCombatCameraShakePattern>(TEXT("HeavyHitShakePattern"));
-	ConfigureCombatShakePattern(Pattern, 0.26f, 2.4f, 1.6f, 1.2f, 6.5f, 26.0f);
+	ConfigureCombatShakePattern(Pattern, 0.22f, 2.4f, 1.1f, 0.45f, 6.5f, 29.0f);
 	SetRootShakePattern(Pattern);
 }
 
@@ -260,7 +265,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		break;
 
 	case EAesirCombatImpactType::HeavyHit:
-		ApplyActorHitStop(Attacker, 0.14f, 0.065f);
+		ApplyActorHitStop(Attacker, 0.14f, bPlayerAttacked ? 0.072f : 0.065f);
 		ApplyActorHitStop(Target, 0.14f, 0.065f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.72f, 0.38f), 10000.0f, 320.0f, 0.09f);
 		break;
@@ -276,7 +281,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 
 	case EAesirCombatImpactType::NormalHit:
 	default:
-		ApplyActorHitStop(Attacker, 0.22f, 0.04f);
+		ApplyActorHitStop(Attacker, 0.22f, bPlayerAttacked ? 0.033f : 0.04f);
 		ApplyActorHitStop(Target, 0.22f, 0.04f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.82f, 0.55f), 6500.0f, 240.0f, 0.07f);
 		break;
@@ -429,7 +434,11 @@ void UAesirCombatFeedbackSubsystem::PlayPlayerImpactShake(const FAesirCombatImpa
 		break;
 	}
 
-	PC->ClientStartCameraShake(ShakeClass, Scale);
+	Scale *= FMath::Clamp(CVarAesirImpactShake.GetValueOnGameThread(), 0.0f, 2.0f);
+	if (Scale > 0.0f)
+	{
+		PC->ClientStartCameraShake(ShakeClass, Scale);
+	}
 }
 
 void UAesirCombatFeedbackSubsystem::SpawnImpactFlash(

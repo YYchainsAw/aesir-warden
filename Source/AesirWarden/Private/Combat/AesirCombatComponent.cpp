@@ -30,7 +30,6 @@
 namespace
 {
 	const FName ComboWindowName(TEXT("ComboWindow"));
-	constexpr float HeavyOpenerBufferSeconds = 0.40f;
 	const FName AttackWindowName(TEXT("AttackWindow"));
 	const FName AttackTelegraphName(TEXT("AttackTelegraph"));
 
@@ -662,6 +661,9 @@ void UAesirCombatComponent::TryComboAttack(EAesirAttackType RequestedType)
 		return;
 	}
 
+	if (bFollowUpPendingTraceEnd && !bComboWindowOpen)
+		return;
+
 	BufferedAttackType = RequestedType;
 	bAttackInputBuffered = true;
 
@@ -710,6 +712,7 @@ bool UAesirCombatComponent::CanCancelRecovery() const
 
 void UAesirCombatComponent::ClearBufferedAttack()
 {
+	bFollowUpPendingTraceEnd = false;
 	bAttackInputBuffered = false;
 	BufferedAttackType = EAesirAttackType::None;
 	BufferedAttackExpireTime = -1.0;
@@ -1061,6 +1064,16 @@ void UAesirCombatComponent::AdvanceCombo()
 		return;
 	}
 
+	// Commit a fresh player input at the combo edge, but never cut the damage trace
+	// short. A subsequent defensive input can still replace it before recovery.
+	if (bAllowCrossTypeComboBranching && IsDamageWindowActive())
+	{
+		bFollowUpPendingTraceEnd = true;
+		BufferedAttackExpireTime = -1.0;
+		BufferedOpenerEndPosition = -1.0f;
+		return;
+	}
+
 	const EAesirAttackType TargetType =
 		bAllowCrossTypeComboBranching && BufferedAttackType != EAesirAttackType::None
 			? BufferedAttackType
@@ -1176,6 +1189,10 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 		{
 			OnRecoveryCancelWindowOpened.Broadcast();
 		}
+		if (bFollowUpPendingTraceEnd)
+		{
+			AdvanceCombo();
+		}
 		return;
 	}
 
@@ -1185,7 +1202,8 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 	}
 
 	bComboWindowOpen = false;
-	ClearBufferedAttack();
+	if (!bFollowUpPendingTraceEnd)
+		ClearBufferedAttack();
 }
 
 void UAesirCombatComponent::HandleMontageEnded(

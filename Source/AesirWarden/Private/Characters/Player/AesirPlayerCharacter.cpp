@@ -1207,7 +1207,7 @@ bool AAesirPlayerCharacter::TryConsumeBufferedPlayerAction()
 		HandleHeavyAttackInput();
 		return true;
 	case EAesirBufferedPlayerAction::Evade:
-		HandleEvadeInput();
+		RequestEvade(BufferedEvadeDirection);
 		return true;
 	case EAesirBufferedPlayerAction::Guard:
 		if (bGuardInputHeld)
@@ -1352,28 +1352,30 @@ void AAesirPlayerCharacter::HandleLockOnInput()
 
 void AAesirPlayerCharacter::HandleEvadeInput()
 {
+	// A short directional tap can be released before the first legal cancel frame.
+	RequestEvade(DetermineEvadeDirection());
+}
+
+void AAesirPlayerCharacter::RequestEvade(EAesirEvadeDirection Direction)
+{
 	const UCharacterMovementComponent* Movement = GetCharacterMovement();
 	if (IsGASDead() || (Movement && Movement->IsFalling()))
 		return;
-
-	if (bIsHitStunned)
-	{
-		BufferPlayerAction(EAesirBufferedPlayerAction::Evade);
-		return;
-	}
 
 	UWorld* World = GetWorld();
 	if (!World || EvadeState == EAesirEvadeState::Rolling)
 		return;
 
-	if (CombatComponent && CombatComponent->IsAttacking())
+	const bool bAttacking = CombatComponent && CombatComponent->IsAttacking();
+	if (bIsHitStunned || (bAttacking && !CombatComponent->CanCancelRecovery()))
 	{
-		if (!CombatComponent->CanCancelRecovery())
-		{
-			BufferPlayerAction(EAesirBufferedPlayerAction::Evade);
-			return;
-		}
+		BufferedEvadeDirection = Direction;
+		BufferPlayerAction(EAesirBufferedPlayerAction::Evade);
+		return;
+	}
 
+	if (bAttacking)
+	{
 		CombatComponent->CancelAttack(0.08f);
 	}
 
@@ -1400,9 +1402,6 @@ void AAesirPlayerCharacter::HandleEvadeInput()
 
 	if (EvadeState != EAesirEvadeState::None)
 		return;
-
-	const EAesirEvadeDirection Direction =
-		DetermineEvadeDirection();
 
 	if (TryPlayEvadeMontage(
 		DashMontages,
