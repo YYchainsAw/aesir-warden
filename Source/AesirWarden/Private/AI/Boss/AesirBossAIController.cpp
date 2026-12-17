@@ -264,12 +264,22 @@ bool AAesirBossAIController::ShouldSuppressRepeatedDecision(
 	AActor* Target,
 	float WorldTimeSeconds) const
 {
-	return bHasLastDecisionRequest &&
-		RepeatedDecisionDebounceSeconds > 0.0f &&
-		LastDecisionAction == Action &&
-		LastDecisionTarget.Get() == Target &&
-		WorldTimeSeconds - LastDecisionWorldTimeSeconds <
-			RepeatedDecisionDebounceSeconds;
+	if (!bHasLastDecisionRequest || RepeatedDecisionDebounceSeconds <= 0.0f ||
+		LastDecisionAction != Action || LastDecisionTarget.Get() != Target ||
+		WorldTimeSeconds - LastDecisionWorldTimeSeconds >= RepeatedDecisionDebounceSeconds)
+	{
+		return false;
+	}
+
+	// A late policy reply may have arrived during the previous strike. Do not
+	// reuse a transient refusal after the montage or hit reaction has finished.
+	if ((LastDecisionResult == EAesirBossActionResult::Busy ||
+		 LastDecisionResult == EAesirBossActionResult::Stunned) &&
+		IsValid(BossActionComponent) && BossActionComponent->CanExecuteAction(Action, Target))
+	{
+		return false;
+	}
+	return true;
 }
 
 void AAesirBossAIController::RememberDecisionRequest(

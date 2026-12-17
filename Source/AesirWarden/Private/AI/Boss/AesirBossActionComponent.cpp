@@ -1,5 +1,7 @@
 #include "AI/Boss/AesirBossActionComponent.h"
 
+#include "AesirWarden.h"
+#include "Abilities/Boss/AesirBossAttackAbility.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "Abilities/GameplayAbility.h"
@@ -49,7 +51,11 @@ FAesirBossActionOutcome UAesirBossActionComponent::TryExecuteAction(
 
 	CurrentActionTarget = Target;
 
-	if (!AbilitySystem->TryActivateAbilityByClass(*AbilityClass))
+	// GAS reports a successful activation even when the attack ends synchronously
+	// during commit or montage startup. Don't reward or log that as an executed strike.
+	const bool bMontageAttack = (*AbilityClass)->IsChildOf(UAesirBossAttackAbility::StaticClass());
+	if (!AbilitySystem->TryActivateAbilityByClass(*AbilityClass) ||
+		(bMontageAttack && !IsActionActive(Action)))
 	{
 		CurrentActionTarget = nullptr;
 		return Resolve(EAesirBossActionResult::BlockedByGAS);
@@ -256,16 +262,15 @@ FAesirBossActionOutcome UAesirBossActionComponent::MakeOutcome(
 void UAesirBossActionComponent::PublishOutcome(
 	const FAesirBossActionOutcome& Outcome)
 {
-	/*UE_LOG(
-		LogTemp,
-		Display,
-		TEXT("Boss action: action=%s result=%s target=%s time=%.3f"),
-		*StaticEnum<EAesirBossAction>()->GetNameStringByValue(
-			static_cast<int64>(Outcome.Action)),
-		*StaticEnum<EAesirBossActionResult>()->GetNameStringByValue(
-			static_cast<int64>(Outcome.Result)),
-		*GetNameSafe(Outcome.Target),
-		Outcome.WorldTimeSeconds);*/
+	if (!Outcome.WasAccepted())
+	{
+		UE_LOG(LogAesirWarden, Verbose,
+			TEXT("BOSS_ACTION_REJECTED action=%s reason=%s target=%s time=%.3f"),
+			*UEnum::GetValueAsString(Outcome.Action),
+			*UEnum::GetValueAsString(Outcome.Result),
+			*GetNameSafe(Outcome.Target.Get()),
+			Outcome.WorldTimeSeconds);
+	}
 
 	OnActionResolved.Broadcast(Outcome);
 }

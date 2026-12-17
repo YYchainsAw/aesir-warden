@@ -5,6 +5,7 @@
 #include "AI/Boss/AesirBossDecisionTypes.h"
 #include "AesirBossAttackAbility.generated.h"
 
+class UAnimInstance;
 class UAesirCombatComponent;
 class AAesirBossAIController;
 class UGameplayEffect;
@@ -67,7 +68,20 @@ protected:
 		meta = (ClampMin = "0.0"))
 	float GapCloserStoppingDistance = 170.0f;
 
+	/** Stop tracking before a heavy swing lands, measured in montage seconds. */
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|AI|Boss|Attack",
+		meta = (ClampMin = "0.0", ClampMax = "0.3"))
+	float HeavyFacingLockLead = 0.14f;
+
 private:
+	void CheckAttackPlayback();
+	FTimerHandle PlaybackTimer;
+	TWeakObjectPtr<UAnimInstance> AttackAnim;
+	int32 AttackInstanceId = INDEX_NONE;
+	float FacingLockPosition = -1.0f;
+	float FurthestPosition = 0.0f;
+	double LastProgressSeconds = 0.0;
+
 	UFUNCTION()
 	void HandleAttackStateChanged(bool bIsAttacking);
 

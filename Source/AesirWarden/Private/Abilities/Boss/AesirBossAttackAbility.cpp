@@ -1,5 +1,12 @@
 #include "Abilities/Boss/AesirBossAttackAbility.h"
 
+#include "AesirWarden.h"
+#include "AesirBossAttackTiming.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "AnimNotifies/AnimNotify_PlayMontageNotify.h"
+#include "Engine/World.h"
+#include "TimerManager.h"
 #include "AI/Boss/AesirBossActionComponent.h"
 #include "AI/Boss/AesirBossAIController.h"
 #include "Tags/AesirGameplayTags.h"
@@ -145,14 +152,73 @@ void UAesirBossAttackAbility::ActivateAbility(
 		break;
 	}
 
-	if (!ActiveCombatComponent->IsAttacking())
+	// A failed Montage_Play can synchronously reset the combo and end this ability.
+	if (!IsActive() || !IsValid(ActiveCombatComponent))
+		return;
+
+	UAnimInstance* Anim = ActorInfo->GetAnimInstance();
+	const FAnimMontageInstance* Instance = Anim ? Anim->GetActiveMontageInstance() : nullptr;
+	if (!ActiveCombatComponent->IsAttacking() || !Instance || !GetWorld())
 	{
-		EndAbility(
-			Handle,
-			ActorInfo,
-			ActivationInfo,
-			true,
-			true);
+		EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
+		return;
+	}
+
+	AttackAnim = Anim;
+	AttackInstanceId = Instance->GetInstanceID();
+	FurthestPosition = Instance->GetPosition();
+	LastProgressSeconds = GetWorld()->GetTimeSeconds();
+	FacingLockPosition = AttackAction == EAesirBossAction::HeavyAttack
+		? AesirBossAttackTiming::LockPosition(
+			AesirBossAttackTiming::FirstWindowPosition(*Instance->Montage), HeavyFacingLockLead)
+		: -1.0f;
+
+	GetWorld()->GetTimerManager().SetTimer(PlaybackTimer, this,
+		&UAesirBossAttackAbility::CheckAttackPlayback, 0.03f, true);
+}
+
+float AesirBossAttackTiming::FirstWindowPosition(const UAnimMontage& Montage)
+{
+	for (const FAnimNotifyEvent& Event : Montage.Notifies)
+	{
+		const auto* Window = Cast<UAnimNotify_PlayMontageNotifyWindow>(Event.NotifyStateClass.Get());
+		if (Window && Window->GetNotifyName() == TEXT("AttackWindow"))
+			return Event.GetTriggerTime();
+	}
+	return -1.0f;
+}
+
+void UAesirBossAttackAbility::CheckAttackPlayback()
+{
+	if (!IsActive() || !GetWorld())
+		return;
+
+	UAnimInstance* Anim = AttackAnim.Get();
+	const FGameplayAbilityActorInfo* ActorInfo = GetCurrentActorInfo();
+	const FAnimMontageInstance* Instance = Anim && ActorInfo && Anim == ActorInfo->GetAnimInstance()
+		? Anim->GetMontageInstanceForID(AttackInstanceId) : nullptr;
+	// Keep the normal montage-end callback authoritative, including natural blend-out.
+	if (!Instance || !Instance->IsValid() ||
+		AesirBossAttackTiming::IsStalled(Instance->GetPosition(), GetWorld()->GetTimeSeconds(),
+			FurthestPosition, LastProgressSeconds))
+	{
+		UE_LOG(LogAesirWarden, Warning,
+			TEXT("BOSS_ATTACK_RECOVERY action=%d instance=%d reason=%s position=%.3f"),
+			static_cast<int32>(AttackAction), AttackInstanceId,
+			Instance ? TEXT("stalled") : TEXT("lost"), FurthestPosition);
+		K2_CancelAbility();
+		return;
+	}
+
+	if (FacingLockPosition >= 0.0f && Instance->GetPosition() >= FacingLockPosition)
+	{
+		if (FacingController.IsValid())
+		{
+			UE_LOG(LogAesirWarden, Verbose,
+				TEXT("BOSS_HEAVY_FACING_LOCK instance=%d position=%.3f threshold=%.3f"),
+				AttackInstanceId, Instance->GetPosition(), FacingLockPosition);
+		}
+		HandleAttackWindowStarted();
 	}
 }
 
@@ -165,7 +231,12 @@ void UAesirBossAttackAbility::EndAbility(
 {
 	UAesirCombatComponent* CombatComponent =
 		ActiveCombatComponent.Get();
-	if (!bWasCancelled && PostAttackRecoveryEffectClass && ActorInfo)
+	if (UWorld* World = GetWorld())
+		World->GetTimerManager().ClearTimer(PlaybackTimer);
+	AttackAnim.Reset();
+	const bool bApplyRecovery = AttackInstanceId != INDEX_NONE && !bWasCancelled;
+	AttackInstanceId = INDEX_NONE;
+	if (bApplyRecovery && PostAttackRecoveryEffectClass && ActorInfo)
 	{
 		if (UAbilitySystemComponent* AbilitySystem =
 			ActorInfo->AbilitySystemComponent.Get())
@@ -208,11 +279,17 @@ void UAesirBossAttackAbility::HandleAttackStateChanged(
 	bool bIsAttacking)
 {
 	if (!bIsAttacking && IsActive())
-		K2_EndAbility();
+	{
+		if (AttackInstanceId != INDEX_NONE)
+			K2_EndAbility();
+		else
+			K2_CancelAbility();
+	}
 }
 
 void UAesirBossAttackAbility::HandleAttackWindowStarted()
 {
+	FacingLockPosition = -1.0f;
 	if (FacingController.IsValid())
 	{
 		FacingController->LockActionFacing();
