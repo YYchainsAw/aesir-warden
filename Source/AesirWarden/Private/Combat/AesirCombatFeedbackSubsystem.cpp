@@ -6,6 +6,7 @@
 #include "AbilitySystemComponent.h"
 #include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
+#include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -85,6 +86,8 @@ void UAesirCombatCameraShakePattern::UpdateShakePatternImpl(
 	const float WaveB = FMath::Cos(ElapsedTime * Omega * 1.37f);
 	const float WaveC = FMath::Sin(ElapsedTime * Omega * 0.73f);
 
+	// Push in on contact and ease back without changing the gameplay camera or lock-on.
+	OutResult.FOV = -FOVPull * Decay;
 	OutResult.Rotation = FRotator(
 		PitchAmplitude * WaveA * Decay,
 		YawAmplitude * WaveB * Decay,
@@ -122,6 +125,7 @@ UAesirHeavyHitCameraShake::UAesirHeavyHitCameraShake(const FObjectInitializer& O
 	UAesirCombatCameraShakePattern* Pattern =
 		CreateDefaultSubobject<UAesirCombatCameraShakePattern>(TEXT("HeavyHitShakePattern"));
 	ConfigureCombatShakePattern(Pattern, 0.22f, 2.4f, 1.1f, 0.45f, 6.5f, 29.0f);
+	Pattern->FOVPull = 1.65f;
 	SetRootShakePattern(Pattern);
 }
 
@@ -205,15 +209,32 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		const FVector GuardNormal = FacingAttack.IsNearlyZero() ? Event.ImpactNormal : FacingAttack;
 		VFX->SpawnGuardImpact(GuardLocation, GuardNormal, bPerfectGuard);
 	}
-	const bool bHeavyHit = Event.ImpactType == EAesirCombatImpactType::HeavyHit;
+	const bool bHeavyHit = Event.ImpactType == EAesirCombatImpactType::HeavyHit ||
+		Event.ImpactType == EAesirCombatImpactType::Execution;
 	if (VFX && bPlayerAttacked && Event.Damage > 0.0f &&
 		(bHeavyHit || Event.ImpactType == EAesirCombatImpactType::NormalHit))
 	{
 		VFX->SpawnPlayerWeaponHit(FlashLocation, Event.ImpactNormal, bHeavyHit);
 	}
 
+	if (Event.Damage > 0.0f && UAesirCombatComponent::IsExecutionTarget(Target))
+	{
+		OnCombatCallout.Broadcast(LOCTEXT("ExecutionReady", "重击命中 · 处决首领"),
+			FLinearColor(1.0f, 0.65f, 0.30f), 2.20f);
+	}
+
 	switch (Event.ImpactType)
 	{
+	case EAesirCombatImpactType::PerfectEvade:
+		// Do not freeze the player mid-dodge or cancel the enemy's swing.
+		SpawnImpactFlash(FlashLocation, FLinearColor(0.28f, 0.83f, 1.0f), 6200.0f, 300.0f, 0.10f);
+		break;
+
+	case EAesirCombatImpactType::Execution:
+		ApplyActorHitStop(Attacker, 0.10f, 0.10f);
+		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.52f, 0.18f), 18000.0f, 420.0f, 0.13f);
+		break;
+
 	case EAesirCombatImpactType::CompanionBasicHit:
 		SpawnImpactFlash(FlashLocation, FLinearColor(0.30f, 0.66f, 1.0f), 5200.0f, 240.0f, 0.085f);
 		return;
@@ -402,6 +423,16 @@ void UAesirCombatFeedbackSubsystem::PlayPlayerImpactShake(const FAesirCombatImpa
 
 	switch (Event.ImpactType)
 	{
+	case EAesirCombatImpactType::PerfectEvade:
+		ShakeClass = UAesirLightHitCameraShake::StaticClass();
+		Scale = 0.50f;
+		break;
+
+	case EAesirCombatImpactType::Execution:
+		ShakeClass = UAesirHeavyHitCameraShake::StaticClass();
+		Scale = 1.35f;
+		break;
+
 	case EAesirCombatImpactType::PerfectGuard:
 		ShakeClass = UAesirPerfectGuardCameraShake::StaticClass();
 		Scale = 1.0f;
@@ -526,6 +557,18 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 {
 	switch (Event.ImpactType)
 	{
+	case EAesirCombatImpactType::PerfectEvade:
+		if (IsPlayerActor(Event.Target.Get()))
+		{
+			OnCombatCallout.Broadcast(LOCTEXT("EvadeCounter", "完美闪避 · 轻击反击"),
+				FLinearColor(0.40f, 0.86f, 1.0f), 1.0f);
+		}
+		break;
+
+	case EAesirCombatImpactType::Execution:
+		OnCombatCallout.Broadcast(LOCTEXT("Execution", "处决"), FLinearColor(1.0f, 0.65f, 0.30f), 1.0f);
+		break;
+
 	case EAesirCombatImpactType::PerfectGuard:
 		if (IsPlayerActor(Event.Target.Get()) || IsPlayerActor(Event.Attacker.Get()))
 		{

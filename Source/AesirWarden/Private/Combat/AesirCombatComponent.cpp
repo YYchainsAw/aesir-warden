@@ -352,6 +352,23 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 	}
 }
 
+bool UAesirCombatComponent::IsInExecutionRange(float Health, float MaxHealth)
+{
+	return Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.15f;
+}
+
+bool UAesirCombatComponent::IsExecutionTarget(const AActor* Target)
+{
+	const UWorld* World = IsValid(Target) ? Target->GetWorld() : nullptr;
+	const auto* Mode = World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (!Mode || Mode->GetMatchResult() != EAesirMatchResult::None || Mode->GetMatchBoss() != Target)
+		return false;
+
+	const UAbilitySystemComponent* ASC = Target->FindComponentByClass<UAbilitySystemComponent>();
+	const auto* Stats = ASC ? ASC->GetSet<UAesirAttributeSet>() : nullptr;
+	return Stats && IsInExecutionRange(Stats->GetHealth(), Stats->GetMaxHealth());
+}
+
 bool UAesirCombatComponent::TryApplyGameplayDamage(
 	AActor* TargetActor,
 	float Damage,
@@ -362,10 +379,11 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	bool& bOutHitNegated)
 {
 	bOutHitNegated = false;
-	const bool bCounterContact = PendingGuardCounterTarget.IsValid() &&
-		PendingGuardCounterTarget.Get() == TargetActor;
+	const bool bCounterContact = PendingCounterTarget.IsValid() &&
+		PendingCounterTarget.Get() == TargetActor;
+	const bool bEvadeCounter = bCounterContact && bPendingEvadeCounter;
 	if (bCounterContact)
-		PendingGuardCounterTarget.Reset();
+		PendingCounterTarget.Reset();
 	if (const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
 		Mode && Mode->GetMatchResult() != EAesirMatchResult::None) return true;
 
@@ -380,6 +398,12 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		AesirGameplayTags::State_Invulnerable))
 	{
 		bOutHitNegated = true;
+		if (auto* Player = Cast<AAesirPlayerCharacter>(TargetActor);
+			Player && Damage > 0.0f && Player->TryOpenEvadeCounter(GetOwner()))
+		{
+			EmitCombatImpactFeedback(EAesirCombatImpactType::PerfectEvade,
+				TargetActor, ImpactLocation, ImpactNormal, 0.0f);
+		}
 		UE_LOG(LogTemp, Display,
 			TEXT("GAS damage ignored: target=%s state.invulnerable"),
 			*GetNameSafe(TargetActor));
@@ -477,7 +501,7 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	}
 
 	// The standard opener supplies the real contact frame. Replace its damage
-	// for the parried enemy only, without depending on a CounterImpact notify.
+	// for the original attacker only, without depending on a CounterImpact notify.
 	if (bCounterContact && !bIsBlocking && CoreAttributes && CoreAttributes->GetHealth() > 0.0f)
 	{
 		const float Before = CoreAttributes->GetHealth();
@@ -485,7 +509,8 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		{
 			if (CoreAttributes->GetHealth() < Before)
 			{
-				UE_LOG(LogTemp, Display, TEXT("PLAYER_GUARD_COUNTER_HIT target=%s health=%.1f->%.1f"),
+				UE_LOG(LogTemp, Display, TEXT("%s target=%s health=%.1f->%.1f"),
+					bEvadeCounter ? TEXT("PLAYER_EVADE_COUNTER_HIT") : TEXT("PLAYER_GUARD_COUNTER_HIT"),
 					*GetNameSafe(TargetActor), Before, CoreAttributes->GetHealth());
 			}
 			return true;
@@ -538,6 +563,14 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 
 	if (!Spec.Data.IsValid())
 		return true;
+
+	// A finisher is still one real heavy weapon contact, subject to guard,
+	// dodge and the normal damage effect. Never write the boss health directly.
+	const bool bExecution = CurrentAttackType == EAesirAttackType::Heavy && Damage > 0.0f &&
+		!bIsBlocking && CoreAttributes && Cast<AAesirPlayerCharacter>(GetOwner()) &&
+		IsExecutionTarget(TargetActor);
+	if (bExecution)
+		Damage = FMath::Max(Damage, CoreAttributes->GetHealth());
 
 	Spec.Data->SetSetByCallerMagnitude(
 		AesirGameplayTags::Data_Damage,
@@ -615,6 +648,13 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 				ImpactLocation,
 				ImpactNormal,
 				FMath::Max(HealthBefore - HealthAfter, 0.0f));
+		}
+		else if (bExecution && HealthAfter <= 0.0f)
+		{
+			EmitCombatImpactFeedback(EAesirCombatImpactType::Execution,
+				TargetActor, ImpactLocation, ImpactNormal, HealthBefore);
+			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_HIT target=%s health=%.1f->0"),
+				*GetNameSafe(TargetActor), HealthBefore);
 		}
 		else if (HealthAfter < HealthBefore)
 		{
@@ -742,7 +782,7 @@ void UAesirCombatComponent::ClearBufferedAttack()
 
 void UAesirCombatComponent::CancelAttack(float BlendOutTime)
 {
-	PendingGuardCounterTarget.Reset();
+	PendingCounterTarget.Reset();
 	if (UAnimInstance* AnimInstance = GetOwnerAnimInstance())
 	{
 		if (UAnimMontage* CurrentMontage = GetCurrentMontage();
@@ -1047,14 +1087,21 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 		return;
 	}
 
-	PendingGuardCounterTarget.Reset();
+	PendingCounterTarget.Reset();
 	if (AttackType == EAesirAttackType::Light && ComboIndex == 0)
 	{
 		AAesirPlayerCharacter* Player = Cast<AAesirPlayerCharacter>(GetOwner());
-		AActor* Target = nullptr;
-		if (Player && Player->HasGuardCounterWindow() && Player->TryConsumeGuardCounter(Target))
+		AActor* Target = Player ? Player->ConsumeEvadeCounter() : nullptr;
+		bPendingEvadeCounter = false;
+		if (Target)
 		{
-			PendingGuardCounterTarget = Target;
+			PendingCounterTarget = Target;
+			bPendingEvadeCounter = true;
+			UE_LOG(LogTemp, Display, TEXT("PLAYER_EVADE_COUNTER_START target=%s"), *GetNameSafe(Target));
+		}
+		else if (Player && Player->HasGuardCounterWindow() && Player->TryConsumeGuardCounter(Target))
+		{
+			PendingCounterTarget = Target;
 			UE_LOG(LogTemp, Display, TEXT("PLAYER_GUARD_COUNTER_START target=%s"), *GetNameSafe(Target));
 		}
 	}
@@ -1256,7 +1303,7 @@ void UAesirCombatComponent::ResetCombo()
 
 	EndAttackTelegraph();
 	EndAttackTrace();
-	PendingGuardCounterTarget.Reset();
+	PendingCounterTarget.Reset();
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(RecoveryCancelTimerHandle);

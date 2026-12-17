@@ -65,6 +65,8 @@ class AESIRWARDEN_API UAesirCombatComponent : public UActorComponent
 public:
 	UAesirCombatComponent();
 
+	/** Shared by the heavy contact and the low-health HUD hint. */
+	static bool IsExecutionTarget(const AActor* Target);
 	void TryLightAttack();
 	void TryHeavyAttack();
 	void TryGapCloserSkill();
@@ -118,8 +120,11 @@ private:
 	friend class FAesirHeavyOpenerBufferTest;
 	friend class FAesirRecoveryCancelGatingTest;
 	friend class FAesirGuardCounterTest;
+	friend class FAesirPerfectEvadeTest;
+	friend class FAesirExecutionTest;
 #endif
 
+	static bool IsInExecutionRange(float Health, float MaxHealth);
 	UAnimInstance* GetOwnerAnimInstance() const;
 	UAnimMontage* GetCurrentMontage() const;
 	void TryComboAttack(EAesirAttackType RequestedType);
@@ -321,7 +326,8 @@ private:
 	bool bDrawDebugWeaponTrace = false;
 
 	TSet<TWeakObjectPtr<AActor>> HitActorsThisAttack;
-	TWeakObjectPtr<AActor> PendingGuardCounterTarget;
+	TWeakObjectPtr<AActor> PendingCounterTarget;
+	bool bPendingEvadeCounter = false;
 
 	FVector PreviousTraceStart = FVector::ZeroVector;
 	FVector PreviousTraceEnd = FVector::ZeroVector;

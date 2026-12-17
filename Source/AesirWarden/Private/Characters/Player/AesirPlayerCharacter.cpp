@@ -347,6 +347,36 @@ bool AAesirPlayerCharacter::IsGASDead() const
 		(HealthComponent && HealthComponent->IsDead());
 }
 
+bool AAesirPlayerCharacter::HasEvadeCounterWindow() const
+{
+	return EvadeCounterTarget.IsValid() && !IsGASDead() && !bIsHitStunned &&
+		GetWorld() && GetWorld()->GetTimeSeconds() < EvadeCounterDeadline;
+}
+
+bool AAesirPlayerCharacter::TryOpenEvadeCounter(AActor* Attacker)
+{
+	static const FName TutorialOpponent(TEXT("Aesir.TutorialOpponent"));
+	if (!IsValid(Attacker) || Attacker == this || Attacker->ActorHasTag(TutorialOpponent) ||
+		!IsEvading() || !ActiveEvadeMontage || !HealthComponent || !HealthComponent->IsInvulnerable() ||
+		IsGASDead() || bIsHitStunned || !GetWorld() || GetWorld()->GetTimeSeconds() >= PerfectEvadeDeadline)
+		return false;
+
+	// Consume the timing opportunity on first contact. Multi-hit moves cannot refresh it.
+	PerfectEvadeDeadline = -1.0;
+	EvadeCounterTarget = Attacker;
+	EvadeCounterDeadline = GetWorld()->GetTimeSeconds() + EvadeCounterDuration;
+	UE_LOG(LogTemp, Display, TEXT("PLAYER_PERFECT_EVADE attacker=%s duration=%.2f"),
+		*GetNameSafe(Attacker), EvadeCounterDuration);
+	return true;
+}
+
+AActor* AAesirPlayerCharacter::ConsumeEvadeCounter()
+{
+	AActor* Target = HasEvadeCounterWindow() && !IsEvading() ? EvadeCounterTarget.Get() : nullptr;
+	EvadeCounterTarget.Reset();
+	return Target;
+}
+
 bool AAesirPlayerCharacter::HasGuardCounterWindow() const
 {
 	return bEnableGuardCounter && !IsGASDead() &&
@@ -446,6 +476,8 @@ void AAesirPlayerCharacter::BindGuardCounterEvents()
 		AesirGameplayTags::State_Invulnerable, EGameplayTagEventType::NewOrRemoved)
 		.AddWeakLambda(this, [this](FGameplayTag, int32 Count)
 		{
+			if (Count > 0 && !IsEvading())
+				EvadeCounterTarget.Reset();
 			if (Count > 0 && GuardCounterTarget.IsValid())
 				EndGuardCounterWindow();
 		});
@@ -469,6 +501,7 @@ void AAesirPlayerCharacter::HandlePerfectGuardEvent(
 		AbilitySystemComponent->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable))
 		return;
 
+	EvadeCounterTarget.Reset();
 	GuardCounterTarget = Attacker;
 	GuardCounterDeadline = GetWorld()->GetTimeSeconds() + GuardCounterWindowDuration;
 	AbilitySystemComponent->SetLooseGameplayTagCount(
@@ -1054,6 +1087,9 @@ void AAesirPlayerCharacter::HandleLightAttackInput()
 	if (bIsHitStunned || EvadeState != EAesirEvadeState::None)
 	{
 		BufferPlayerAction(EAesirBufferedPlayerAction::LightAttack);
+		// A prompt can appear before the dodge montage releases input.
+		if (HasEvadeCounterWindow())
+			BufferedPlayerActionExpireTime = EvadeCounterDeadline;
 		return;
 	}
 
@@ -1063,7 +1099,8 @@ void AAesirPlayerCharacter::HandleLightAttackInput()
 	
 	if (CombatComponent)
 	{
-		AActor* AttackTarget = HasGuardCounterWindow() ? GuardCounterTarget.Get() : ResolveAttackAssistTarget();
+		AActor* AttackTarget = HasEvadeCounterWindow() ? EvadeCounterTarget.Get() :
+			HasGuardCounterWindow() ? GuardCounterTarget.Get() : ResolveAttackAssistTarget();
 
 		AttackAssistTarget = AttackTarget;
 		AttackFacingAssistTimeRemaining =
@@ -1085,6 +1122,7 @@ void AAesirPlayerCharacter::HandleHeavyAttackInput()
 		return;
 
 	EndGuardCounterWindow();
+	EvadeCounterTarget.Reset();
 	if (bIsHitStunned || EvadeState != EAesirEvadeState::None)
 	{
 		BufferPlayerAction(EAesirBufferedPlayerAction::HeavyAttack);
@@ -1510,6 +1548,8 @@ bool AAesirPlayerCharacter::TryPlayEvadeMontage(const TMap<EAesirEvadeDirection,
 
 	UAnimMontage* Montage = FoundMontage->Get();
 
+	EvadeCounterTarget.Reset();
+	PerfectEvadeDeadline = -1.0;
 	ActiveEvadeMontage = Montage;
 	EvadeState = NewState;
 	
@@ -1634,6 +1674,7 @@ void AAesirPlayerCharacter::StopActiveHitReactMontage(float BlendOutTime)
 void AAesirPlayerCharacter::HandleHitReceived(FVector HitLocation, AActor* DamageCauser, bool bFatalHit)
 {
 	EndGuardCounterWindow();
+	EvadeCounterTarget.Reset();
 	if (bFatalHit)
 		return;
 
@@ -1702,6 +1743,8 @@ void AAesirPlayerCharacter::HandleEvadeNotifyBegin(FName NotifyName,
 		return;
 
 	SetDamageInvulnerable(true);
+	if (!EvadeCounterTarget.IsValid())
+		PerfectEvadeDeadline = GetWorld()->GetTimeSeconds() + PerfectEvadeDuration;
 }
 
 void AAesirPlayerCharacter::HandleEvadeNotifyEnd(FName NotifyName,
@@ -1712,6 +1755,7 @@ void AAesirPlayerCharacter::HandleEvadeNotifyEnd(FName NotifyName,
 		   ActiveEvadeMontage)
 		return;
 
+	PerfectEvadeDeadline = -1.0;
 	SetDamageInvulnerable(false);
 }
 
@@ -1720,6 +1764,7 @@ void AAesirPlayerCharacter::HandleEvadeMontageEnded(UAnimMontage* Montage, bool 
 	if (Montage != ActiveEvadeMontage)
 		return;
 	
+	PerfectEvadeDeadline = -1.0;
 	SetDamageInvulnerable(false);
 	if (AbilitySystemComponent)
 	{
@@ -1740,6 +1785,7 @@ void AAesirPlayerCharacter::HandleEvadeMontageEnded(UAnimMontage* Montage, bool 
 
 	if (bInterrupted)
 	{
+		EvadeCounterTarget.Reset();
 		LastEvadeInputTime = -1.0;
 	}
 	else if (!IsGASDead() && !bIsHitStunned && !TryConsumeBufferedPlayerAction() && bGuardInputHeld)
@@ -1783,6 +1829,7 @@ void AAesirPlayerCharacter::HandlePlayerDeath(AController* InstigatedBy, AActor*
 	if (CombatComponent)
 		CombatComponent->CancelAttack();
 
+	PerfectEvadeDeadline = -1.0;
 	SetDamageInvulnerable(false);
 	if (AbilitySystemComponent)
 	{
@@ -1792,6 +1839,7 @@ void AAesirPlayerCharacter::HandlePlayerDeath(AController* InstigatedBy, AActor*
 	}
 	EndPerfectGuardWindow();
 	EndGuardCounterWindow();
+	EvadeCounterTarget.Reset();
 
 	if (TargetingComponent)
 		TargetingComponent->ClearTarget();

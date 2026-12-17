@@ -114,6 +114,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Input")
 	void DoLightAttack();
 
+	/** A weapon trace reached the player during the opening dodge frames. */
+	bool HasEvadeCounterWindow() const;
+	bool TryOpenEvadeCounter(AActor* Attacker);
+	AActor* ConsumeEvadeCounter();
+
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Input")
 	void DoHeavyAttack();
 
@@ -144,6 +149,7 @@ private:
 	friend class FAesirHitReactDirectionalSelectionTest;
 	friend class FAesirBufferedEvadeDirectionTest;
 	friend class FAesirGuardCounterTest;
+	friend class FAesirPerfectEvadeTest;
 #endif
 
 	enum class EAesirBufferedPlayerAction : uint8
@@ -478,6 +484,12 @@ private:
 
 	EAesirEvadeDirection ActiveEvadeDirection =
 		EAesirEvadeDirection::Backward;
+
+	static constexpr float PerfectEvadeDuration = 0.16f;
+	static constexpr float EvadeCounterDuration = 1.0f;
+	double PerfectEvadeDeadline = -1.0;
+	double EvadeCounterDeadline = -1.0;
+	TWeakObjectPtr<AActor> EvadeCounterTarget;
 
 	double LastEvadeInputTime = -1.0;
 
