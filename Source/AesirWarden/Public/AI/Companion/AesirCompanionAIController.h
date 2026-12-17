@@ -69,11 +69,12 @@ private:
 	void CancelApproach();
 	bool UpdateDiscovery(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now, bool bStill);
 	void EndDiscovery();
-	enum class EDiscovery : uint8 { None, Noticed, Walking, Studying, Waiting, Read };
+	enum class EDiscovery : uint8 { None, Noticed, Walking, Studying, Waiting, Read, Reacting, Suggesting };
 	EDiscovery Discovery = EDiscovery::None;
 	TWeakObjectPtr<AActor> DiscoveryTarget;
 	TWeakObjectPtr<UPointLightComponent> DiscoveryLight;
 	TSet<int32> Discovered;
+	bool bSuggestedMissingClue = false;
 	int32 DiscoveryIndex = INDEX_NONE;
 	FAIRequestID DiscoveryMove;
 	double DiscoverySince = 0.0;

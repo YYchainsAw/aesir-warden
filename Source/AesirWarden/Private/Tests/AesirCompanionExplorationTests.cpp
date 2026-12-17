@@ -69,6 +69,48 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("AI possesses the companion"), Controller->GetPawn() == Companion);
 		TestTrue(TEXT("Synthetic binding passes the production scope/freshness gate"), Chat->IsDirectiveCurrent(Directive));
 		TestTrue(TEXT("Fixture is an exploration sandbox"), Controller->IsExplorationAllowed());
+		// No loaded gestures or streamed level. The shared reaction must still be
+		// one-shot, obey the original deadline and leave the clue count untouched.
+		using EDiscovery = AAesirCompanionAIController::EDiscovery;
+		const FVector OriginalPlayer = PlayerPawn->GetActorLocation();
+		const FVector OriginalCompanion = Companion->GetActorLocation();
+		PlayerPawn->SetActorLocation(FVector(4450, -555, 2700));
+		Companion->SetActorLocation(FVector(4270, -555, 2700));
+		Controller->Discovered.Add(0);
+		Controller->DiscoveryIndex = 0;
+		Controller->Discovery = EDiscovery::Read;
+		Controller->DiscoveryTarget = PlayerPawn;
+		Controller->DiscoverySince = 2.0;
+		auto UpdateClue = [&](double Now, bool bStill = true)
+		{
+			return Controller->UpdateDiscovery(*Companion, *PlayerPawn, Now, bStill);
+		};
+		TestTrue(TEXT("Reading gives the initial nod time to finish"), UpdateClue(2.8) && Controller->Discovery == EDiscovery::Read);
+		TestTrue(TEXT("A stationary player gets one shared reaction"), UpdateClue(3.5) && Controller->Discovery == EDiscovery::Reacting);
+		TestFalse(TEXT("The extra reaction cannot extend the reading deadline"), UpdateClue(6.6));
+		Controller->StationarySince = 7.0;
+		TestFalse(TEXT("A brief stop receives no hint"), UpdateClue(9.0));
+		TestTrue(TEXT("A long pause between clues gets a lead"), UpdateClue(13.5) &&
+			Controller->Discovery == EDiscovery::Suggesting && !Controller->GetDiscoveryHint().IsEmpty());
+		const FText CoinsLead = Controller->GetDiscoveryHint();
+		TestFalse(TEXT("The lead cannot be inspected"), Controller->InspectDiscovery());
+		TestFalse(TEXT("Walking away cancels the lead"), UpdateClue(13.6, false));
+		TestTrue(TEXT("Moving clears the lead text"), Controller->GetDiscoveryHint().IsEmpty());
+		TestFalse(TEXT("A second pause does not repeat the lead"), UpdateClue(25.0));
+		TestEqual(TEXT("Only a real inspection advances the clue count"), Controller->GetDiscoveryCount(), 1);
+		Controller->Discovered.Reset();
+		Controller->Discovered.Add(1);
+		Controller->bSuggestedMissingClue = false;
+		TestTrue(TEXT("Inspecting the chest first gives the other lead"), UpdateClue(26.0) &&
+			!Controller->GetDiscoveryHint().IsEmpty() && !Controller->GetDiscoveryHint().EqualTo(CoinsLead));
+		TestFalse(TEXT("Even without movement the lead expires"), UpdateClue(30.1));
+		TestTrue(TEXT("Expired lead releases the HUD"), Controller->GetDiscoveryHint().IsEmpty());
+		Controller->Discovered.Add(0);
+		Controller->bSuggestedMissingClue = false;
+		TestFalse(TEXT("No missing clue remains after both finds"), UpdateClue(40.0));
+		PlayerPawn->SetActorLocation(OriginalPlayer);
+		Companion->SetActorLocation(OriginalCompanion);
+
 		Companion->GetCharacterMovement()->Velocity = FVector(300.0f, 0.0f, 0.0f);
 		Controller->Discovery = AAesirCompanionAIController::EDiscovery::Walking;
 		Controller->DiscoveryMove = FAIRequestID(50);

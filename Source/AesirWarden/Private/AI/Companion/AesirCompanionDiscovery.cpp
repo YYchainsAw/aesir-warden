@@ -61,6 +61,13 @@ namespace
 void AAesirCompanionAIController::EndDiscovery()
 {
 	if (Discovery == EDiscovery::None) return;
+	// Release only the clue gesture, never a locomotion or combat montage.
+	if (Discovery == EDiscovery::Read || Discovery == EDiscovery::Reacting ||
+		Discovery == EDiscovery::Suggesting || Discovery == EDiscovery::Waiting)
+	{
+		if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()); Alice && Alice->IsPlayingExplorationGesture(false))
+			Alice->StopExplorationGesture();
+	}
 	UE_LOG(LogAesirWarden, Verbose, TEXT("ALICE_DISCOVERY_END: clue=%d inspected=%d"),
 		DiscoveryIndex, Discovered.Contains(DiscoveryIndex));
 	auto* Path = GetPathFollowingComponent();
@@ -120,6 +127,14 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 	double Now, bool bStill)
 {
 	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	if (Discovery == EDiscovery::Suggesting)
+	{
+		if (bStill && Now - DiscoverySince < 4.0 && GetMoveStatus() == EPathFollowingStatus::Idle &&
+			FVector::DistSquared(Alice.GetActorLocation(), Player.GetActorLocation()) < FMath::Square(520.0))
+			return true;
+		EndDiscovery();
+		return false;
+	}
 	if (Discovery == EDiscovery::None)
 	{
 		if (Now < NextDiscoveryAt || Discovered.Num() == UE_ARRAY_COUNT(Clues)) return false;
@@ -161,18 +176,55 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_NOTICE: clue=%d target=%s"), Index, *DiscoveryTarget->GetName());
 			break;
 		}
-		if (Discovery == EDiscovery::None) return false;
+		if (Discovery == EDiscovery::None)
+		{
+			// One optional lead, in either visit order. Never take over navigation or
+			// count the second discovery just because the player stopped nearby.
+			if (!bStill || bSuggestedMissingClue || Discovered.Num() != 1 || StationarySince < 0.0 ||
+				Now - StationarySince < 6.0 || GetMoveStatus() != EPathFollowingStatus::Idle ||
+				Alice.GetVelocity().SizeSquared2D() >= 100.0 || Alice.IsPlayingExplorationGesture(false) ||
+				FVector::DistSquared(Alice.GetActorLocation(), Player.GetActorLocation()) >= FMath::Square(520.0))
+				return false;
+			const int32 Missing = Discovered.Contains(0) ? 1 : 0;
+			const double Distance = FVector::Dist(Feet, Clues[Missing].Stand);
+			if (Distance < 500.0 || Distance > 1650.0 || !LineOfSightTo(&Player)) return false;
+			Discovery = EDiscovery::Suggesting;
+			DiscoverySince = Now;
+			bSuggestedMissingClue = true;
+			DiscoveryHint = Missing == 1
+				? LOCTEXT("LookForCoins", "艾莉　那么多银币，总得有个地方收着。看看石堆那边？")
+				: LOCTEXT("LookForRunes", "艾莉　箱扣上的渡鸦……我们找找石壁上有没有一样的记号。");
+			const bool bPlayed = Alice.PlayExplorationGesture(TEXT("gesture.look_around"));
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_LEAD: clue=%d gesture=%d"), Missing, bPlayed);
+			return true;
+		}
 	}
 
 	const double Age = Now - DiscoverySince;
 	const AActor* Target = DiscoveryTarget.Get();
+	const bool bInspected = Discovery == EDiscovery::Read || Discovery == EDiscovery::Reacting;
 	if (!Target || !InReach(Player, *Target, 690.0) || FVector::DistSquared(Alice.GetActorLocation(), Feet) > FMath::Square(750.0) ||
-		(Discovery == EDiscovery::Read && (Age > 4.5 || !bStill)))
+		(bInspected && (Age > 4.5 || !bStill || GetMoveStatus() != EPathFollowingStatus::Idle)))
 	{
 		EndDiscovery();
 		return false;
 	}
-	if (Discovery == EDiscovery::Read) return true;
+	if (bInspected)
+	{
+		// Keep the original reading deadline. A missing animation or an interruption
+		// must never delay follow, repeat the finding or queue a future reaction.
+		if (Discovery == EDiscovery::Read && Age >= 1.2 && !Alice.IsPlayingExplorationGesture(false) &&
+			LineOfSightTo(&Player) && TurnTo(Alice, Player.GetActorLocation()))
+		{
+			Discovery = EDiscovery::Reacting;
+			const TCHAR* Gesture = Discovered.Num() == UE_ARRAY_COUNT(Clues)
+				? TEXT("gesture.enthusiastic_nod") : TEXT("gesture.think");
+			const bool bPlayed = Alice.PlayExplorationGesture(Gesture);
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_REACTION: clue=%d gesture=%s played=%d"),
+				DiscoveryIndex, Gesture, bPlayed);
+		}
+		return true;
+	}
 	if ((Discovery == EDiscovery::Waiting && Age > 14.0) ||
 		(Discovery == EDiscovery::Studying && Age > 3.0))
 	{

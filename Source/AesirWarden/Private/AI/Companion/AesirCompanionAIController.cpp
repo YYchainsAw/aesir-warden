@@ -561,10 +561,7 @@ void AAesirCompanionAIController::UpdateAttention(AAesirCompanionCharacter& Alic
 {
 	auto* Controller = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
 	ACharacter* Player = Controller ? Controller->GetCharacter() : nullptr;
-	const auto* Orders = Alice.FindComponentByClass<UTacticalOrderComponent>();
-	if (!Player || (Orders && Orders->IsEncounterActive()) ||
-		(ScopedCombatComponent.IsValid() && (ScopedCombatComponent->IsExecutingCombatAbility() ||
-			ScopedCombatComponent->HasPendingCombatDirective())))
+	if (!Player)
 	{
 		ResetAttention();
 		return;
@@ -685,7 +682,12 @@ void AAesirCompanionAIController::UpdateGestures()
 		return;
 	}
 	const bool bCamp = Phase == EAesirLevelFlowState::MainMenu;
-	if ((!bCamp && !IsExplorationAllowed()) || (CombatLesson.IsValid() && CombatLesson->IsActive()) ||
+	// A combat handoff must also suppress the ambient gesture pass after UpdateAttention.
+	const auto* Orders = Alice->FindComponentByClass<UTacticalOrderComponent>();
+	const bool bCombat = (Orders && Orders->IsEncounterActive()) ||
+		(ScopedCombatComponent.IsValid() && (ScopedCombatComponent->IsExecutingCombatAbility() ||
+			ScopedCombatComponent->HasPendingCombatDirective()));
+	if ((!bCamp && (!IsExplorationAllowed() || bCombat)) || (CombatLesson.IsValid() && CombatLesson->IsActive()) ||
 		!Alice->GetCharacterMovement()->IsMovingOnGround())
 	{
 		ResetAttention();
@@ -802,7 +804,11 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 			Mesh->GetSocketLocation(TEXT("pelvis"))).Z;
 		RisePhase = FMath::GetMappedRangeValueClamped(FVector2D(18, 105), FVector2D(0.30, 0.92), Height);
 	}
-	if (NewState == EAesirLevelFlowState::MainMenu) Discovered.Reset();
+	if (NewState == EAesirLevelFlowState::MainMenu)
+	{
+		Discovered.Reset();
+		bSuggestedMissingClue = false;
+	}
 	RefreshGestureTimer();
 	if (bRise) Alice->BeginCampRise(Camp->StandUpPlayRate, RisePhase);
 	if (Alice && NewState == EAesirLevelFlowState::Exploration)
@@ -859,6 +865,7 @@ void AAesirCompanionAIController::ReleaseBindings()
 {
 	ClearGestures();
 	Discovered.Reset();
+	bSuggestedMissingClue = false;
 	StopFollowTrail();
 	if (UAesirCompanionCombatComponent* Combat = ScopedCombatComponent.Get())
 	{
