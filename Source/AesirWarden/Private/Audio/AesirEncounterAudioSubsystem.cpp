@@ -9,6 +9,7 @@
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/Paths.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 
@@ -20,11 +21,34 @@ constexpr float ExplorationPollSeconds = 0.25f;
 constexpr double CampExitRadius = 800.0;
 constexpr double CampReturnRadius = 725.0;
 constexpr float CueDebounceSeconds = 0.12f;
+const FName LightSwingCue(TEXT("Combat/Alice/S_Alice_Basic_Windup"));
+const FName HeavySwingCue(TEXT("Combat/Boss/S_Boss_Heavy_Windup"));
+const FName LightHitCue(TEXT("Combat/Alice/S_Alice_Basic_Impact"));
+const FName HeavyHitCue(TEXT("Combat/Boss/S_Boss_Heavy_Impact"));
+const FName GuardCue(TEXT("S_Encounter_PerfectGuard"));
+const FName BreakCue(TEXT("S_Encounter_PoiseBreak"));
+
+float NextPitchScale(int32& Variant)
+{
+	// Cycle locally so combat audio never advances the gameplay random stream.
+	static constexpr float Scales[] = {1.0f, 0.96f, 1.04f};
+	const float Scale = Scales[Variant];
+	Variant = (Variant + 1) % UE_ARRAY_COUNT(Scales);
+	return Scale;
+}
 }
 
 void UAesirEncounterAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
+	if (CanPlayInWorld() && InWorld.AllowAudioPlayback())
+	{
+		// Keep synchronous asset loads out of the first contact frame.
+		for (FName Cue : {LightSwingCue, HeavySwingCue, LightHitCue, HeavyHitCue, GuardCue, BreakCue})
+		{
+			FindSound(Cue);
+		}
+	}
 	if (AAesirCombatPrototypeGameMode* Mode = InWorld.GetAuthGameMode<AAesirCombatPrototypeGameMode>())
 	{
 		ObservedMode = Mode;
@@ -146,13 +170,35 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 	}
 }
 
+void UAesirEncounterAudioSubsystem::PlayPlayerSwing(const FVector& Location, bool bHeavy)
+{
+	if (!CanPlayInWorld()) { return; }
+	// Skip the boss anticipation so both swishes peak near the attack window.
+	const float Pitch = NextPitchScale(SwingVariant) * (bHeavy ? 1.15f : 0.93f);
+	PlaySpatialCue(bHeavy ? HeavySwingCue : LightSwingCue, Location, bHeavy ? 0.40f : 0.32f,
+		Pitch, bHeavy ? 0.24f : 0.0f);
+}
+
+void UAesirEncounterAudioSubsystem::PlayPlayerHit(const FVector& Location, bool bHeavy)
+{
+	if (!CanPlayInWorld()) { return; }
+	const float Pitch = NextPitchScale(ImpactVariant) * (bHeavy ? 1.12f : 0.90f);
+	PlaySpatialCue(bHeavy ? HeavyHitCue : LightHitCue, Location, bHeavy ? 0.58f : 0.46f, Pitch);
+}
+
+void UAesirEncounterAudioSubsystem::PlayGuardContact(const FVector& Location, bool bBroken)
+{
+	if (!CanPlayInWorld()) { return; }
+	PlaySpatialCue(bBroken ? BreakCue : GuardCue, Location, bBroken ? 0.53f : 0.32f, bBroken ? 1.23f : 0.72f);
+}
+
 void UAesirEncounterAudioSubsystem::PlayPerfectGuard(const FVector& Location)
 {
 	if (!CanPlayInWorld()) { return; }
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (Now - LastPerfectGuardAt < CueDebounceSeconds) { return; }
 	LastPerfectGuardAt = Now;
-	PlaySpatialCue(TEXT("S_Encounter_PerfectGuard"), Location, 0.56f);
+	PlaySpatialCue(GuardCue, Location, 0.56f);
 }
 
 void UAesirEncounterAudioSubsystem::PlayPoiseBreak(const FVector& Location)
@@ -161,11 +207,12 @@ void UAesirEncounterAudioSubsystem::PlayPoiseBreak(const FVector& Location)
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (Now - LastPoiseBreakAt < CueDebounceSeconds) { return; }
 	LastPoiseBreakAt = Now;
-	PlaySpatialCue(TEXT("S_Encounter_PoiseBreak"), Location, 0.65f);
+	PlaySpatialCue(BreakCue, Location, 0.65f);
 }
 
-void UAesirEncounterAudioSubsystem::PlaySpatialCue(FName Name, const FVector& Location, float Volume)
+void UAesirEncounterAudioSubsystem::PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch, float StartTime)
 {
+	if (!GetWorld()->AllowAudioPlayback()) { return; }
 	USoundBase* Sound = FindSound(Name);
 	if (!Sound) { return; }
 	if (!SpatialAttenuation)
@@ -177,9 +224,10 @@ void UAesirEncounterAudioSubsystem::PlaySpatialCue(FName Name, const FVector& Lo
 		SpatialAttenuation->Attenuation.FalloffDistance = 1800.0f;
 	}
 	if (UGameplayStatics::SpawnSoundAtLocation(this, Sound, Location, FRotator::ZeroRotator,
-		Volume, 1.0f, 0.0f, SpatialAttenuation))
+		Volume, Pitch, StartTime, SpatialAttenuation))
 	{
-		UE_LOG(LogAesirWarden, Display, TEXT("Encounter audio cue: cue=%s location=%s"), *Name.ToString(), *Location.ToCompactString());
+		UE_LOG(LogAesirWarden, Display, TEXT("Encounter audio cue: cue=%s location=%s pitch=%.3f gain=%.2f start=%.3f"),
+			*Name.ToString(), *Location.ToCompactString(), Pitch, Volume, StartTime);
 	}
 }
 
@@ -203,7 +251,9 @@ void UAesirEncounterAudioSubsystem::PlayMatchResult(EAesirMatchResult Result)
 USoundBase* UAesirEncounterAudioSubsystem::FindSound(FName Name)
 {
 	if (const TObjectPtr<USoundBase>* Cached = Sounds.Find(Name)) { return Cached->Get(); }
-	const FString Path = FString::Printf(TEXT("/Game/Aesir/Audio/Encounter/%s.%s"), *Name.ToString(), *Name.ToString());
+	const FString Cue = Name.ToString();
+	const FString Relative = Cue.Contains(TEXT("/")) ? Cue : TEXT("Encounter/") + Cue;
+	const FString Path = FString::Printf(TEXT("/Game/Aesir/Audio/%s.%s"), *Relative, *FPaths::GetCleanFilename(Relative));
 	USoundBase* Sound = LoadObject<USoundBase>(nullptr, *Path);
 	Sounds.Add(Name, Sound);
 	return Sound;

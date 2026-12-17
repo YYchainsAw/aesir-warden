@@ -173,6 +173,67 @@ bool FAesirCrossComboAndBufferTTLTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirHeavyOpenerBufferTest,
+	"Aesir.Player.CombatFeel.HeavyOpenerBuffer",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirHeavyOpenerBufferTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	UAesirCombatComponent* Combat = Fixture.SpawnCombatComponent();
+	if (!TestNotNull(TEXT("Combat"), Combat) || !TestNotNull(TEXT("Anim instance"), Fixture.AnimInstance))
+		return false;
+
+	UAnimMontage* Opener = Fixture.MakeAttackMontage();
+	UAnimMontage* HeavySecond = Fixture.MakeAttackMontage();
+	Combat->HeavyAttackMontages = {Opener, HeavySecond, Fixture.MakeAttackMontage()};
+	Combat->LightAttackMontages = {Fixture.MakeAttackMontage(), Fixture.MakeAttackMontage()};
+	Combat->SetAllowCrossTypeComboBranching(true);
+
+	for (const float PressAt : {0.10f, 0.20f, 0.30f, 0.40f})
+	{
+		Combat->TryHeavyAttack();
+		Fixture.AnimInstance->Montage_SetPosition(Opener, PressAt);
+		Combat->TryHeavyAttack();
+		// Include an extra 65 ms of elapsed world time to exercise hit stop.
+		Fixture.AdvanceWorldTime(0.580f - PressAt + 0.065f);
+		Fixture.AnimInstance->Montage_SetPosition(Opener, 0.580f);
+		Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(Opener));
+		TestEqual(FString::Printf(TEXT("Heavy follow-up at %.2f"), PressAt),
+			Combat->GetCurrentComboIndex(), PressAt < 0.18f ? 0 : 1);
+		TestFalse(TEXT("No pending input after the window"), Combat->bAttackInputBuffered);
+		Combat->CancelAttack(0.0f);
+	}
+
+	Combat->TryHeavyAttack();
+	Fixture.AnimInstance->Montage_SetPosition(Opener, 0.20f);
+	Combat->TryHeavyAttack();
+	Combat->TryLightAttack();
+	Fixture.AnimInstance->Montage_SetPosition(Opener, 0.58f);
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(Opener));
+	TestEqual(TEXT("The most recent input can switch to light"), Combat->GetCurrentAttackType(), EAesirAttackType::Light);
+	TestEqual(TEXT("Two inputs advance just one step"), Combat->GetCurrentComboIndex(), 1);
+	Combat->CancelAttack(0.0f);
+
+	Combat->TryHeavyAttack();
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(Opener));
+	Combat->TryHeavyAttack();
+	Combat->TryHeavyAttack();
+	Fixture.AdvanceWorldTime(0.32f);
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, Fixture.MakeNotify(HeavySecond));
+	TestEqual(TEXT("The second heavy keeps the normal duration"), Combat->GetCurrentComboIndex(), 1);
+	Combat->CancelAttack(0.0f);
+
+	Combat->TryHeavyAttack();
+	Fixture.AnimInstance->Montage_SetPosition(Opener, 0.24f);
+	Combat->TryLightAttack();
+	Combat->CancelAttack(0.0f);
+	TestTrue(TEXT("Interrupt clears both clocks"), Combat->BufferedOpenerEndPosition < 0.0f &&
+		Combat->BufferedAttackExpireTime < 0.0 && !Combat->bAttackInputBuffered);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirRecoveryCancelGatingTest,
 	"Aesir.Player.CombatFeel.RecoveryCancelGating",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)

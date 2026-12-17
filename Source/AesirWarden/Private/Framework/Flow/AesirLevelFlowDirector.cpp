@@ -4,6 +4,8 @@
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirCombatTutorial.h"
+#include "Framework/Flow/AesirEncounterReset.h"
 #include "AesirWarden.h"
 #include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
@@ -120,6 +122,7 @@ void AAesirLevelFlowDirector::TryInitializeFlow()
 	}
 
 	bRetryPending = true;
+	PrepareRetryCheckpoint(Mode->OptionsString);
 	InitializationStartedAt = GetWorld()->GetTimeSeconds();
 	AcquireInputLocks();
 	PlayerControllerRef->SetInputMode(FInputModeUIOnly());
@@ -127,6 +130,56 @@ void AAesirLevelFlowDirector::TryInitializeFlow()
 	PlayerControllerRef->SetShowMouseCursor(false);
 	GetWorldTimerManager().SetTimer(RetryStreamingTimerHandle, this, &ThisClass::TryCompleteRetry, 0.1f, true);
 	TryCompleteRetry();
+}
+
+void AAesirLevelFlowDirector::PrepareRetryCheckpoint(const FString& Options)
+{
+	// Both checkpoint actors are non-spatial and have stable names in the authored map.
+	const FName GateName(*UGameplayStatics::ParseOption(Options, TEXT("AesirRetryGate")));
+	const FName LessonName(*UGameplayStatics::ParseOption(Options, TEXT("AesirRetryLesson")));
+	if (!GateName.IsNone())
+	{
+		for (TActorIterator<AAesirBossDropGate> It(GetWorld()); It; ++It)
+		{
+			if (It->GetFName() != GateName) continue;
+			RetryGate = *It;
+			return;
+		}
+	}
+	else if (!LessonName.IsNone())
+	{
+		for (TActorIterator<AAesirCombatTutorial> It(GetWorld()); It; ++It)
+		{
+			if (It->GetFName() != LessonName) continue;
+			RetryLesson = *It;
+			if (GetWorld()->GetWorldPartition())
+			{
+				auto* Source = NewObject<UWorldPartitionStreamingSourceComponent>(*It, NAME_None, RF_Transient);
+				Source->Priority = EStreamingSourcePriority::High;
+				Source->RegisterComponent();
+				Source->EnableStreamingSource();
+				RetryLessonSource = Source;
+			}
+			return;
+		}
+	}
+	else
+	{
+		return;
+	}
+	UE_LOG(LogAesirWarden, Warning, TEXT("Level flow: retry checkpoint missing, using campfire."));
+}
+
+void AAesirLevelFlowDirector::ReleaseRetryCheckpoint()
+{
+	if (UWorldPartitionStreamingSourceComponent* Source = RetryLessonSource.Get())
+	{
+		Source->DisableStreamingSource();
+		Source->DestroyComponent();
+	}
+	RetryLessonSource.Reset();
+	RetryLesson.Reset();
+	RetryGate.Reset();
 }
 
 void AAesirLevelFlowDirector::TryCompleteRetry()
@@ -137,14 +190,40 @@ void AAesirLevelFlowDirector::TryCompleteRetry()
 		return;
 	}
 	HideGameplayHUD();
+	const double Elapsed = GetWorld()->GetTimeSeconds() - InitializationStartedAt;
+	if ((RetryGate.IsValid() && !RetryGate->IsRetryReady()) ||
+		(RetryLesson.IsValid() && !RetryLesson->IsReadyForRetry()) ||
+		(RetryLessonSource.IsValid() && !RetryLessonSource->IsStreamingCompleted()))
+	{
+		if (Elapsed < FMath::Min(10.0f, GameplayStreamingTimeout)) return;
+		ReleaseRetryCheckpoint();
+		UE_LOG(LogAesirWarden, Warning, TEXT("Level flow: retry checkpoint not ready, using campfire."));
+	}
 	if (EnterExploration())
 	{
-		UE_LOG(LogAesirWarden, Display, TEXT("Level flow: retry restored gameplay at the level start."));
+		ACharacter* Player = Cast<ACharacter>(PlayerPawnRef.Get());
+		bool bRestored = false;
+		if (Player && RetryGate.IsValid())
+		{
+			bRestored = RetryGate->BeginTransfer(*this, *PlayerControllerRef, *Player, true);
+		}
+		else if (Player && RetryLesson.IsValid() && AesirEncounter::MoveToMarker(*Player, *RetryLesson.Get()))
+		{
+			PlayerControllerRef->SetControlRotation(RetryLesson->GetActorRotation());
+			bRestored = true;
+			UE_LOG(LogAesirWarden, Display, TEXT("Level flow: retry restored gameplay at the tutorial."));
+		}
+		ReleaseRetryCheckpoint();
+		if (!bRestored)
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("Level flow: retry restored gameplay at the level start."));
+		}
 		return;
 	}
 	if (GetWorld()->GetTimeSeconds() - InitializationStartedAt >= GameplayStreamingTimeout)
 	{
 		bRetryPending = false;
+		ReleaseRetryCheckpoint();
 		GetWorldTimerManager().ClearTimer(RetryStreamingTimerHandle);
 		OpeningFailureStatus = NSLOCTEXT("AesirMenu", "RetryStreamingTimedOut", "重试准备超时，请从菜单重新开始");
 		UE_LOG(LogAesirWarden, Warning, TEXT("Level flow: retry could not restore gameplay; presenting the start menu."));
@@ -662,6 +741,7 @@ bool AAesirLevelFlowDirector::CompleteBossIntro(const AAesirBossDropGate& Gate, 
 		return false;
 	}
 
+	EncounterGateName = Gate.GetFName();
 	ActiveBossDropGate.Reset();
 	RestoreBossIntroGameplay();
 	return true;
@@ -779,6 +859,7 @@ void AAesirLevelFlowDirector::EndBossCombat(bool bReturnToExploration)
 		}
 	}
 	EncounterBoss.Reset();
+	EncounterGateName = NAME_None;
 	if (!bReturnToExploration)
 	{
 		HideGameplayHUD();
@@ -880,7 +961,7 @@ void AAesirLevelFlowDirector::ShowEncounterGuide(EAesirLevelFlowState Phase)
 	if (Phase == EAesirLevelFlowState::Exploration)
 	{
 		const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
-		if (Mode && Mode->HasBossEntrance())
+		if (Mode && Mode->HasBossEntrance() && !RetryGate.IsValid() && !RetryLesson.IsValid())
 		{
 			Feedback->OnCombatCallout.Broadcast(
 				NSLOCTEXT("AesirLevelFlow", "FollowArenaLights", "沿暖色灯标前往 Boss 竞技场"), GuideColor, 6.0f);
@@ -921,6 +1002,7 @@ void AAesirLevelFlowDirector::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	GetWorldTimerManager().ClearTimer(MenuStreamingTimerHandle);
 	GetWorldTimerManager().ClearTimer(CompanionHandoffTimer);
 	GetWorldTimerManager().ClearTimer(RetryStreamingTimerHandle);
+	ReleaseRetryCheckpoint();
 	RestoreGameplayHUD();
 	UnbindOpeningSequence();
 	if (IsValid(ActiveOpeningPlayer))

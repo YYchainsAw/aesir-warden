@@ -33,8 +33,18 @@ void UAesirBossProcessSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	if (!bEnabled) return;
 
 	GConfig->GetString(Section, TEXT("ExecutablePath"), ExecutablePath, GGameIni);
+#ifdef AESIR_BOSS_FAST_EXE
+	const TCHAR* EditorBundle = TEXT("ThirdParty/BossPolicy/WindowsFast/aesir-boss-policy.exe");
+	ExecutableSha256 = TEXT(AESIR_BOSS_FAST_EXE);
+	ManifestSha256 = TEXT(AESIR_BOSS_FAST_MANIFEST);
+#else
+	const TCHAR* EditorBundle = TEXT("ThirdParty/BossPolicy/Windows/aesir-boss-policy.exe");
 	GConfig->GetString(Section, TEXT("ExecutableSHA256"), ExecutableSha256, GGameIni);
 	GConfig->GetString(Section, TEXT("ManifestSHA256"), ManifestSha256, GGameIni);
+#endif
+#if !UE_BUILD_SHIPPING && WITH_DEV_AUTOMATION_TESTS
+	bHoldReadinessForSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirBossDelayedReadySmoke"));
+#endif
 	GConfig->GetInt(Section, TEXT("Port"), Port, GGameIni);
 	GConfig->GetFloat(Section, TEXT("StartupTimeoutSeconds"), StartupTimeoutSeconds, GGameIni);
 	GConfig->GetFloat(Section, TEXT("HealthTimeoutSeconds"), HealthTimeoutSeconds, GGameIni);
@@ -43,7 +53,7 @@ void UAesirBossProcessSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	{
 		ExecutablePath = FPlatformProperties::RequiresCookedData()
 			? FPaths::Combine(FPlatformProcess::BaseDir(), TEXT("BossPolicy/aesir-boss-policy.exe"))
-			: FPaths::ProjectDir() / TEXT("ThirdParty/BossPolicy/Windows/aesir-boss-policy.exe");
+			: FPaths::ProjectDir() / EditorBundle;
 	}
 	ExecutablePath = FPaths::ConvertRelativePathToFull(ExecutablePath);
 	StartupTimeoutSeconds = FMath::Clamp(StartupTimeoutSeconds, 1.0f, 300.0f);
@@ -98,6 +108,8 @@ void UAesirBossProcessSubsystem::Start()
 			{
 				Host->StyleIdentities.Add(StyleId, FStyleIdentity{Identity.ModelId, Identity.ReleaseId, Identity.ModelSha256});
 			}
+			UE_LOG(LogAesirWarden, Display, TEXT("Boss bundle validated: elapsed_ms=%.1f"),
+				(FPlatformTime::Seconds() - Host->StartedAt) * 1000.0);
 			Host->LaunchProcess();
 		});
 	});
@@ -142,6 +154,7 @@ void UAesirBossProcessSubsystem::LaunchProcess()
 		Fail(TEXT("process_launch_failed"));
 		return;
 	}
+	LaunchedAt = FPlatformTime::Seconds();
 	UE_LOG(LogAesirWarden, Display, TEXT("Boss process started: pid=%u port=%d release=%s log=%s"),
 		OwnedProcessId, Port, *ReleaseId, *ProcessLogPath);
 }
@@ -164,6 +177,9 @@ bool UAesirBossProcessSubsystem::Tick(float)
 		}
 		else if (OwnedProcess.IsValid() && !HealthRequest.IsValid())
 		{
+#if !UE_BUILD_SHIPPING && WITH_DEV_AUTOMATION_TESTS
+			if (bHoldReadinessForSmoke) return true;
+#endif
 			PollReadiness();
 		}
 	}
@@ -239,6 +255,8 @@ void UAesirBossProcessSubsystem::HandleReadiness(
 		}
 	}
 	State = EAesirBossProcessState::Ready;
+	UE_LOG(LogAesirWarden, Display, TEXT("Boss startup timing: launch_ms=%.1f readiness_ms=%.1f"),
+		(LaunchedAt - StartedAt) * 1000.0, (FPlatformTime::Seconds() - LaunchedAt) * 1000.0);
 	UE_LOG(LogAesirWarden, Display, TEXT("Boss process ready: pid=%u release=%s model=%s sha256=%s startup_seconds=%.2f"),
 		OwnedProcessId, *ReleaseId, *ModelId, *ModelSha256, FPlatformTime::Seconds() - StartedAt);
 }

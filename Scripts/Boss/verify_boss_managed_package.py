@@ -6,6 +6,7 @@ Validates:
   - Normal RL combat (RLCombat) with startup/ready/stop lifecycle and UseAbility=0
   - Cross-round retry and return-to-menu process reuse (Retry)
   - 3-style adaptation (Adaptation: balanced -> aggressive via bundled EXE)
+  - EarlyEntry: begin while readiness is held, then release it after BT takeover
   - Fault / recovery cases with clean BT fallback and 0 orphan processes:
       * PortConflict (verifies foreign listener on port 8012 stays alive)
       * MissingExecutable (verifies missing path with spaces fails cleanly)
@@ -35,6 +36,7 @@ DEFAULT_CASES = (
     "RLCombat",
     "Retry",
     "Adaptation",
+    "EarlyEntry",
     "PortConflict",
     "MissingExecutable",
     "TamperedManifest",
@@ -393,13 +395,13 @@ def check_fault_fallback_case(
     package: Path,
     output_dir: Path,
     extra_args: list[str],
-    expected_reason_substring: str,
+    expected_reason_substring: str | None,
 ) -> dict:
     user_dir = output_dir / f"{name}_UEUser"
     telemetry_dir = user_dir / "Saved/AesirTelemetry/BossEpisodes"
     log_path = output_dir / f"{name}.log"
     started = time.monotonic()
-    exit_code, _, markers, proc_logs = run_ue(
+    exit_code, log_text, markers, proc_logs = run_ue(
         executable, package, log_path, output_dir / f"{name}.console.log", user_dir,
         "Aesir.Match.Smoke RLFallback", extra_args,
     )
@@ -412,12 +414,24 @@ def check_fault_fallback_case(
     fallback_ep = fb_kv.get("fallback_episode")
     initial_tel = read_episode_telemetry(initial_ep, telemetry_dir) if initial_ep else None
     fallback_tel = read_episode_telemetry(fallback_ep, telemetry_dir) if fallback_ep else None
+    if expected_reason_substring is None:
+        # An available process is still warming when gameplay starts. Its late readiness
+        # must not replace the already-active BT or produce an extra episode.
+        reason_ok = (
+            "activating BT fallback: local_process_starting_at_decision" in log_text
+            and 0 < log_text.find("MATCH_MAIN_SMOKE_EARLY_BT:") < log_text.find("Boss process ready:")
+            and len(proc_logs["ready"]) == 1 and not proc_logs["unavailable"]
+            and len(list(telemetry_dir.glob("*.json"))) == 2
+            and fallback_tel is not None and fallback_tel["summary"].get("accepted_action_count", 0) > 0
+        )
+    else:
+        reason_ok = any(expected_reason_substring in line for line in proc_logs["unavailable"])
     passed = (
         exit_code == 0
         and len(pass_lines) == 1
         and not fail_lines
         and len(fb_lines) == 1
-        and any(expected_reason_substring in line for line in proc_logs["unavailable"])
+        and reason_ok
         and initial_tel is not None
         and initial_tel["summary"].get("policy_source") == "ReinforcementLearning"
         and initial_tel["summary"].get("result") == "Aborted"
@@ -663,6 +677,9 @@ def main() -> int:
         "RLCombat": lambda: run_rl_combat(executable, package, output_dir, style_models),
         "Retry": lambda: run_retry(executable, package, output_dir, style_models),
         "Adaptation": lambda: run_adaptation(executable, package, output_dir, style_models),
+        "EarlyEntry": lambda: check_fault_fallback_case(
+            "EarlyEntry", executable, package, output_dir, ["-AesirBossDelayedReadySmoke"], None,
+        ),
         "PortConflict": lambda: run_port_conflict(executable, package, output_dir),
         "MissingExecutable": lambda: run_missing_executable(executable, package, output_dir),
         "TamperedManifest": lambda: run_tampered_manifest(executable, package, output_dir),

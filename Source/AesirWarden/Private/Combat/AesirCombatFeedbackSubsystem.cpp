@@ -221,7 +221,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		return;
 
 	case EAesirCombatImpactType::PerfectGuard:
-		if (Audio && (IsPlayerActor(Target) || IsPlayerActor(Attacker)))
+		if (Audio && (bPlayerAttacked || bPlayerDefended))
 		{
 			Audio->PlayPerfectGuard(FlashLocation);
 		}
@@ -231,6 +231,10 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		break;
 
 	case EAesirCombatImpactType::GuardBroken:
+		if (Audio && (bPlayerAttacked || bPlayerDefended))
+		{
+			Audio->PlayGuardContact(FlashLocation, true);
+		}
 		ApplyActorHitStop(Attacker, 0.12f, 0.09f);
 		ApplyActorHitStop(Target, 0.08f, 0.10f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.22f, 0.15f), 16000.0f, 400.0f, 0.14f);
@@ -262,6 +266,10 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		break;
 
 	case EAesirCombatImpactType::Blocked:
+		if (Audio && (bPlayerAttacked || bPlayerDefended))
+		{
+			Audio->PlayGuardContact(FlashLocation, false);
+		}
 		ApplyActorHitStop(Attacker, 0.25f, 0.04f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(0.75f, 0.88f, 1.0f), 7500.0f, 260.0f, 0.08f);
 		break;
@@ -512,7 +520,7 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 		if (IsPlayerActor(Event.Target.Get()) || IsPlayerActor(Event.Attacker.Get()))
 		{
 			OnCombatCallout.Broadcast(
-				LOCTEXT("PerfectGuardCallout", "完美格挡"),
+				LOCTEXT("PerfectGuardCallout", "精准格挡"),
 				FLinearColor(1.0f, 0.84f, 0.28f, 1.0f),
 				0.85f);
 		}
@@ -530,7 +538,7 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 
 	case EAesirCombatImpactType::PoiseBroken:
 		OnCombatCallout.Broadcast(
-			LOCTEXT("PoiseBrokenCallout", "Boss 破韧！"),
+			LOCTEXT("PoiseBrokenCallout", "破韧 · 趁机追击"),
 			FLinearColor(1.0f, 0.80f, 0.22f, 1.0f),
 			1.20f);
 		break;

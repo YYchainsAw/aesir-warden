@@ -95,10 +95,55 @@ void AAesirBossEntrance::UpdateLayout()
 	EntranceSign->SetText(EntranceTitle);
 }
 
+bool AAesirBossEntrance::IsOnApproach(const FVector& Position) const
+{
+	const FVector Local = GetActorTransform().InverseTransformPositionNoScale(Position);
+	return !RouteHint.IsEmpty() && Local.X >= -950.0 && Local.X <= 130.0 &&
+		FMath::Abs(Local.Y) <= 450.0 && FMath::Abs(Local.Z) <= 350.0;
+}
+
 void AAesirBossEntrance::BeginPlay()
 {
 	Super::BeginPlay();
-	if (bRouteMarkerOnly) return;
+	if (bRouteMarkerOnly)
+	{
+		// Recognize the three titles already cooked into Main. Leave custom signs and real gates alone.
+		const FString Title = EntranceTitle.ToString();
+		if (Title == TEXT("UP THE STAIRS"))
+		{
+			RouteHint = NSLOCTEXT("AesirRoute", "Stairs", "沿石阶上行");
+			AliceRouteHint = NSLOCTEXT("AesirRoute", "AliceStairs", "艾莉　看那边的火光，沿石阶上去。");
+			// The first flight runs diagonally from the approach to the landing.
+			// Reuse the two existing shadowless lights to pick out its treads.
+			LeftLight->SetRelativeLocation(FVector(455.0, -240.0, 165.0));
+			RightLight->SetRelativeLocation(FVector(810.0, 160.0, 355.0));
+			for (UPointLightComponent* Light : {LeftLight.Get(), RightLight.Get()})
+			{
+				Light->SetIntensityUnits(ELightUnits::Candelas);
+				Light->SetIntensity(52000.0f);
+				Light->SetAttenuationRadius(510.0f);
+				Light->SetLightColor(FLinearColor(1.0f, 0.61f, 0.29f));
+			}
+		}
+		else if (Title == TEXT("TO THE BRIDGE"))
+		{
+			RouteHint = NSLOCTEXT("AesirRoute", "Bridge", "穿过洞口，前往石桥");
+			AliceRouteHint = NSLOCTEXT("AesirRoute", "AliceBridge", "艾莉　穿过洞口就是石桥，我跟着你。");
+		}
+		else if (Title == TEXT("JUMP"))
+		{
+			RouteHint = NSLOCTEXT("AesirRoute", "Cliff", "从崖边跃下");
+			AliceRouteHint = NSLOCTEXT("AesirRoute", "AliceCliff", "艾莉　路在下面。从崖边跳下去，我随后就到。");
+		}
+
+		if (!RouteHint.IsEmpty())
+		{
+			EntranceSign->SetHiddenInGame(true);
+			LeftPost->SetHiddenInGame(true);
+			RightPost->SetHiddenInGame(true);
+		}
+		return;
+	}
 
 	if (AAesirCombatPrototypeGameMode* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>())
 	{

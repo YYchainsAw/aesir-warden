@@ -86,6 +86,7 @@ protected:
 private:
 	void ToggleCompanionChat();
 	void ToggleCompanionPoiseBurst();
+	void InspectCompanionDiscovery();
 
 	void SetCompanionChatOpen(bool bOpen, bool bRestoreGameplay = true);
 	bool CanOpenCompanionChat() const;

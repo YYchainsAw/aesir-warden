@@ -3,6 +3,7 @@
 #include "UI/AesirCombatResultWidget.h"
 
 #include "Blueprint/WidgetTree.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
@@ -10,6 +11,7 @@
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
+#include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 
 TSharedRef<SWidget> UAesirCombatResultWidget::RebuildWidget()
@@ -41,6 +43,28 @@ TSharedRef<SWidget> UAesirCombatResultWidget::RebuildWidget()
 		BTN_ReturnToMenu = AddAction(TEXT("BTN_ReturnToMenu"), NSLOCTEXT("AesirResult", "ReturnToMenu", "返回菜单"));
 		BTN_Quit = AddAction(TEXT("BTN_Quit"), NSLOCTEXT("AesirResult", "Quit", "退出游戏"));
 	}
+	// Insert before Slate builds the list so keyboard navigation and visual order agree.
+	if (!IsDesignTime() && WidgetTree && BTN_Restart && !BTN_RestartFromBeginning.IsValid())
+	{
+		auto* Actions = Cast<UVerticalBox>(BTN_Restart->GetParent());
+		const auto* RetryLabel = Cast<UTextBlock>(BTN_Restart->GetContent());
+		if (Actions && RetryLabel)
+		{
+			BTN_RestartFromBeginning = WidgetTree->ConstructWidget<UButton>(
+				UButton::StaticClass(), TEXT("BTN_RestartFromBeginning"));
+			BTN_RestartFromBeginning->SetStyle(BTN_Restart->GetStyle());
+			BTN_RestartFromBeginning->SetBackgroundColor(BTN_Restart->GetBackgroundColor());
+			BTN_RestartFromBeginning->SetColorAndOpacity(BTN_Restart->GetColorAndOpacity());
+			UTextBlock* Label = WidgetTree->ConstructWidget<UTextBlock>();
+			Label->SetFont(RetryLabel->GetFont());
+			Label->SetColorAndOpacity(RetryLabel->GetColorAndOpacity());
+			Label->SetJustification(ETextJustify::Center);
+			Label->SetText(NSLOCTEXT("AesirResult", "RestartFromBeginning", "从头开始"));
+			BTN_RestartFromBeginning->SetContent(Label);
+			BTN_RestartFromBeginning->SetVisibility(ESlateVisibility::Collapsed);
+			Actions->InsertChildAt(Actions->GetChildIndex(BTN_Restart) + 1, BTN_RestartFromBeginning.Get(), BTN_Restart->Slot);
+		}
+	}
 	return Super::RebuildWidget();
 }
 
@@ -63,6 +87,10 @@ void UAesirCombatResultWidget::NativeConstruct()
 		BTN_Restart->OnClicked.Clear();
 		BTN_Restart->OnClicked.AddUniqueDynamic(this, &UAesirCombatResultWidget::HandleRetry);
 	}
+	if (BTN_RestartFromBeginning.IsValid())
+	{
+		BTN_RestartFromBeginning->OnClicked.AddUniqueDynamic(this, &UAesirCombatResultWidget::HandleRestartFromBeginning);
+	}
 	if (BTN_ReturnToMenu)
 	{
 		BTN_ReturnToMenu->OnClicked.AddUniqueDynamic(this, &UAesirCombatResultWidget::HandleReturnToMenu);
@@ -72,11 +100,60 @@ void UAesirCombatResultWidget::NativeConstruct()
 		BTN_Quit->OnClicked.AddUniqueDynamic(this, &UAesirCombatResultWidget::HandleQuit);
 	}
 	RefreshResult();
+	StyleActions(nullptr);
+}
+
+void UAesirCombatResultWidget::StyleActions(UButton* FocusedButton)
+{
+	const FLinearColor Gold(0.91f, 0.65f, 0.28f);
+	const FLinearColor Ink(0.008f, 0.014f, 0.021f, 0.93f);
+	const FLinearColor Bronze(0.37f, 0.25f, 0.11f);
+	for (UButton* Button : {BTN_Restart.Get(), BTN_RestartFromBeginning.Get(), BTN_ReturnToMenu.Get(), BTN_Quit.Get()})
+	{
+		if (!Button) continue;
+		const bool bFocused = Button == FocusedButton;
+		FButtonStyle Style = Button->GetStyle();
+		Style.Normal = FSlateRoundedBoxBrush(bFocused ? FLinearColor(0.11f, 0.061f, 0.024f, 0.98f) : Ink,
+			2.0f, bFocused ? Gold : Bronze, bFocused ? 2.0f : 1.0f);
+		Style.Hovered = FSlateRoundedBoxBrush(FLinearColor(0.14f, 0.08f, 0.03f), 2.0f, Gold, 2.0f);
+		Style.Pressed = FSlateRoundedBoxBrush(FLinearColor(0.06f, 0.035f, 0.01f), 2.0f, Gold, 2.0f);
+		Style.NormalPadding = FMargin(24.0f, 4.0f);
+		Style.PressedPadding = FMargin(24.0f, 6.0f, 24.0f, 2.0f);
+		Button->SetStyle(Style);
+		Button->SetBackgroundColor(FLinearColor::White);
+		Button->SetColorAndOpacity(FLinearColor::White);
+		if (auto* Label = Cast<UTextBlock>(Button->GetContent()))
+		{
+			Label->SetColorAndOpacity(FSlateColor(bFocused ? FLinearColor(1.0f, 0.82f, 0.51f)
+				: FLinearColor(0.94f, 0.88f, 0.75f)));
+		}
+	}
+	LastFocusedAction = FocusedButton;
+}
+
+void UAesirCombatResultWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTime)
+{
+	Super::NativeTick(MyGeometry, InDeltaTime);
+	// Slate's button hover style alone does not identify a keyboard or gamepad selection.
+	UButton* Focused = nullptr;
+	for (UButton* Button : {BTN_Restart.Get(), BTN_RestartFromBeginning.Get(), BTN_ReturnToMenu.Get(), BTN_Quit.Get()})
+	{
+		if (Button && Button->HasAnyUserFocus())
+		{
+			Focused = Button;
+			break;
+		}
+	}
+	if (Focused != LastFocusedAction.Get()) StyleActions(Focused);
 }
 
 void UAesirCombatResultWidget::NativeDestruct()
 {
 	if (BTN_Restart) { BTN_Restart->OnClicked.RemoveDynamic(this, &UAesirCombatResultWidget::HandleRetry); }
+	if (BTN_RestartFromBeginning.IsValid())
+	{
+		BTN_RestartFromBeginning->OnClicked.RemoveDynamic(this, &UAesirCombatResultWidget::HandleRestartFromBeginning);
+	}
 	if (BTN_ReturnToMenu) { BTN_ReturnToMenu->OnClicked.RemoveDynamic(this, &UAesirCombatResultWidget::HandleReturnToMenu); }
 	if (BTN_Quit) { BTN_Quit->OnClicked.RemoveDynamic(this, &UAesirCombatResultWidget::HandleQuit); }
 	Super::NativeDestruct();
@@ -93,6 +170,15 @@ void UAesirCombatResultWidget::RefreshResult()
 {
 	if (TXT_Result)
 	{
+		if (auto* ActionSlot = Cast<UVerticalBoxSlot>(TXT_Result->Slot))
+		{
+			ActionSlot->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 20.0f));
+		}
+		FSlateFontInfo TitleFont = TXT_Result->GetFont();
+		TitleFont.LetterSpacing = 145;
+		TXT_Result->SetFont(TitleFont);
+		TXT_Result->SetShadowOffset(FVector2D(0.0, 2.0));
+		TXT_Result->SetShadowColorAndOpacity(FLinearColor(0.0f, 0.0f, 0.0f, 0.86f));
 		TXT_Result->SetText(DisplayedResult == EAesirMatchResult::Victory
 			? NSLOCTEXT("AesirResult", "Victory", "VICTORY")
 			: DisplayedResult == EAesirMatchResult::Defeat
@@ -101,20 +187,65 @@ void UAesirCombatResultWidget::RefreshResult()
 			? FLinearColor(0.61f, 0.9f, 0.66f) : FLinearColor(0.96f, 0.55f, 0.49f)));
 	}
 	const bool bTerminal = DisplayedResult != EAesirMatchResult::None;
-	if (BTN_Restart) { BTN_Restart->SetIsEnabled(bTerminal); }
+	const UWorld* World = GetWorld();
+	const auto* Mode = bTerminal && World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	const bool bRetryBoss = Mode && Mode->CanRetryBoss();
+	const bool bRetryTutorial = Mode && Mode->CanRetryTutorial();
+	if (BTN_Restart)
+	{
+		if (auto* Actions = Cast<UVerticalBox>(BTN_Restart->GetParent()))
+		{
+			if (auto* Panel = Cast<UCanvasPanelSlot>(Actions->Slot))
+			{
+				Panel->SetAutoSize(false);
+				Panel->SetAnchors(FAnchors(0.5f));
+				Panel->SetAlignment(FVector2D(0.5, 0.5));
+				Panel->SetPosition(FVector2D(0.0, -30.0));
+				Panel->SetSize(FVector2D(480.0, (bRetryBoss || bRetryTutorial) ? 454.0 : 364.0));
+			}
+		}
+		BTN_Restart->SetIsEnabled(bTerminal);
+		if (auto* Label = Cast<UTextBlock>(BTN_Restart->GetContent()))
+		{
+			Label->SetText(bRetryBoss ? NSLOCTEXT("AesirResult", "RetryBoss", "再战首领")
+				: bRetryTutorial ? NSLOCTEXT("AesirResult", "RetryTutorial", "重试教学")
+				: NSLOCTEXT("AesirResult", "Retry", "重试"));
+		}
+	}
+	if (BTN_RestartFromBeginning.IsValid())
+	{
+		const bool bHasCheckpoint = bRetryBoss || bRetryTutorial;
+		BTN_RestartFromBeginning->SetIsEnabled(bHasCheckpoint);
+		BTN_RestartFromBeginning->SetVisibility(bHasCheckpoint ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	}
 	if (BTN_ReturnToMenu) { BTN_ReturnToMenu->SetIsEnabled(bTerminal); }
 	if (BTN_Quit) { BTN_Quit->SetIsEnabled(bTerminal); }
 }
 
 void UAesirCombatResultWidget::FocusDefaultAction()
 {
-	if (BTN_Restart && BTN_Restart->GetIsEnabled()) { BTN_Restart->SetUserFocus(GetOwningPlayer()); }
+	if (BTN_Restart && BTN_Restart->GetIsEnabled())
+	{
+		BTN_Restart->SetUserFocus(GetOwningPlayer());
+		StyleActions(BTN_Restart.Get());
+	}
 	else { SetUserFocus(GetOwningPlayer()); }
 }
 
 void UAesirCombatResultWidget::HandleRetry()
 {
 	if (DisplayedResult != EAesirMatchResult::None) { OnRetryRequested.Broadcast(); }
+}
+
+void UAesirCombatResultWidget::HandleRestartFromBeginning()
+{
+	UWorld* World = GetWorld();
+	if (!World || DisplayedResult == EAesirMatchResult::None) { return; }
+	if (auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+		Mode && (Mode->CanRetryBoss() || Mode->CanRetryTutorial()))
+	{
+		Mode->RequestRestartFromBeginning();
+	}
 }
 
 void UAesirCombatResultWidget::HandleReturnToMenu()

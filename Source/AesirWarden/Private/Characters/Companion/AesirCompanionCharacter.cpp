@@ -6,6 +6,9 @@
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
+#include "AesirWarden.h"
+#include "Misc/PackageName.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -71,6 +74,8 @@ void AAesirCompanionCharacter::ReadLocomotionAnimationState(
 void AAesirCompanionCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	if (CompanionId == TEXT("companion.alice") && GetNetMode() != NM_DedicatedServer)
+		LoadExplorationGestures();
 	// Preserve the existing Blueprint health component rather than introducing a duplicate native one.
 	LinkedHealth = FindComponentByClass<UAesirHealthComponent>();
 	if (!LinkedHealth.IsValid())
@@ -114,8 +119,146 @@ void AAesirCompanionCharacter::Landed(const FHitResult& Hit)
 	}
 }
 
+void AAesirCompanionCharacter::LoadExplorationGestures()
+{
+	// Local clips can be restored by setup_companion_exploration.py in a partial checkout.
+	auto AddGesture = [this](const TCHAR* Id, const TCHAR* Name)
+	{
+		const FString Package = FString(TEXT("/Game/Aesir/Animations/Companions/Alice/Exploration/AS_Alice_")) + Name;
+		if (!FPackageName::DoesPackageExist(Package)) return;
+		const FString Path = Package + TEXT(".") + FPackageName::GetLongPackageAssetName(Package);
+		if (auto* Clip = LoadObject<UAnimSequence>(nullptr, *Path))
+			ExplorationGestures.Emplace(Id, TStrongObjectPtr<UAnimSequence>(Clip));
+	};
+	AddGesture(TEXT("gesture.nod"), TEXT("Nod"));
+	AddGesture(TEXT("gesture.enthusiastic_nod"), TEXT("Agree"));
+	AddGesture(TEXT("gesture.think"), TEXT("Think"));
+	AddGesture(TEXT("gesture.look_away"), TEXT("LookAway"));
+	AddGesture(TEXT("gesture.look_around"), TEXT("LookAround"));
+	AddGesture(TEXT("idle"), TEXT("Relaxed"));
+	AddGesture(TEXT("walk"), TEXT("Walk"));
+	AddGesture(TEXT("jog"), TEXT("Jog"));
+	AddGesture(TEXT("sit"), TEXT("Sit"));
+	AddGesture(TEXT("rest"), TEXT("Rest"));
+	AddGesture(TEXT("rise"), TEXT("Rise"));
+	AddGesture(TEXT("gesture.glance_left"), TEXT("GlanceLeft"));
+	AddGesture(TEXT("gesture.glance_right"), TEXT("GlanceRight"));
+	AddGesture(TEXT("gesture.nod_left"), TEXT("NodLeft"));
+	AddGesture(TEXT("gesture.nod_right"), TEXT("NodRight"));
+}
+
+bool AAesirCompanionCharacter::IsPlayingExplorationGesture(bool bIncludeIdle) const
+{
+	const UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	return (bIncludeIdle || ExplorationClip.StartsWith(TEXT("gesture."))) && Anim && ExplorationMontage.IsValid() && Anim->Montage_IsActive(ExplorationMontage.Get());
+}
+
+void AAesirCompanionCharacter::StopExplorationGesture(float BlendOut)
+{
+	if (IsPlayingExplorationGesture())
+		GetMesh()->GetAnimInstance()->Montage_Stop(BlendOut, ExplorationMontage.Get());
+	ExplorationMontage.Reset();
+	ExplorationClip.Reset();
+}
+
+bool AAesirCompanionCharacter::PlayExplorationClip(const FString& Id, float Rate, bool bLoop, float Phase)
+{
+	const auto* Entry = ExplorationGestures.Find(Id);
+	UAnimSequence* Clip = Entry ? Entry->Get() : nullptr;
+	UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	if (!Clip || !Anim || !LinkedHealth.IsValid() || LinkedHealth->IsDead() ||
+		!GetCharacterMovement()->IsMovingOnGround() || CompanionCombat->IsExecutingCombatAbility() ||
+		CompanionCombat->HasPendingCombatDirective()) return false;
+
+	UAnimMontage* Active = Anim->GetCurrentActiveMontage();
+	if (Active && Active != ExplorationMontage.Get()) return false;
+	if (Active && ExplorationClip == Id && bLoop)
+	{
+		if (Id == TEXT("walk") || Id == TEXT("jog")) Anim->Montage_SetPlayRate(Active, Rate);
+		return true;
+	}
+
+	const float Blend = Id == TEXT("walk") || Id == TEXT("jog") ? 0.14f : 0.18f;
+	if (Active) StopExplorationGesture(Blend);
+	ExplorationMontage = Anim->PlaySlotAnimationAsDynamicMontage(Clip, TEXT("DefaultSlot"),
+		Blend, 0.20f, Rate, bLoop ? 1000 : 1, -1.0f, Phase * Clip->GetPlayLength());
+	if (!ExplorationMontage.IsValid()) return false;
+	ExplorationClip = Id;
+	bGestureInterruptible = true;
+	UE_LOG(LogAesirWarden, Verbose, TEXT("Alice exploration: %s rate=%.2f"), *Id, Rate);
+	return true;
+}
+
+bool AAesirCompanionCharacter::UpdateExplorationGait()
+{
+	const float Speed = GetVelocity().Size2D();
+	const bool bWalk = IsPlayingExplorationClip(TEXT("walk"));
+	const bool bJog = IsPlayingExplorationClip(TEXT("jog"));
+	if (Speed < 10.f)
+	{
+		if (bWalk || bJog) PlayExplorationClip(TEXT("idle"), 1.f, true);
+		return false;
+	}
+
+	// The source strides cover 196 cm in 34 frames and 311 cm in 20.
+	// Keep the supporting foot when the speed crosses the walk/jog band.
+	const bool bRun = Speed >= (bJog ? 245.f : 285.f);
+	float Phase = 0.f;
+	if ((bRun && bWalk) || (!bRun && bJog))
+	{
+		const float Seconds = GetMesh()->GetAnimInstance()->Montage_GetPosition(ExplorationMontage.Get());
+		const float Period = ExplorationGestures.FindChecked(ExplorationClip)->GetPlayLength();
+		Phase = FMath::Frac(Seconds / Period);
+	}
+	const float Rate = FMath::Clamp(Speed / (bRun ? 466.5f : 173.f), 0.55f, 1.55f);
+	if (!PlayExplorationClip(bRun ? TEXT("jog") : TEXT("walk"), Rate, true, Phase))
+		StopExplorationGesture();
+	return true;
+}
+
+void AAesirCompanionCharacter::BeginCampRise(float PlayRate, float StartPhase)
+{
+	PlayExplorationClip(TEXT("rise"), FMath::Clamp(PlayRate, 0.1f, 3.f), false, StartPhase);
+}
+
+bool AAesirCompanionCharacter::UpdateCampPose()
+{
+	if (!ExplorationGestures.Contains(TEXT("sit")) || !ExplorationGestures.Contains(TEXT("rest")) ||
+		!ExplorationGestures.Contains(TEXT("rise"))) return false;
+
+	if (IsPlayingExplorationClip(TEXT("rest"))) return true;
+	if (!IsPlayingExplorationClip(TEXT("sit"))) return PlayExplorationClip(TEXT("sit"), 1.f, false);
+	UAnimMontage* Sit = ExplorationMontage.Get();
+	if (Sit->GetPlayLength() - GetMesh()->GetAnimInstance()->Montage_GetPosition(Sit) <= 0.30f)
+		return PlayExplorationClip(TEXT("rest"), 1.f, true);
+	return true;
+}
+
+bool AAesirCompanionCharacter::PlayExplorationGesture(const FString& GestureId, bool bReply, bool bInterruptible)
+{
+	const bool bIdle = GestureId == TEXT("idle");
+	if ((!bIdle && !GestureId.StartsWith(TEXT("gesture."))) || GetVelocity().SizeSquared2D() >= 100.0)
+		return false;
+	if (IsPlayingExplorationGesture())
+	{
+		if (bIdle)
+		{
+			const UAnimMontage* Active = ExplorationMontage.Get();
+			if (ExplorationClip == TEXT("idle") ||
+				Active->GetPlayLength() - GetMesh()->GetAnimInstance()->Montage_GetPosition(Active) > 0.34f)
+				return false;
+		}
+		else if (!bGestureInterruptible || (!bReply && ExplorationClip != TEXT("idle"))) return false;
+	}
+	if (!PlayExplorationClip(GestureId, 1.f, bIdle)) return false;
+	bGestureInterruptible = bInterruptible;
+	UE_LOG(LogAesirWarden, Verbose, TEXT("Alice gesture: %s reply=%d"), *GestureId, bReply);
+	return true;
+}
+
 void AAesirCompanionCharacter::PlayCosmeticAnimation(UAnimMontage* Montage)
 {
+	StopExplorationGesture(0.06f);
 	UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
 	if (IsValid(Montage) && Anim && LinkedHealth.IsValid() && !LinkedHealth->IsDead() &&
 		!CompanionCombat->IsExecutingCombatAbility() && !Anim->GetCurrentActiveMontage())
@@ -126,6 +269,7 @@ void AAesirCompanionCharacter::PlayCosmeticAnimation(UAnimMontage* Montage)
 
 void AAesirCompanionCharacter::StopCosmeticAnimationForAttack()
 {
+	StopExplorationGesture(0.0f);
 	if (UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
 	{
 		UAnimMontage* Active = Anim->GetCurrentActiveMontage();
@@ -158,6 +302,7 @@ void AAesirCompanionCharacter::HandleLegacyHealthChanged(float CurrentHealth, fl
 
 void AAesirCompanionCharacter::HandleCompanionDeath(AController*, AActor*)
 {
+	StopExplorationGesture(0.0f);
 	CompanionAbilitySystem->AddLooseGameplayTag(AesirGameplayTags::State_Dead);
 	CompanionCombat->ResetCombatContext(TEXT("COMPANION_DEAD"));
 	CompanionAbilitySystem->CancelAllAbilities();

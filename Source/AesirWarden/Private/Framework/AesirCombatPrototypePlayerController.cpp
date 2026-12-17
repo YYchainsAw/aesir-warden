@@ -3,6 +3,7 @@
 
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "EnhancedInputSubsystems.h"
+#include "AI/Companion/AesirCompanionAIController.h"
 #include "Engine/LocalPlayer.h"
 #include "InputMappingContext.h"
 #include "Blueprint/UserWidget.h"
@@ -135,10 +136,19 @@ void AAesirCombatPrototypePlayerController::SetupInputComponent()
 		}
 		if (InputComponent)
 		{
+			InputComponent->BindKey(EKeys::F, IE_Pressed, this,
+				&AAesirCombatPrototypePlayerController::InspectCompanionDiscovery).bConsumeInput = false;
 			InputComponent->BindKey(CompanionPoiseBurstKey, IE_Pressed, this,
 				&AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst);
 		}
 	}
+}
+
+void AAesirCombatPrototypePlayerController::InspectCompanionDiscovery()
+{
+	if (IsCompanionChatOpen() || bOwnsResultInputLocks || IsMoveInputIgnored()) return;
+	for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
+		if (It->InspectDiscovery()) return;
 }
 
 void AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst()

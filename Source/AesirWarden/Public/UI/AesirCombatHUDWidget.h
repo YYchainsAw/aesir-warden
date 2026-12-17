@@ -10,6 +10,9 @@
 
 class UAbilitySystemComponent;
 class AAesirLevelFlowDirector;
+class AAesirBossEntrance;
+class AAesirCombatTutorial;
+class AAesirCompanionCharacter;
 class UAesirCombatComponent;
 class UBorder;
 class UHorizontalBox;
@@ -110,6 +113,8 @@ private:
 	void UnbindBoss();
 	void RefreshPlayerVitals();
 	void RefreshBossVitals();
+	void RefreshBossPoise();
+	void RefreshRouteHint();
 	void RefreshAliceStatus();
 	void RebuildAbilitySlots();
 	void RefreshAbilitySlots();
@@ -126,6 +131,15 @@ private:
 	TWeakObjectPtr<AActor> PinnedBoss;
 	TWeakObjectPtr<AActor> DisplayedBoss;
 	TWeakObjectPtr<AAesirLevelFlowDirector> FlowDirector;
+	TArray<TWeakObjectPtr<AAesirBossEntrance>> RouteMarkers;
+	TWeakObjectPtr<AAesirCombatTutorial> RouteLesson;
+	TWeakObjectPtr<UTextBlock> DiscoveryText;
+	TWeakObjectPtr<UWidget> RoutePanel;
+	TWeakObjectPtr<UTextBlock> RouteText;
+	TWeakObjectPtr<AActor> CurrentMarker;
+	TWeakObjectPtr<AAesirCompanionCharacter> RouteCompanion;
+	TSet<TWeakObjectPtr<AAesirBossEntrance>> AnnouncedMarkers;
+	double MarkerEnteredAt = 0.0;
 	FText PinnedBossName;
 	bool bBossPinned = false;
 	bool bHealthInitialized = false;
@@ -179,6 +193,9 @@ private:
 	};
 	TArray<FAbilitySlot> AbilitySlots;
 
+	TWeakObjectPtr<UWidget> BossDivider;
+	TWeakObjectPtr<UProgressBar> BossPoiseBar;
+	TWeakObjectPtr<UTextBlock> BossPoiseText;
 	TWeakObjectPtr<UBorder> BossTelegraphPanel;
 	TWeakObjectPtr<UTextBlock> BossTelegraphText;
 	TWeakObjectPtr<UTextBlock> CombatCalloutText;

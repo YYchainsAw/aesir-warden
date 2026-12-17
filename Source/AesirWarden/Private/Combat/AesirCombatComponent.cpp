@@ -1,5 +1,7 @@
 #include "Combat/AesirCombatComponent.h"
 
+#include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "AbilitySystemBlueprintLibrary.h"
@@ -28,6 +30,7 @@
 namespace
 {
 	const FName ComboWindowName(TEXT("ComboWindow"));
+	constexpr float HeavyOpenerBufferSeconds = 0.40f;
 	const FName AttackWindowName(TEXT("AttackWindow"));
 	const FName AttackTelegraphName(TEXT("AttackTelegraph"));
 
@@ -175,6 +178,8 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 		}
 	}
 
+	const APawn* Attacker = Cast<APawn>(OwnerActor);
+	const bool bPlayerAttack = Attacker && Attacker->IsPlayerControlled();
 	FCollisionObjectQueryParams ObjectQueryParams;
 	ObjectQueryParams.AddObjectTypesToQuery(ECC_Pawn);
 
@@ -266,7 +271,8 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 		{
 			AActor* HitActor = HitResult.GetActor();
 
-			if (!IsValid(HitActor))
+			// A nearby follower must not receive a player hit or trigger impact feedback.
+			if (!IsValid(HitActor) || (bPlayerAttack && HitActor->IsA<AAesirCompanionCharacter>()))
 			{
 				continue;
 			}
@@ -280,10 +286,7 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 
 			HitActorsThisAttack.Add(HitActorKey);
 			
-			AController* InstigatorController = nullptr;
-
-			if (const APawn* OwnerPawn = Cast<APawn>(OwnerActor))
-				InstigatorController = OwnerPawn->GetController();
+			AController* InstigatorController = Attacker ? Attacker->GetController() : nullptr;
 			
 			const FVector HitFromDirection =
 				(HitResult.ImpactPoint - OwnerActor->GetActorLocation())
@@ -306,7 +309,7 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 				ImpactNormal,
 				bHitNegated))
 			{
-				UGameplayStatics::ApplyPointDamage(
+				const float AppliedDamage = UGameplayStatics::ApplyPointDamage(
 					HitActor,
 					AttackDamage,
 					HitFromDirection,
@@ -320,7 +323,7 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 						: (CurrentAttackType == EAesirAttackType::Heavy || CurrentAttackType == EAesirAttackType::GapCloser)
 							? EAesirCombatImpactType::HeavyHit
 							: EAesirCombatImpactType::NormalHit;
-				EmitCombatImpactFeedback(FallbackImpact, HitActor, ImpactPoint, ImpactNormal, AttackDamage);
+				EmitCombatImpactFeedback(FallbackImpact, HitActor, ImpactPoint, ImpactNormal, AppliedDamage);
 			}
 			
 			if (!bHitNegated)
@@ -662,11 +665,22 @@ void UAesirCombatComponent::TryComboAttack(EAesirAttackType RequestedType)
 	BufferedAttackType = RequestedType;
 	bAttackInputBuffered = true;
 
-	// Only the player opts into expiring inputs. AI can queue its existing combo ahead of the window.
-	const UWorld* World = GetWorld();
-	BufferedAttackExpireTime = bAllowCrossTypeComboBranching && World
-		? World->GetTimeSeconds() + ComboInputBufferDuration
-		: -1.0;
+	// The opening heavy can branch into either chain. Hit stop slows its montage, not world time.
+	BufferedOpenerEndPosition = -1.0f;
+	BufferedAttackExpireTime = -1.0;
+	if (bAllowCrossTypeComboBranching && !bComboWindowOpen)
+	{
+		UAnimInstance* Anim = GetOwnerAnimInstance();
+		if (CurrentAttackType == EAesirAttackType::Heavy && CurrentComboIndex == 0 && Anim && GetCurrentMontage())
+		{
+			BufferedOpenerEndPosition = Anim->Montage_GetPosition(GetCurrentMontage())
+				+ FMath::Max(ComboInputBufferDuration, HeavyOpenerBufferSeconds);
+		}
+		else if (const UWorld* World = GetWorld())
+		{
+			BufferedAttackExpireTime = World->GetTimeSeconds() + ComboInputBufferDuration;
+		}
+	}
 
 	if (bComboWindowOpen)
 		AdvanceCombo();
@@ -699,6 +713,7 @@ void UAesirCombatComponent::ClearBufferedAttack()
 	bAttackInputBuffered = false;
 	BufferedAttackType = EAesirAttackType::None;
 	BufferedAttackExpireTime = -1.0;
+	BufferedOpenerEndPosition = -1.0f;
 }
 
 void UAesirCombatComponent::CancelAttack(float BlendOutTime)
@@ -1104,6 +1119,19 @@ void UAesirCombatComponent::HandleMontageNotifyBegin(
 
 	if (IsAttacking() && bComboWindowOpen && bAttackInputBuffered)
 	{
+		if (BufferedOpenerEndPosition >= 0.0f)
+		{
+			// Use the authored window edge even if a slow frame dispatched this notify late.
+			const UAnimInstance* Anim = GetOwnerAnimInstance();
+			const float WindowAt = BranchingPointPayload.NotifyEvent
+				? BranchingPointPayload.NotifyEvent->GetTriggerTime()
+				: (Anim ? Anim->Montage_GetPosition(GetCurrentMontage()) : MAX_flt);
+			if (WindowAt > BufferedOpenerEndPosition)
+			{
+				ClearBufferedAttack();
+				return;
+			}
+		}
 		AdvanceCombo();
 	}
 }
@@ -1274,6 +1302,21 @@ void UAesirCombatComponent::EmitCombatImpactFeedback(
 		IsValid(HeavyAttackImpactSound.Get()))
 	{
 		UGameplayStatics::PlaySoundAtLocation(this, HeavyAttackImpactSound, ImpactLocation);
+		return;
+	}
+
+	const bool bHeavy = CurrentAttackType == EAesirAttackType::Heavy && ImpactType == EAesirCombatImpactType::HeavyHit;
+	const bool bLight = CurrentAttackType == EAesirAttackType::Light && ImpactType == EAesirCombatImpactType::NormalHit;
+	if (Damage > 0.0f && (bHeavy || bLight))
+	{
+		const ACharacter* Player = Cast<ACharacter>(GetOwner());
+		if (Player && Player->IsPlayerControlled() && Player->IsLocallyControlled())
+		{
+			if (UAesirEncounterAudioSubsystem* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			{
+				Audio->PlayPlayerHit(ImpactLocation, bHeavy);
+			}
+		}
 	}
 }
 
@@ -1345,26 +1388,29 @@ void UAesirCombatComponent::BeginAttackTrace()
 	HitActorsThisAttack.Reset();
 
 	UWorld* World = GetWorld();
-	UAesirCombatVFXSubsystem* VFX = World ? World->GetSubsystem<UAesirCombatVFXSubsystem>() : nullptr;
-	if (!VFX)
-	{
-		return;
-	}
-
+	if (!World) { return; }
+	UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>();
 	AActor* Owner = GetOwner();
 	if (const ACharacter* Player = Cast<ACharacter>(Owner); Player && Player->IsPlayerControlled())
 	{
 		if (Player->IsLocallyControlled() &&
 			(CurrentAttackType == EAesirAttackType::Light || CurrentAttackType == EAesirAttackType::Heavy))
 		{
-			VFX->StartPlayerSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart,
-				CurrentAttackType == EAesirAttackType::Heavy);
+			const bool bHeavy = CurrentAttackType == EAesirAttackType::Heavy;
+			if (VFX)
+			{
+				VFX->StartPlayerSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart, bHeavy);
+			}
+			if (UAesirEncounterAudioSubsystem* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			{
+				Audio->PlayPlayerSwing((PreviousTraceStart + PreviousTraceEnd) * 0.5f, bHeavy);
+			}
 		}
 		return;
 	}
 
 	const bool bArea = CurrentAttackType == EAesirAttackType::UnblockableArea;
-	if (CurrentAttackWindowIndex != 0 || (!bArea && CurrentAttackType != EAesirAttackType::Heavy))
+	if (!VFX || CurrentAttackWindowIndex != 0 || (!bArea && CurrentAttackType != EAesirAttackType::Heavy))
 	{
 		return;
 	}

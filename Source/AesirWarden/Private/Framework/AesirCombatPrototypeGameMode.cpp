@@ -15,6 +15,7 @@
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirCombatTutorial.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -156,7 +157,28 @@ void AAesirCombatPrototypeGameMode::MonitorBossEncounter()
 
 void AAesirCombatPrototypeGameMode::HandlePlayerDeath(AController*, AActor*)
 {
-	if (PlayerHealth.IsValid() && PlayerHealth->IsDead()) QueueMatchResult(true);
+	if (!PlayerHealth.IsValid() || !PlayerHealth->IsDead()) return;
+	// Capture the current encounter before deferred resolution clears its actors.
+	for (TActorIterator<AAesirLevelFlowDirector> It(GetWorld()); It; ++It)
+	{
+		if (It->GetActiveEncounterBoss() && It->GetActiveEncounterBoss() == MatchBoss.Get())
+		{
+			RetryGate = It->GetEncounterGateName();
+		}
+		else if (It->GetFlowState() == EAesirLevelFlowState::Exploration)
+		{
+			for (TActorIterator<AAesirCombatTutorial> Lesson(GetWorld()); Lesson; ++Lesson)
+			{
+				if (Lesson->IsActive())
+				{
+					RetryTutorial = Lesson->GetFName();
+					break;
+				}
+			}
+		}
+		break;
+	}
+	QueueMatchResult(true);
 }
 
 void AAesirCombatPrototypeGameMode::HandleEnemyDeath(AController*, AActor*)
@@ -239,7 +261,7 @@ void AAesirCombatPrototypeGameMode::FinishCombat(EAesirMatchResult NewResult)
 	OnMatchFinished.Broadcast(MatchResult);
 }
 
-bool AAesirCombatPrototypeGameMode::RequestReload(bool bRetry)
+bool AAesirCombatPrototypeGameMode::RequestReload(const FString& Options)
 {
 	if (MatchResult == EAesirMatchResult::None || bTravelRequested) return false;
 	UWorld* World = GetWorld();
@@ -253,7 +275,7 @@ bool AAesirCombatPrototypeGameMode::RequestReload(bool bRetry)
 	bTravelRequested = true;
 	TravelFailureHandle = GEngine->OnTravelFailure().AddUObject(this, &ThisClass::HandleMatchTravelFailure);
 	UGameplayStatics::SetGamePaused(this, false);
-	UGameplayStatics::OpenLevel(this, FName(*Level), true, bRetry ? TEXT("AesirRetry=1") : TEXT(""));
+	UGameplayStatics::OpenLevel(this, FName(*Level), true, Options);
 	return true;
 }
 
@@ -267,8 +289,17 @@ void AAesirCombatPrototypeGameMode::HandleMatchTravelFailure(
 	UE_LOG(LogAesirWarden, Warning, TEXT("Match reload failed (%d): %s"), static_cast<int32>(FailureType), *Error);
 }
 
-bool AAesirCombatPrototypeGameMode::RequestRetryMatch() { return RequestReload(true); }
-bool AAesirCombatPrototypeGameMode::RequestReturnToMenu() { return RequestReload(false); }
+bool AAesirCombatPrototypeGameMode::RequestRetryMatch()
+{
+	// Absolute travel makes checkpoints single-use. A fresh menu start never inherits them.
+	FString Options(TEXT("AesirRetry=1"));
+	if (CanRetryBoss()) Options += TEXT("?AesirRetryGate=") + RetryGate.ToString();
+	else if (CanRetryTutorial()) Options += TEXT("?AesirRetryLesson=") + RetryTutorial.ToString();
+	return RequestReload(Options);
+}
+
+bool AAesirCombatPrototypeGameMode::RequestRestartFromBeginning() { return RequestReload(TEXT("AesirRetry=1")); }
+bool AAesirCombatPrototypeGameMode::RequestReturnToMenu() { return RequestReload(FString()); }
 bool AAesirCombatPrototypeGameMode::RequestQuitMatch()
 {
 	if (MatchResult == EAesirMatchResult::None || bTravelRequested) return false;

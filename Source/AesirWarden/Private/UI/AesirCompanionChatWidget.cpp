@@ -19,6 +19,14 @@
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "Services/Companion/CompanionRecoverySubsystem.h"
 
+namespace
+{
+FText ChatDisplayName(const FString& Id)
+{
+	return Id == TEXT("companion.alice") ? NSLOCTEXT("CompanionChat", "Alice", "艾莉") : FText::FromString(Id);
+}
+}
+
 void UAesirCompanionChatWidget::NativeOnInitialized()
 {
 	Super::NativeOnInitialized();
@@ -38,18 +46,20 @@ void UAesirCompanionChatWidget::BuildFallbackPanel()
 	UCanvasPanel* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("ChatCanvas"));
 	WidgetTree->RootWidget = Canvas;
 	UBorder* Panel = WidgetTree->ConstructWidget<UBorder>();
-	Panel->SetBrushColor(FLinearColor(0.025f, 0.035f, 0.045f, 0.97f));
+	Panel->SetBrushColor(FLinearColor(0.012f, 0.022f, 0.033f, 0.90f));
 	Panel->SetPadding(FMargin(20.0f));
 	UCanvasPanelSlot* PanelSlot = Canvas->AddChildToCanvas(Panel);
-	PanelSlot->SetAnchors(FAnchors(0.5f));
-	PanelSlot->SetAlignment(FVector2D(0.5f));
-	PanelSlot->SetSize(FVector2D(640.0f, 460.0f));
+	// Keep the actors and the route subtitle visible while the chat owns input.
+	PanelSlot->SetAnchors(FAnchors(0.025f, 0.16f));
+	PanelSlot->SetAlignment(FVector2D::ZeroVector);
+	PanelSlot->SetSize(FVector2D(560.0f, 350.0f));
 
 	UVerticalBox* Content = WidgetTree->ConstructWidget<UVerticalBox>();
 	Panel->SetContent(Content);
 	UHorizontalBox* Header = WidgetTree->ConstructWidget<UHorizontalBox>();
 	Content->AddChildToVerticalBox(Header);
 	CompanionName = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("CompanionName"));
+	CompanionName->SetColorAndOpacity(FSlateColor(FLinearColor(0.96f, 0.75f, 0.42f)));
 	Header->AddChildToHorizontalBox(CompanionName)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 	UButton* Close = WidgetTree->ConstructWidget<UButton>();
 	UTextBlock* CloseLabel = WidgetTree->ConstructWidget<UTextBlock>();
@@ -73,7 +83,13 @@ void UAesirCompanionChatWidget::BuildFallbackPanel()
 	UHorizontalBox* Composer = WidgetTree->ConstructWidget<UHorizontalBox>();
 	Content->AddChildToVerticalBox(Composer);
 	ChatInput = WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(), TEXT("ChatInput"));
-	ChatInput->SetHintText(NSLOCTEXT("CompanionChat", "Hint", "聊天，或输入“艾莉 跟随我”“艾莉 原地等我”…"));
+	ChatInput->SetHintText(NSLOCTEXT("CompanionChat", "ChatHint", "试试“艾莉，跟随我”"));
+	FEditableTextBoxStyle InputStyle = ChatInput->GetWidgetStyle();
+	InputStyle.SetBackgroundColor(FSlateColor(FLinearColor(0.025f, 0.045f, 0.065f)));
+	InputStyle.SetForegroundColor(FSlateColor(FLinearColor::White));
+	InputStyle.SetFocusedForegroundColor(FSlateColor(FLinearColor::White));
+	InputStyle.TextStyle.SetColorAndOpacity(FSlateColor(FLinearColor::White));
+	ChatInput->SetWidgetStyle(InputStyle);
 	ChatInput->SetClearKeyboardFocusOnCommit(false);
 	Composer->AddChildToHorizontalBox(ChatInput)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 	UButton* Send = WidgetTree->ConstructWidget<UButton>();
@@ -104,6 +120,9 @@ void UAesirCompanionChatWidget::BuildFallbackPanel()
 	SynchronizationRetry->OnClicked.AddUniqueDynamic(this, &UAesirCompanionChatWidget::RetrySynchronization);
 	SynchronizationRetry->SetVisibility(ESlateVisibility::Collapsed);
 	Recovery->AddChildToHorizontalBox(SynchronizationRetry)->SetPadding(FMargin(8.0f, 0.0f, 0.0f, 0.0f));
+	for (UButton* Button : {Close, Retry, Cancel, SynchronizationRetry.Get()})
+		Button->SetBackgroundColor(FLinearColor(0.085f, 0.15f, 0.2f));
+	Send->SetBackgroundColor(FLinearColor(0.46f, 0.25f, 0.08f));
 }
 
 void UAesirCompanionChatWidget::ActivateChat()
@@ -189,7 +208,7 @@ void UAesirCompanionChatWidget::ResetConversation()
 	if (CompanionName)
 	{
 		const UCompanionChatSubsystem* Chat = BoundChat.Get();
-		CompanionName->SetText(FText::FromString(Chat ? Chat->GetSelectedCompanionId() : FString()));
+		CompanionName->SetText(Chat ? ChatDisplayName(Chat->GetSelectedCompanionId()) : FText::GetEmpty());
 	}
 }
 
@@ -308,7 +327,7 @@ void UAesirCompanionChatWidget::HandleReply(const FCompanionChatReply& Reply)
 	const UCompanionChatSubsystem* Chat = BoundChat.Get();
 	if (Chat && IsVisible() && Reply.CompanionId == Chat->GetSelectedCompanionId())
 	{
-		AppendLine(Reply.CompanionId, Reply.ReplyText);
+		AppendLine(ChatDisplayName(Reply.CompanionId).ToString(), Reply.ReplyText);
 	}
 }
 

@@ -13,6 +13,9 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Characters/Player/AesirPlayerCharacter.h"
+#include "Framework/Flow/AesirEncounterReset.h"
+#include "NavigationSystem.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
@@ -36,7 +39,18 @@ constexpr float DropSpeed = 50.0f;
 constexpr float FadeOutSeconds = 0.22f;
 constexpr float FadeInSeconds = 0.35f;
 constexpr float StreamTimeoutSeconds = 10.0f;
-constexpr float FloorMargin = 3.0f;
+ACharacter* FindLivingAlice(UWorld* World)
+{
+	for (TActorIterator<AAesirCompanionCharacter> It(World); It; ++It)
+	{
+		if (It->GetCompanionId() == TEXT("companion.alice"))
+		{
+			const UAesirHealthComponent* Health = It->FindComponentByClass<UAesirHealthComponent>();
+			if (Health && !Health->IsDead()) return *It;
+		}
+	}
+	return nullptr;
+}
 
 UAesirHealthComponent* FindHealth(const AActor* Actor)
 {
@@ -141,34 +155,41 @@ void AAesirBossDropGate::DetectDrop()
 		return;
 	}
 
+	if (!BeginTransfer(*Flow, *Controller, *Player, false) && ReturnToCliff(*Player))
+	{
+		UE_LOG(LogAesirWarden, Warning, TEXT("Boss drop gate %s could not start transfer."), *GetName());
+	}
+}
+
+bool AAesirBossDropGate::IsRetryReady() const
+{
+	const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	const auto* Boss = Mode ? Cast<AAesirEnemyCharacter>(Mode->GetMatchBoss()) : nullptr;
+	const ACharacter* Alice = FindLivingAlice(GetWorld());
+	return Stage == ETransferStage::WaitingForDrop && IsAlive(Boss) && Boss->GetController() &&
+		PlayerArrival.IsValid() && AliceArrival.IsValid() && Alice && Alice->GetController();
+}
+
+bool AAesirBossDropGate::BeginTransfer(AAesirLevelFlowDirector& Flow, APlayerController& LocalController,
+	ACharacter& LocalPlayer, bool bRetry)
+{
+	UWorld* World = GetWorld();
 	auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 	auto* Boss = Mode ? Cast<AAesirEnemyCharacter>(Mode->GetMatchBoss()) : nullptr;
-	if (!Mode || Mode->GetMatchResult() != EAesirMatchResult::None || !IsAlive(Boss) ||
-		!PlayerArrival.IsValid() || !AliceArrival.IsValid() || !ReturnPoint.IsValid())
+	ACharacter* Alice = FindLivingAlice(World);
+	if (Stage != ETransferStage::WaitingForDrop || !Mode || Mode->GetMatchResult() != EAesirMatchResult::None ||
+		!IsAlive(Boss) || !IsAlive(&LocalPlayer) || !PlayerArrival.IsValid() || !AliceArrival.IsValid() ||
+		(bRetry ? !Alice : !ReturnPoint.IsValid()) || !Flow.BeginBossIntro(*this))
 	{
-		if (ReturnToCliff(*Player))
-		{
-			UE_LOG(LogAesirWarden, Warning, TEXT("Boss drop gate %s could not resolve its arena markers or Boss."), *GetName());
-		}
-		return;
+		return false;
 	}
 
-	ACharacter* Alice = nullptr;
-	for (TActorIterator<AAesirCompanionCharacter> It(World); It; ++It)
-	{
-		if (It->GetCompanionId() == TEXT("companion.alice") && IsAlive(*It))
-		{
-			Alice = *It;
-			break;
-		}
-	}
-	if (!Flow->BeginBossIntro(*this))
-	{
-		return;
-	}
-
-	ActiveFlow = Flow;
-	ActiveController = Controller;
+	bFastRetry = bRetry;
+	ACharacter* Player = &LocalPlayer;
+	PlayerBeforeTransfer = Player->GetActorTransform();
+	ViewBeforeTransfer = LocalController.GetControlRotation();
+	ActiveFlow = &Flow;
+	ActiveController = &LocalController;
 	ActivePlayer = Player;
 	ActiveAlice = Alice;
 	ActiveBoss = Boss;
@@ -200,7 +221,7 @@ void AAesirBossDropGate::DetectDrop()
 
 	Player->GetCharacterMovement()->StopMovementImmediately();
 	Player->GetCharacterMovement()->DisableMovement();
-	ApplyPlayerFade(0.0f, 1.0f, FadeOutSeconds, true);
+	ApplyPlayerFade(bFastRetry ? 1.0f : 0.0f, 1.0f, FadeOutSeconds, true);
 
 	if (World->GetWorldPartition())
 	{
@@ -213,6 +234,7 @@ void AAesirBossDropGate::DetectDrop()
 	}
 
 	UE_LOG(LogAesirWarden, Display, TEXT("Boss drop triggered: gate=%s player=%s boss=%s"), *GetName(), *Player->GetName(), *Boss->GetName());
+	return true;
 }
 
 void AAesirBossDropGate::AdvanceTransfer()
@@ -239,11 +261,21 @@ void AAesirBossDropGate::AdvanceTransfer()
 	}
 
 	const UWorldPartitionStreamingSourceComponent* Source = ArenaStreamingSource.Get();
-	if (Now - StageStartedAt < FadeOutSeconds || (Source && !Source->IsStreamingCompleted()))
+	bool bReady = !Source || Source->IsStreamingCompleted();
+	if (bReady && bFastRetry)
+	{
+		const auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
+		FNavLocation Projected;
+		const FVector Extent(120.0, 120.0, 260.0);
+		bReady = IsAlive(ActiveAlice.Get()) && AliceArrival.IsValid() && PlayerArrival.IsValid() && Nav &&
+			Nav->ProjectPointToNavigation(AliceArrival->GetActorLocation(), Projected, Extent) &&
+			Nav->ProjectPointToNavigation(Boss->GetActorLocation(), Projected, Extent);
+	}
+	if (Now - StageStartedAt < FadeOutSeconds || !bReady)
 	{
 		if (Now - StageStartedAt >= StreamTimeoutSeconds)
 		{
-			UE_LOG(LogAesirWarden, Warning, TEXT("Boss arena streaming timed out for %s."), *GetName());
+			UE_LOG(LogAesirWarden, Warning, TEXT("Boss arena streaming or navigation timed out for %s."), *GetName());
 			EndTransfer(false);
 		}
 		return;
@@ -251,7 +283,7 @@ void AAesirBossDropGate::AdvanceTransfer()
 
 	AActor* Arrival = PlayerArrival.Get();
 	AActor* CompanionArrival = AliceArrival.Get();
-	if (!Arrival || !CompanionArrival || !MoveToFloorMarker(*Player, *Arrival))
+	if (!Arrival || !CompanionArrival || !AesirEncounter::MoveToMarker(*Player, *Arrival, ActiveAlice.Get(), Boss))
 	{
 		EndTransfer(false);
 		return;
@@ -259,7 +291,7 @@ void AAesirBossDropGate::AdvanceTransfer()
 
 	USkeletalMeshComponent* BossMesh = Boss->GetMesh();
 	UAnimInstance* Anim = BossMesh ? BossMesh->GetAnimInstance() : nullptr;
-	if (!Anim || !IntroAnimation)
+	if (!bFastRetry && (!Anim || !IntroAnimation))
 	{
 		EndTransfer(false);
 		return;
@@ -272,7 +304,7 @@ void AAesirBossDropGate::AdvanceTransfer()
 			AI->StopMovement();
 		}
 		AliceBeforeTransfer = Alice->GetActorTransform();
-		bMovedAlice = MoveToFloorMarker(*Alice, *CompanionArrival);
+		bMovedAlice = AesirEncounter::MoveToMarker(*Alice, *CompanionArrival, Player, Boss);
 		if (!bMovedAlice)
 		{
 			EndTransfer(false);
@@ -282,6 +314,12 @@ void AAesirBossDropGate::AdvanceTransfer()
 
 	Player->GetCharacterMovement()->DisableMovement();
 	ActiveController->SetControlRotation(Arrival->GetActorRotation());
+	if (bFastRetry)
+	{
+		// Preserve the normal encounter handoff (including telemetry and Alice), skip only the reveal.
+		EndTransfer(true);
+		return;
+	}
 	if (AActor* Camera = CreateIntroCamera())
 	{
 		ActiveController->SetViewTargetWithBlend(Camera, 0.0f);
@@ -343,29 +381,47 @@ void AAesirBossDropGate::EndTransfer(bool bCompleted)
 
 	if (bCompleted)
 	{
+		if (AAesirPlayerCharacter* Player = Cast<AAesirPlayerCharacter>(ActivePlayer.Get()))
+		{
+			AesirEncounter::RestorePlayer(*Player);
+		}
 		RestorePlayerInputCamera();
 		if (Flow->CompleteBossIntro(*this, ActiveBoss.Get()))
 		{
 			Trigger->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			SetActorTickEnabled(false);
-			UE_LOG(LogAesirWarden, Display, TEXT("Boss intro finished: gate=%s"), *GetName());
+			UE_LOG(LogAesirWarden, Display, TEXT("Boss intro finished: gate=%s retry=%d"), *GetName(), bFastRetry);
 			return;
 		}
 	}
 
 	Stage = ETransferStage::WaitingForDrop;
+	RollbackTransfer();
+	Flow->CancelBossIntro(*this);
+	UE_LOG(LogAesirWarden, Warning, TEXT("Boss intro cancelled: gate=%s"), *GetName());
+}
+
+void AAesirBossDropGate::RollbackTransfer()
+{
 	if (ACharacter* Player = ActivePlayer.Get())
 	{
-		ReturnToCliff(*Player);
+		if (bFastRetry)
+		{
+			Player->TeleportTo(PlayerBeforeTransfer.GetLocation(), PlayerBeforeTransfer.Rotator());
+			if (ActiveController.IsValid()) ActiveController->SetControlRotation(ViewBeforeTransfer);
+		}
+		else
+		{
+			ReturnToCliff(*Player);
+		}
 	}
 	if (bMovedAlice && ActiveAlice.IsValid())
 	{
 		ActiveAlice->TeleportTo(AliceBeforeTransfer.GetLocation(), AliceBeforeTransfer.Rotator());
 	}
 	bMovedAlice = false;
+	bFastRetry = false;
 	RestorePlayerInputCamera();
-	Flow->CancelBossIntro(*this);
-	UE_LOG(LogAesirWarden, Warning, TEXT("Boss intro cancelled: gate=%s"), *GetName());
 }
 
 void AAesirBossDropGate::ReleaseTransferResources(bool bStopAnimation)
@@ -440,36 +496,7 @@ void AAesirBossDropGate::ApplyPlayerFade(float From, float To, float Seconds, bo
 bool AAesirBossDropGate::ReturnToCliff(ACharacter& Player) const
 {
 	const AActor* Marker = ReturnPoint.Get();
-	return IsValid(Marker) && MoveToFloorMarker(Player, *Marker);
-}
-
-bool AAesirBossDropGate::MoveToFloorMarker(ACharacter& Character, const AActor& Marker) const
-{
-	UCharacterMovementComponent* Movement = Character.GetCharacterMovement();
-	const FVector MarkerLocation = Marker.GetActorLocation();
-	FHitResult Floor;
-	FCollisionQueryParams Trace(SCENE_QUERY_STAT(AesirBossDropFloor), false, &Character);
-	Trace.AddIgnoredActor(&Marker);
-	if (AActor* Alice = ActiveAlice.Get()) Trace.AddIgnoredActor(Alice);
-	if (AActor* Player = ActivePlayer.Get()) Trace.AddIgnoredActor(Player);
-	if (AActor* Boss = ActiveBoss.Get()) Trace.AddIgnoredActor(Boss);
-	if (!GetWorld()->LineTraceSingleByChannel(Floor, MarkerLocation + FVector::UpVector * 160.0,
-		MarkerLocation - FVector::UpVector * 240.0, ECC_Pawn, Trace) || !Movement->IsWalkable(Floor))
-	{
-		UE_LOG(LogAesirWarden, Warning, TEXT("Boss drop marker %s has no walkable floor."), *Marker.GetName());
-		return false;
-	}
-
-	const FVector Position = Floor.ImpactPoint + FVector::UpVector *
-		(Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + FloorMargin);
-	const FRotator Facing(0.0, Marker.GetActorRotation().Yaw, 0.0);
-	Movement->StopMovementImmediately();
-	if (!Character.TeleportTo(Position, Facing))
-	{
-		return false;
-	}
-	Movement->SetMovementMode(MOVE_Walking);
-	return true;
+	return IsValid(Marker) && AesirEncounter::MoveToMarker(Player, *Marker);
 }
 
 AActor* AAesirBossDropGate::CreateIntroCamera()
@@ -508,8 +535,7 @@ void AAesirBossDropGate::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		ReleaseTransferResources(true);
 		if (EndPlayReason == EEndPlayReason::Destroyed)
 		{
-			if (ACharacter* Player = ActivePlayer.Get()) ReturnToCliff(*Player);
-			RestorePlayerInputCamera();
+			RollbackTransfer();
 			if (AAesirLevelFlowDirector* Flow = ActiveFlow.Get()) Flow->CancelBossIntro(*this);
 		}
 	}

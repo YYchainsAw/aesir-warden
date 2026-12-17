@@ -201,6 +201,12 @@ void AAesirCampfireStart::Tick(float DeltaSeconds)
 	Firelight->SetIntensity(FirelightIntensity * Flicker);
 }
 
+void AAesirCampfireStart::ApplyGameplayStartMarker()
+{
+	// The seated player is already at the playable spawn. Preserve both the
+	// capsule and the view matched by the opening camera, including on skip.
+}
+
 void AAesirCampfireStart::PrepareMainMenuPresentation()
 {
 	ClearPlayerPresentation();

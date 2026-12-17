@@ -11,6 +11,7 @@
 
 class ACameraActor;
 class AAesirBossDropGate;
+class AAesirCombatTutorial;
 class ALevelSequenceActor;
 class APawn;
 class APlayerController;
@@ -59,6 +60,7 @@ public:
 
 	/** Returns the current encounter boss during BossCombat. */
 	AActor* GetActiveEncounterBoss() const;
+	FName GetEncounterGateName() const { return EncounterGateName; }
 
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Level Flow")
 	FAesirLevelFlowStateChanged OnFlowStateChanged;
@@ -73,6 +75,7 @@ protected:
 
 	/** Native presentation hooks run on the possessed pawn without replacing its AnimInstance. */
 	virtual void PrepareMainMenuPresentation();
+	virtual void ApplyGameplayStartMarker();
 	virtual bool BeginOpeningPresentation();
 	virtual void FinishOpeningPresentation(bool bSkipped);
 	virtual bool TrySkipOpeningPresentation();
@@ -102,7 +105,7 @@ protected:
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Aesir|Level Flow|Scene")
 	TObjectPtr<ALevelSequenceActor> OpeningSequenceActor;
 
-	/** Optional post-opening and retry start. Marker origin is the player capsule center. */
+	/** Optional capsule-center start for opening and retry. Campfires keep the seated player spawn. */
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category = "Aesir|Level Flow|Scene")
 	TSoftObjectPtr<AActor> GameplayStartMarker;
 
@@ -155,6 +158,8 @@ private:
 	void RecoverMainMenuAfterOpeningFailure();
 	void RefreshMenuStreamingState();
 	void TryCompleteRetry();
+	void PrepareRetryCheckpoint(const FString& Options);
+	void ReleaseRetryCheckpoint();
 	bool IsStartupStreamingReady() const;
 	void PresentMainMenu();
 	void HideGameplayHUD();
@@ -164,7 +169,6 @@ private:
 	void ShowEncounterGuide(EAesirLevelFlowState Phase);
 	void AcquireInputLocks();
 	void ReleaseInputLocks();
-	void ApplyGameplayStartMarker();
 	void BeginGameplayCameraHandoff();
 	void PlayOpeningSequenceOrHandoff();
 	void CompleteGameplayCameraHandoff();
@@ -196,6 +200,10 @@ private:
 	FTimerHandle RetryStreamingTimerHandle;
 	TWeakObjectPtr<AActor> EncounterBoss;
 	TWeakObjectPtr<AAesirBossDropGate> ActiveBossDropGate;
+	FName EncounterGateName;
+	TWeakObjectPtr<AAesirBossDropGate> RetryGate;
+	TWeakObjectPtr<AAesirCombatTutorial> RetryLesson;
+	TWeakObjectPtr<UWorldPartitionStreamingSourceComponent> RetryLessonSource;
 	double InitializationStartedAt = 0.0;
 	double GameplayStreamingStartedAt = 0.0;
 	bool bInitialized = false;

@@ -360,7 +360,7 @@ private:
 				return Finish(TEXT("Guard feedback requires the local pawn and combat feedback subsystem."));
 			}
 
-			// Send both resolved outcomes because a live spar may never land a blockable attack on the held shield.
+			// Exercise all resolved guard outcomes independently of which attacks the live Boss selects.
 			FAesirCombatImpactEvent Event;
 			Event.Attacker = Boss;
 			Event.Target = Defender;
@@ -369,6 +369,8 @@ private:
 			Event.ImpactType = EAesirCombatImpactType::Blocked;
 			Feedback->TriggerCombatImpact(Event);
 			Event.ImpactType = EAesirCombatImpactType::PerfectGuard;
+			Feedback->TriggerCombatImpact(Event);
+			Event.ImpactType = EAesirCombatImpactType::GuardBroken;
 			Feedback->TriggerCombatImpact(Event);
 		}
 		CombatFrameTimes.Reset();
@@ -473,6 +475,15 @@ private:
 					if (Summary.EpisodeId.IsEmpty() || Summary.EpisodeId == InitialEpisodeId || !bBrainRunning || Policy->IsRunning())
 					{
 						return Finish(TEXT("RLFallback transitioned without a fresh BT fallback episode or still left RL polling running."));
+					}
+					if (auto* Host = World->GetGameInstance()->GetSubsystem<UAesirBossProcessSubsystem>();
+						Host && Host->bHoldReadinessForSmoke)
+					{
+						const double Delay = FPlatformTime::Seconds() - CombatStartedAt;
+						if (Delay > 1.0 || Host->GetState() != EAesirBossProcessState::Starting)
+							return Finish(TEXT("Delayed readiness did not produce prompt BT control during startup."));
+						Host->bHoldReadinessForSmoke = false;
+						UE_LOG(LogAesirWarden, Display, TEXT("MATCH_MAIN_SMOKE_EARLY_BT: elapsed_ms=%.1f"), Delay * 1000.0);
 					}
 					bObservedFallback = true;
 					EpisodeId = Summary.EpisodeId;
@@ -766,7 +777,8 @@ private:
 			const UWidget* Start = Menus.Num() == 1 ? Menus[0]->GetWidgetFromName(TEXT("Btn_Start")) : nullptr;
 			if (!Start || !Start->GetIsEnabled()) { return true; }
 			if (IsCombatRun() && RunCase != TEXT("BTCombat") && bManagedHost &&
-				ManagedHost->GetState() == EAesirBossProcessState::Starting)
+				ManagedHost->GetState() == EAesirBossProcessState::Starting &&
+				!ManagedHost->bHoldReadinessForSmoke)
 			{
 				return true;
 			}

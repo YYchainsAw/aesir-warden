@@ -26,6 +26,10 @@ class AESIRWARDEN_API AAesirCampfireStart : public AAesirLevelFlowDirector
 
 public:
 	AAesirCampfireStart();
+
+	/** The old post-opening destination is now only a landmark for route guidance. */
+	const AActor* GetExitLandmark() const { return GameplayStartMarker.Get(); }
+
 	virtual void PostRegisterAllComponents() override;
 	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -93,6 +97,7 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void PrepareMainMenuPresentation() override;
+	virtual void ApplyGameplayStartMarker() override;
 	virtual bool BeginOpeningPresentation() override;
 	virtual void FinishOpeningPresentation(bool bSkipped) override;
 	virtual bool TrySkipOpeningPresentation() override;

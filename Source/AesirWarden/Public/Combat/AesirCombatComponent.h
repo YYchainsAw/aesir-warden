@@ -115,6 +115,7 @@ protected:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAesirCrossComboAndBufferTTLTest;
+	friend class FAesirHeavyOpenerBufferTest;
 	friend class FAesirRecoveryCancelGatingTest;
 #endif
 
@@ -322,6 +323,7 @@ private:
 	int32 CurrentAttackWindowIndex = INDEX_NONE;
 	EAesirAttackType BufferedAttackType = EAesirAttackType::None;
 	double BufferedAttackExpireTime = -1.0;
+	float BufferedOpenerEndPosition = -1.0f;
 	bool bAttackInputBuffered = false;
 	bool bComboWindowOpen = false;
 	bool bHasCompletedAttackWindowThisStep = false;

@@ -3,3 +3,6 @@
 *.ubulk filter=lfs diff=lfs merge=lfs -text
 *.uexp filter=lfs diff=lfs merge=lfs -text
 *.otf filter=lfs diff=lfs merge=lfs -text
+
+# Preserve the exact source bytes fingerprinted by the frozen actor release manifest.
+Scripts/Boss/fast_policy.py -text whitespace=cr-at-eol

@@ -7,6 +7,11 @@
 #include "AesirCompanionAIController.generated.h"
 
 struct FCompanionAgentDirective;
+struct FCompanionChatReply;
+class UPointLightComponent;
+class AAesirCombatTutorial;
+class AAesirCompanionCharacter;
+class AAesirBossEntrance;
 class AAesirLevelFlowDirector;
 class UAesirHealthComponent;
 class UAesirCompanionCombatComponent;
@@ -17,8 +22,14 @@ class AESIRWARDEN_API AAesirCompanionAIController : public AAIController
 	GENERATED_BODY()
 	
 public:
+	const FText& GetDiscoveryHint() const { return DiscoveryHint; }
+	bool CanInspectDiscovery() const;
+	bool InspectDiscovery();
+	int32 GetDiscoveryCount() const { return Discovered.Num(); }
+
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
+	virtual FPathFollowingRequestResult MoveTo(const FAIMoveRequest& MoveRequest, FNavPathSharedPtr* OutPath = nullptr) override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion AI")
@@ -48,6 +59,45 @@ private:
 	void HandleConversationReset();
 
 	UFUNCTION()
+	void HandleExplorationReply(const FCompanionChatReply& Reply);
+
+	void RefreshGestureTimer();
+	void UpdateGestures();
+	void ClearGestures();
+	void UpdateAttention(AAesirCompanionCharacter& Alice, double Now);
+	void TryApproach(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now);
+	void CancelApproach();
+	bool UpdateDiscovery(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now, bool bStill);
+	void EndDiscovery();
+	enum class EDiscovery : uint8 { None, Noticed, Walking, Studying, Waiting, Read };
+	EDiscovery Discovery = EDiscovery::None;
+	TWeakObjectPtr<AActor> DiscoveryTarget;
+	TWeakObjectPtr<UPointLightComponent> DiscoveryLight;
+	TSet<int32> Discovered;
+	int32 DiscoveryIndex = INDEX_NONE;
+	FAIRequestID DiscoveryMove;
+	double DiscoverySince = 0.0;
+	double NextDiscoveryAt = 0.0;
+	FText DiscoveryHint;
+	void ResetAttention();
+
+	FAIRequestID ApproachId;
+	double ApproachDeadline = 0.0;
+	double StationarySince = -1.0;
+	double AttendUntil = 0.0;
+	bool bApproachTried = false;
+	FString PendingGesture;
+	bool bPendingInterruptible = true;
+
+	FTimerHandle GestureTimer;
+	TWeakObjectPtr<AAesirCombatTutorial> CombatLesson;
+	TArray<TWeakObjectPtr<AAesirBossEntrance>> RouteMarkers;
+	TWeakObjectPtr<const AActor> LastGlanceTarget;
+	double RelaxAt = 0.0;
+	double NextGestureTime = 0.0;
+	int32 AmbientIndex = 0;
+
+	UFUNCTION()
 	void HandleFlowStateChanged(EAesirLevelFlowState PreviousState, EAesirLevelFlowState NewState);
 
 	UFUNCTION()
@@ -55,6 +105,11 @@ private:
 
 	bool IsExplorationAllowed() const;
 	void UpdateExplorationCommand();
+	void StartFollowTrail();
+	void StopFollowTrail();
+	void SampleFollowTrail();
+	void SteerAlongTrail(UPathFollowingComponent* Path, FVector& Move);
+	void RestoreFollowMovement();
 	void ResetExplorationCommand(bool bResumeDefaultBehavior);
 	void ReleaseBindings();
 	void PauseDefaultBehavior();
@@ -73,4 +128,10 @@ private:
 	TWeakObjectPtr<UAesirHealthComponent> CompanionHealth;
 	TWeakObjectPtr<UAesirCompanionCombatComponent> ScopedCombatComponent;
 	FTimerHandle ExplorationCommandTimer;
+	FTimerHandle FollowTrailTimer;
+	TWeakObjectPtr<ACharacter> TrailPlayer;
+	TArray<FVector> FollowTrail;
+	TOptional<float> NormalWalkSpeed;
+	double BlockedSince = -1.0;
+	double NextStepAttempt = 0.0;
 };

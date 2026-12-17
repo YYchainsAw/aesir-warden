@@ -44,6 +44,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Aesir|Boss Service")
 	FString GetServiceBaseUrl() const;
 
+#if !UE_BUILD_SHIPPING && WITH_DEV_AUTOMATION_TESTS
+	bool bHoldReadinessForSmoke = false;
+#endif
 	bool IsEnabled() const { return bEnabled; }
 	bool IsReady() const { return State == EAesirBossProcessState::Ready; }
 	bool SupportsStyle(const FString& StyleId) const;
@@ -84,6 +87,7 @@ private:
 	float StartupTimeoutSeconds = 120.0f;
 	float HealthTimeoutSeconds = 2.0f;
 	double StartedAt = 0.0;
+	double LaunchedAt = 0.0;
 	uint64 Generation = 0;
 	uint32 OwnedProcessId = 0;
 	FProcHandle OwnedProcess;

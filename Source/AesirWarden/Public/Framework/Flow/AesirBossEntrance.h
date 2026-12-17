@@ -29,6 +29,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Aesir|Boss Entrance")
 	bool IsRouteMarkerOnly() const { return bRouteMarkerOnly; }
 
+	const FText& GetAliceRouteHint() const { return AliceRouteHint; }
+	const FText& GetRouteHint() const { return RouteHint; }
+	bool IsOnApproach(const FVector& Position) const;
+
 protected:
 	virtual void OnConstruction(const FTransform& Transform) override;
 	virtual void BeginPlay() override;
@@ -71,6 +75,8 @@ private:
 	UPROPERTY(VisibleAnywhere, Category = "Aesir|Boss Entrance")
 	TObjectPtr<UTextRenderComponent> EntranceSign;
 
+	FText RouteHint;
+	FText AliceRouteHint;
 	TWeakObjectPtr<AAesirCombatPrototypeGameMode> MatchMode;
 	bool bOpened = false;
 	bool bOpening = false;

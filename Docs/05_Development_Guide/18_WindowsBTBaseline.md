@@ -25,6 +25,37 @@ py Scripts/Project/build_windows_baseline.py --engine 'D:/Program Files/Epic/UE_
 
 `build_cook_run_succeeded` 仅表示 UAT 返回成功；`cold_start_verified` 仍为 false。正式启动使用包根目录的 `AesirWarden.exe`，不传 `.uproject`，不依赖 UnrealEditor 进程。
 
+## 战斗反馈与路线提示
+
+在项目根目录运行以下命令。将 `$Package` 指向 Windows Development 包根目录，保留可用的音频设备。报告、独立用户目录和截图位于 `Saved/Verification/WindowsRuntime/<UTC>/`。
+
+```powershell
+$Package = "Saved/Builds/WindowsBT"
+py Scripts/Project/verify_windows_baseline.py --package "$Package" --only Combo
+py Scripts/Project/verify_windows_baseline.py --package "$Package" --only GuardAudio
+py Scripts/Project/verify_windows_baseline.py --package "$Package" --only BossHUD
+py Scripts/Project/verify_windows_baseline.py --package "$Package" --only FollowWalk
+```
+
+| 用例 | 如何验证 | 范围 |
+| --- | --- | --- |
+| Combo | 固定 60 Hz 调用 Main 真实玩家角色的攻击、防御和闪避入口。检查 15 组连段、挥击声、实际掉血与接触声，确认玩家没有命中营火旁的 Alice | 自动放置教学对手附近的玩家。未覆盖外设输入延迟或手柄映射 |
+| GuardAudio | 在胜利用例中注入格挡、精准格挡和破防三种已结算事件，检查对应音频参数 | 只验证反馈分发，实际判定窗口和听感需另外检查 |
+| BossHUD | 点击开始并完整播放起身，检查同一角色留在营火和路线提示显示，临时调整玩家属性、绑定实际首领并触发破韧。等待恢复后退出 | 核对 Menu、Gameplay、VitalsAndBoss 和 PoiseBreak 四张截图。首领面板在探索场景预览 |
+| FollowWalk | 跳过开场，玩家从营火步行，Alice 默认跟随。依次在楼梯顶层、洞口、教学入口等她到达 | 固定 60 Hz。测试路线只驱动玩家，逐帧检查两人的移动连续性及 Alice 的停滞时间 |
+
+要同时验证等待和跟随指令，使用安装了服务依赖的 Python 运行以下命令。脚本启动隔离的本地服务，默认服务目录可通过 `--service-root` 指定。
+
+```powershell
+py Scripts/Companion/verify_companion_main.py --package "$Package" --mode follow
+```
+
+指令测试让玩家在 Alice 等待时先走 1.25 秒，确认她留在原地，然后发送“艾莉，跟紧我”。两种模式都要求 Alice 在每处停留点 8 秒内落地，距离玩家不超过 4 米，高度差不超过 1.2 米。离队时连续 5 秒没有进展、位置突变或漏掉停留点都会失败。失败时查看 `FOLLOW_WALK_TRACE` 中的位置、速度、寻路状态和碰撞物。
+
+玩家首段重击从输入时的蒙太奇位置起至少保留 0.40 秒，接轻击和重击均适用。连招窗口仍在原有动画通知处打开，命中顿帧期间按动画进度计时。轻击和后续重击仍使用原配置的 0.25 秒。用间隔 0.10 秒的输入确认不会误连，用 0.20、0.30、0.40 秒确认可连。格挡或闪避应在伤害窗口结束后取代已排队的续招。
+
+试听时依次比较挥空、实际命中、普通格挡、精准格挡、破防与破韧。玩家挥击和命中复用项目内 Alice 与首领的样本，通过音调、起播位置和音量区分。普通格挡与精准格挡共用一份样本，破防与破韧共用另一份。自动化只能确认生成了音频组件，仍需在音乐和队友同时发声时人工判断辨识度。
+
 ## 包内流程冒烟
 
 Development 包可运行 `Aesir.Match.Smoke Victory|Defeat`。入口只在启用开发测试的非 Shipping 构建编译，普通启动不会触发测试。运行：
