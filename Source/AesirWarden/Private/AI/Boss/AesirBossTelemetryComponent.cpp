@@ -144,6 +144,8 @@ TSharedPtr<FJsonObject> BuildDecisionJson(
 		Combo->SetNumberField(TEXT("facing_alignment"), Sample.Facing);
 		Combo->SetNumberField(TEXT("cooldown_remaining"), Sample.CooldownRemaining);
 		Combo->SetStringField(TEXT("result"), Sample.Result);
+		if (!Sample.Variant.IsEmpty())
+			Combo->SetStringField(TEXT("variant"), Sample.Variant);
 		Json->SetObjectField(TEXT("phase_combo"), Combo);
 	}
 	if (Record.PolicyRequestedAction.IsSet())

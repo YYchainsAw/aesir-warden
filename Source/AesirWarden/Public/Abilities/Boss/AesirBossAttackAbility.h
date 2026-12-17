@@ -82,6 +82,8 @@ private:
 	float ComboPosition = -1.0f;
 	float OpenerStartedAt = 0.0f;
 	bool bHandedOff = false;
+	FString BladeVariant;
+	float RestoreBladeRateAt = -1.f;
 	float FurthestPosition = 0.0f;
 	double LastProgressSeconds = 0.0;
 

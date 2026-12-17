@@ -130,6 +130,7 @@ bool UAesirBossActionComponent::StartFollowThrough(
 
 	// Suppress recursion even if a hit stop or a long montage outlasts the cooldown.
 	TGuardValue<bool> StartingFollowThrough(bStartingFollowThrough, true);
+	FollowThroughVariant.Reset();
 	if (!ResolveAbilitySystem()->TryActivateAbilityByClass(ActionAbilities.FindRef(Sample.Candidate)) ||
 		!IsActionActive(Sample.Candidate))
 	{
@@ -138,10 +139,12 @@ bool UAesirBossActionComponent::StartFollowThrough(
 	}
 
 	Sample.Result = TEXT("Started");
+	Sample.Variant = FollowThroughVariant;
 	ComboReadyAt = GetWorld()->GetTimeSeconds() + AesirBossAttackTiming::ComboCooldown;
-	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_COMBO opener=%s follow=%s next=%.3f"),
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_COMBO opener=%s follow=%s variant=%s next=%.3f"),
 		*UEnum::GetValueAsString(Opener),
-		*StaticEnum<EAesirBossAction>()->GetNameStringByValue(static_cast<int64>(Sample.Candidate)), ComboReadyAt);
+		*StaticEnum<EAesirBossAction>()->GetNameStringByValue(static_cast<int64>(Sample.Candidate)),
+		*Sample.Variant, ComboReadyAt);
 	return true;
 }
 

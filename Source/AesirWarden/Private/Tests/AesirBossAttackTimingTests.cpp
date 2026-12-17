@@ -2,6 +2,8 @@
 
 #include "Abilities/Boss/AesirBossAttackTiming.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
+#include "Misc/PackageName.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
 #include "Misc/AutomationTest.h"
 
@@ -52,6 +54,45 @@ bool FAesirBossAttackAssetsTest::RunTest(const FString& Parameters)
 			End + AesirBossAttackTiming::LinkDelay(Opener) < Montage->GetPlayLength());
 		TestTrue(FString::Printf(TEXT("%s has windup and attack window"), Clip),
 			Window > 0.0f && Window < Montage->GetPlayLength());
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossBladeTest,
+	"Aesir.Boss.AttackTiming.Blade", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirBossBladeTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirBossAttackTiming;
+	for (const bool bLight : {true, false})
+	{
+		const FString Root = TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/");
+		const FString Name = bLight ? TEXT("AM_Boss_LightAttack") : TEXT("AM_Boss_HeavyAttack");
+		const FString Path = Root + TEXT("Montages/Attack/") + Name + TEXT(".") + Name;
+		const auto* Opener = LoadObject<UAnimMontage>(nullptr, *Path);
+		if (!TestNotNull(TEXT("Base attack"), Opener)) continue;
+		if (bLight)
+			TestTrue(TEXT("Reversal skips at least the first window"),
+				ReversalStart(*Opener) > FirstWindowPosition(*Opener));
+
+		const FString Asset = bLight ? TEXT("AS_Boss_Reversal") : TEXT("AS_Boss_Cleave");
+		const FString Package = Root + TEXT("Attack/") + Asset;
+		const bool bInstalled = FPackageName::DoesPackageExist(Package);
+		const FString Fallback = bLight ? TEXT("A_GreatSwordCombatAnimationV1_AttackCombo1_IP")
+			: TEXT("A_GreatSwordCombatAnimationV1_AttackCombo8_IP");
+		const FString TestName = bInstalled ? Asset : Fallback;
+		const FString SequencePath = Root + TEXT("Attack/") + TestName + TEXT(".") + TestName;
+		auto* Sequence = LoadObject<UAnimSequence>(nullptr, *SequencePath);
+		if (!TestNotNull(TEXT("Great sword clip"), Sequence)) continue;
+		const float Start = bLight ? ReversalWindowStart : CleaveWindowStart;
+		const float End = bLight ? ReversalWindowEnd : CleaveWindowEnd;
+		TestNull(TEXT("Clips must retain recovery frames"), BladeMontage(*Opener, Sequence, Start, Sequence->GetPlayLength()));
+		const auto* Montage = BladeMontage(*Opener, Sequence, Start, End);
+		if (!TestNotNull(TEXT("Dynamic attack montage"), Montage)) continue;
+		TestEqual(TEXT("One swing only"), Montage->Notifies.Num(), 1);
+		TestTrue(TEXT("Aligned attack start"), FMath::IsNearlyEqual(FirstWindowPosition(*Montage), Start));
+		TestTrue(TEXT("Aligned attack end"), FMath::IsNearlyEqual(LastWindowEnd(*Montage), End));
+		AddInfo(FString::Printf(TEXT("%s window %.3f to %.3f of %.3f"), *TestName, Start, End, Montage->GetPlayLength()));
 	}
 	return true;
 }
@@ -119,6 +160,7 @@ bool FAesirBossComboTelemetryTest::RunTest(const FString& Parameters)
 	Telemetry->RecordDecision(Rejected);
 	FAesirBossComboSample Sample;
 	Sample.Result = TEXT("Started");
+	Sample.Variant = TEXT("AS_Boss_Reversal");
 	Sample.Candidate = EAesirBossAction::LightAttack;
 	Sample.WorldTimeSeconds = 4.5f;
 	Telemetry->RecordPhaseCombo(Opener.Outcome.Action, 2.f, Sample);
@@ -131,6 +173,7 @@ bool FAesirBossComboTelemetryTest::RunTest(const FString& Parameters)
 	if (TestTrue(TEXT("Opener retains sample"), Records[0].PhaseCombo.IsSet()))
 	{
 		TestEqual(TEXT("First outcome retained"), Records[0].PhaseCombo.GetValue().Result, FString(TEXT("Started")));
+		TestEqual(TEXT("Follow-up variant preserved"), Records[0].PhaseCombo.GetValue().Variant, Sample.Variant);
 		TestEqual(TEXT("Policy action preserved"), Records[0].Outcome.Action, EAesirBossAction::HeavyAttack);
 	}
 	Telemetry->StartEpisode(EAesirBossPolicySource::Fallback, TEXT("Fallback"));

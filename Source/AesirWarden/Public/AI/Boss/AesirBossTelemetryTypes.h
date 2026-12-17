@@ -97,6 +97,7 @@ struct FAesirBossComboSample
 	float Facing = 0.f;
 	float CooldownRemaining = 0.f;
 	FString Result;
+	FString Variant;
 };
 
 USTRUCT(BlueprintType)

@@ -67,6 +67,8 @@ public:
 
 	void TryLightAttack();
 	void TryHeavyAttack();
+	const UAnimMontage* GetAttackOpener(EAesirAttackType Type) const;
+	bool TryAttackVariant(EAesirAttackType Type, UAnimMontage* Montage);
 	void TryGapCloserSkill();
 	void TryUnblockableAreaSkill();
 	bool CanStartAttack(EAesirAttackType AttackType) const;
@@ -122,7 +124,11 @@ private:
 	UAnimInstance* GetOwnerAnimInstance() const;
 	UAnimMontage* GetCurrentMontage() const;
 	void TryComboAttack(EAesirAttackType RequestedType);
-	void PlayAttack(EAesirAttackType AttackType, int32 ComboIndex);
+	void PlayAttack(EAesirAttackType AttackType, int32 ComboIndex, UAnimMontage* Variant = nullptr);
+
+	// Scoped to one attack. Never replace the configured combo array or its assets.
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> ActiveAttackVariant;
 	const TArray<TObjectPtr<UAnimMontage>>* GetAttackMontages(
 		EAesirAttackType AttackType) const;
 	void AdvanceCombo();

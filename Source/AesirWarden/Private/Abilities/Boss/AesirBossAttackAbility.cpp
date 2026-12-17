@@ -4,6 +4,8 @@
 #include "AesirBossAttackTiming.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
+#include "Misc/PackageName.h"
 #include "AnimNotifies/AnimNotify_PlayMontageNotify.h"
 #include "Engine/World.h"
 #include "TimerManager.h"
@@ -40,6 +42,53 @@ namespace
 			return EAesirAttackType::None;
 		}
 	}
+}
+
+UAnimMontage* AesirBossAttackTiming::BladeMontage(
+	const UAnimMontage& Opener, UAnimSequence* Sequence, float Start, float End)
+{
+	if (!IsValid(Sequence) || !Sequence->GetSkeleton() || Sequence->GetSkeleton() != Opener.GetSkeleton() ||
+		Opener.SlotAnimTracks.IsEmpty() || Start < 0.35f || End - Start < 0.1f ||
+		End + 0.3f > Sequence->GetPlayLength())
+		return nullptr;
+
+	for (const auto& Source : Opener.Notifies)
+	{
+		const auto* Window = Cast<UAnimNotify_PlayMontageNotifyWindow>(Source.NotifyStateClass.Get());
+		if (!Window || Window->GetNotifyName() != TEXT("AttackWindow")) continue;
+
+		auto* Montage = UAnimMontage::CreateSlotAnimationAsDynamicMontage(
+			Sequence, Opener.SlotAnimTracks[0].SlotName, 0.15f, 0.2f);
+		if (!Montage) return nullptr;
+		// Only borrow the stateless window notify, never source times, sections or combo inputs.
+		FAnimNotifyEvent& Event = Montage->Notifies.AddDefaulted_GetRef();
+		Event.NotifyStateClass = Source.NotifyStateClass;
+		Event.NotifyName = Source.NotifyName;
+		Event.MontageTickType = EMontageNotifyTickType::BranchingPoint;
+		Event.Link(Montage, Start);
+		Event.EndLink.Link(Montage, End);
+		Event.SetDuration(End - Start);
+		Montage->RefreshCacheData();
+		return Montage;
+	}
+	return nullptr;
+}
+
+float AesirBossAttackTiming::ReversalStart(const UAnimMontage& Montage)
+{
+	float PreviousEnd = -1.f;
+	float LastStart = -1.f;
+	float LastEnd = -1.f;
+	for (const auto& Event : Montage.Notifies)
+	{
+		const auto* Window = Cast<UAnimNotify_PlayMontageNotifyWindow>(Event.NotifyStateClass.Get());
+		if (!Window || Window->GetNotifyName() != TEXT("AttackWindow")) continue;
+		PreviousEnd = LastEnd;
+		LastStart = Event.GetTriggerTime();
+		LastEnd = Event.GetEndTriggerTime();
+	}
+	// Start from the backswing of Combo1's final strike, never inside an earlier window.
+	return PreviousEnd > 0.f && LastStart - PreviousEnd >= 0.6f ? LastStart - 0.55f : 0.f;
 }
 
 UAesirBossAttackAbility::UAesirBossAttackAbility()
@@ -134,23 +183,49 @@ void UAesirBossAttackAbility::ActivateAbility(
 	BeginTargetFacing(AvatarActor);
 	ConfigureGapCloserMotionWarpTarget(AvatarActor);
 
-	switch (AttackAction)
+	auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
+	const bool bPhaseTwo = Actions && Actions->IsPhaseTwo();
+	const bool bFollow = bPhaseTwo && Actions->IsStartingFollowThrough();
+	const bool bLight = AttackAction == EAesirBossAction::LightAttack;
+	bool bCustom = false;
+	if (bFollow)
 	{
-	case EAesirBossAction::HeavyAttack:
-		ActiveCombatComponent->TryHeavyAttack();
-		break;
+		const TCHAR* Asset = bLight ? TEXT("AS_Boss_Reversal") : TEXT("AS_Boss_Cleave");
+		const FString Package = FString(TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Attack/")) + Asset;
+		const EAesirAttackType Type = ResolveAttackType(AttackAction);
+		const auto* Opener = ActiveCombatComponent->GetAttackOpener(Type);
+		if (Opener && FPackageName::DoesPackageExist(Package))
+		{
+			auto* Sequence = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset));
+			auto* Variant = AesirBossAttackTiming::BladeMontage(*Opener, Sequence,
+				bLight ? AesirBossAttackTiming::ReversalWindowStart : AesirBossAttackTiming::CleaveWindowStart,
+				bLight ? AesirBossAttackTiming::ReversalWindowEnd : AesirBossAttackTiming::CleaveWindowEnd);
+			bCustom = Variant && ActiveCombatComponent->TryAttackVariant(Type, Variant);
+			if (!IsActive() || !IsValid(ActiveCombatComponent)) return;
+			if (bCustom) BladeVariant = Asset;
+		}
+	}
 
-	case EAesirBossAction::GapCloserSkill:
-		ActiveCombatComponent->TryGapCloserSkill();
-		break;
+	if (!bCustom)
+	{
+		switch (AttackAction)
+		{
+		case EAesirBossAction::HeavyAttack:
+			ActiveCombatComponent->TryHeavyAttack();
+			break;
 
-	case EAesirBossAction::UnblockableAreaSkill:
-		ActiveCombatComponent->TryUnblockableAreaSkill();
-		break;
+		case EAesirBossAction::GapCloserSkill:
+			ActiveCombatComponent->TryGapCloserSkill();
+			break;
 
-	default:
-		ActiveCombatComponent->TryLightAttack();
-		break;
+		case EAesirBossAction::UnblockableAreaSkill:
+			ActiveCombatComponent->TryUnblockableAreaSkill();
+			break;
+
+		default:
+			ActiveCombatComponent->TryLightAttack();
+			break;
+		}
 	}
 
 	// A failed Montage_Play can synchronously reset the combo and end this ability.
@@ -169,8 +244,23 @@ void UAesirBossAttackAbility::ActivateAbility(
 	AttackInstanceId = Instance->GetInstanceID();
 	FurthestPosition = Instance->GetPosition();
 	LastProgressSeconds = GetWorld()->GetTimeSeconds();
-	const auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
-	const bool bPhaseTwo = Actions && Actions->IsPhaseTwo();
+	if (bFollow && IsValid(Actions))
+	{
+		if (!bCustom && bLight)
+		{
+			const float Start = AesirBossAttackTiming::ReversalStart(*Instance->Montage);
+			if (Start > 0.f) Anim->Montage_SetPosition(Instance->Montage, Start);
+			BladeVariant = Start > 0.f ? TEXT("Combo1_Reversal") : TEXT("StandardLight");
+		}
+		else if (!bCustom)
+		{
+			// Draw out the lift, then release into the authored heavy strikes at their original rate.
+			RestoreBladeRateAt = AesirBossAttackTiming::FirstWindowPosition(*Instance->Montage) - 0.4f;
+			if (RestoreBladeRateAt > 0.f) Anim->Montage_SetPlayRate(Instance->Montage, 0.68f);
+			BladeVariant = RestoreBladeRateAt > 0.f ? TEXT("Combo8_DelayedCleave") : TEXT("StandardHeavy");
+		}
+		Actions->SetFollowThroughVariant(BladeVariant);
+	}
 	ComboPosition = -1.0f;
 	// The player can push the boss across half health during a long montage.
 	// Arm the opportunity now, evaluate the phase only at the recovery point.
@@ -236,6 +326,12 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		return;
 	}
 
+	if (RestoreBladeRateAt > 0.f && Instance->GetPosition() >= RestoreBladeRateAt)
+	{
+		Anim->Montage_SetPlayRate(Instance->Montage, 1.f);
+		RestoreBladeRateAt = -1.f;
+	}
+
 	if (FacingLockPosition >= 0.0f && Instance->GetPosition() >= FacingLockPosition)
 	{
 		if (FacingController.IsValid())
@@ -244,7 +340,8 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 				TEXT("BOSS_HEAVY_FACING_LOCK instance=%d position=%.3f threshold=%.3f"),
 				AttackInstanceId, Instance->GetPosition(), FacingLockPosition);
 		}
-		HandleAttackWindowStarted();
+		FacingLockPosition = -1.0f;
+		if (FacingController.IsValid()) FacingController->LockActionFacing();
 	}
 
 	if (ComboPosition < 0.0f || Instance->GetPosition() < ComboPosition)
@@ -295,6 +392,8 @@ void UAesirBossAttackAbility::EndAbility(
 	if (UWorld* World = GetWorld())
 		World->GetTimerManager().ClearTimer(PlaybackTimer);
 	AttackAnim.Reset();
+	BladeVariant.Reset();
+	RestoreBladeRateAt = -1.f;
 	const bool bApplyRecovery = AttackInstanceId != INDEX_NONE && !bWasCancelled && !bHandedOff;
 	bHandedOff = false;
 	ComboPosition = -1.0f;
@@ -352,6 +451,11 @@ void UAesirBossAttackAbility::HandleAttackStateChanged(
 
 void UAesirBossAttackAbility::HandleAttackWindowStarted()
 {
+	if (!BladeVariant.IsEmpty())
+	{
+		UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_WINDOW variant=%s instance=%d"),
+			*BladeVariant, AttackInstanceId);
+	}
 	FacingLockPosition = -1.0f;
 	if (FacingController.IsValid())
 	{

@@ -25,6 +25,10 @@ public:
 	void EndEncounter();
 	bool IsPhaseTwo() const { return bPhaseTwo; }
 	bool IsStartingFollowThrough() const { return bStartingFollowThrough; }
+	void SetFollowThroughVariant(const FString& Name)
+	{
+		if (bStartingFollowThrough) FollowThroughVariant = Name;
+	}
 	bool PrepareFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample) const;
 	bool StartFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample);
 
@@ -59,6 +63,7 @@ private:
 	FDelegateHandle PhaseHealthHandle;
 	bool bPhaseTwo = false;
 	bool bStartingFollowThrough = false;
+	FString FollowThroughVariant;
 	double ComboReadyAt = 0.0;
 	UAbilitySystemComponent* ResolveAbilitySystem() const;
 	bool ActionRequiresTarget(EAesirBossAction Action) const;
