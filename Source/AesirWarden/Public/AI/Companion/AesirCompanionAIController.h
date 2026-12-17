@@ -26,6 +26,7 @@ public:
 	bool CanInspectDiscovery() const;
 	bool InspectDiscovery();
 	int32 GetDiscoveryCount() const { return Discovered.Num(); }
+	FText GetVictoryLine() const;
 
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
@@ -64,6 +65,18 @@ private:
 	void RefreshGestureTimer();
 	void UpdateGestures();
 	void ClearGestures();
+	void ObserveCallout(const FText& Text, FLinearColor Color, float Duration);
+	void UpdateCombatSupport();
+	bool TryWarnPlayer(float Health, float Maximum, double Now, bool bListening);
+	void UpdateLessonReaction(AAesirCompanionCharacter& Alice, double Now);
+	FDelegateHandle CalloutHandle;
+	double CalloutUntil = 0.0;
+	double NextWarningAt = 0.0;
+	bool bWarningArmed = true;
+	bool bWarnedThisEncounter = false;
+	UFUNCTION()
+	void HandleLessonCompleted();
+	double LessonEndedAt = -1.0;
 	void UpdateAttention(AAesirCompanionCharacter& Alice, double Now);
 	void TryApproach(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now);
 	void CancelApproach();

@@ -2,6 +2,8 @@
 
 #include "UI/AesirCombatResultWidget.h"
 
+#include "AI/Companion/AesirCompanionAIController.h"
+#include "AesirWarden.h"
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
@@ -12,6 +14,7 @@
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 
 TSharedRef<SWidget> UAesirCombatResultWidget::RebuildWidget()
@@ -63,6 +66,22 @@ TSharedRef<SWidget> UAesirCombatResultWidget::RebuildWidget()
 			BTN_RestartFromBeginning->SetContent(Label);
 			BTN_RestartFromBeginning->SetVisibility(ESlateVisibility::Collapsed);
 			Actions->InsertChildAt(Actions->GetChildIndex(BTN_Restart) + 1, BTN_RestartFromBeginning.Get(), BTN_Restart->Slot);
+		}
+	}
+	if (!IsDesignTime() && WidgetTree && BTN_Restart && !WidgetTree->FindWidget(TEXT("TXT_AliceVictory")))
+	{
+		if (auto* Actions = Cast<UVerticalBox>(BTN_Restart->GetParent()))
+		{
+			auto* Caption = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TXT_AliceVictory"));
+			FSlateFontInfo Font = Caption->GetFont();
+			Font.Size = 18;
+			Caption->SetFont(Font);
+			Caption->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.85f, 0.62f)));
+			Caption->SetShadowOffset(FVector2D(0, 2));
+			Caption->SetShadowColorAndOpacity(FLinearColor::Black);
+			Caption->SetJustification(ETextJustify::Center);
+			Caption->SetVisibility(ESlateVisibility::Collapsed);
+			Actions->AddChildToVerticalBox(Caption)->SetPadding(FMargin(0.f, 14.f, 0.f, 0.f));
 		}
 	}
 	return Super::RebuildWidget();
@@ -191,6 +210,24 @@ void UAesirCombatResultWidget::RefreshResult()
 	const auto* Mode = bTerminal && World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
 	const bool bRetryBoss = Mode && Mode->CanRetryBoss();
 	const bool bRetryTutorial = Mode && Mode->CanRetryTutorial();
+	bool bShowAlice = false;
+	if (auto* Caption = Cast<UTextBlock>(GetWidgetFromName(TEXT("TXT_AliceVictory"))))
+	{
+		Caption->SetVisibility(ESlateVisibility::Collapsed);
+		if (DisplayedResult == EAesirMatchResult::Victory && World)
+		{
+			for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
+			{
+				const FText Line = It->GetVictoryLine();
+				if (Line.IsEmpty()) continue;
+				Caption->SetText(Line);
+				Caption->SetVisibility(ESlateVisibility::HitTestInvisible);
+				bShowAlice = true;
+				UE_LOG(LogAesirWarden, Display, TEXT("ALICE_VICTORY_LINE: %s"), *Line.ToString());
+				break;
+			}
+		}
+	}
 	if (BTN_Restart)
 	{
 		if (auto* Actions = Cast<UVerticalBox>(BTN_Restart->GetParent()))
@@ -201,7 +238,8 @@ void UAesirCombatResultWidget::RefreshResult()
 				Panel->SetAnchors(FAnchors(0.5f));
 				Panel->SetAlignment(FVector2D(0.5, 0.5));
 				Panel->SetPosition(FVector2D(0.0, -30.0));
-				Panel->SetSize(FVector2D(480.0, (bRetryBoss || bRetryTutorial) ? 454.0 : 364.0));
+				const double Height = (bRetryBoss || bRetryTutorial) ? 454.0 : 364.0;
+				Panel->SetSize(FVector2D(480.0, Height + (bShowAlice ? 48.0 : 0.0)));
 			}
 		}
 		BTN_Restart->SetIsEnabled(bTerminal);

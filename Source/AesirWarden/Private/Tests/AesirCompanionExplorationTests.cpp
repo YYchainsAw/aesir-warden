@@ -2,6 +2,7 @@
 
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Combat/AesirHealthComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -167,6 +168,35 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("Context reset clears directive identity"), Controller->GetActiveExplorationDirectiveId().IsEmpty());
 		Chat->OnDirectiveReceived.Broadcast(Directive);
 		TestFalse(TEXT("A late old-generation callback cannot revive wait"), Controller->IsWaitingForPlayerCommand());
+
+		// Simulate the Blueprint health component in this native, asset-free world.
+		auto* AliceHealth = NewObject<UAesirHealthComponent>(Companion);
+		Controller->CompanionHealth = AliceHealth;
+		AliceHealth->SynchronizeHealthFromGAS(100.f, 100.f);
+		const FText ClueLine = Controller->GetVictoryLine();
+		TestFalse(TEXT("Surviving Alice remembers both clues on victory"), ClueLine.IsEmpty());
+		Controller->Discovered.Reset();
+		const FText NormalLine = Controller->GetVictoryLine();
+		TestFalse(TEXT("Without both clues Alice avoids the bridge callback"), NormalLine.EqualTo(ClueLine));
+		Controller->ObserveCallout(FText::GetEmpty(), FLinearColor::White, 1.2f);
+		auto Warn = [Controller](float HP, double Now, bool bChat = false)
+		{
+			return Controller->TryWarnPlayer(HP, 200.f, Now, bChat);
+		};
+		TestFalse(TEXT("A combat callout keeps priority"), Warn(40.f, 0.5));
+		TestFalse(TEXT("An open chat delays the warning"), Warn(40.f, 2.0, true));
+		TestFalse(TEXT("Zero health is too late to warn"), Warn(0.f, 2.1));
+		TestFalse(TEXT("Above 30 percent stays quiet"), Warn(61.f, 2.2));
+		TestTrue(TEXT("30 percent triggers one warning"), Warn(60.f, 3.0));
+		TestFalse(TEXT("A near miss changes the victory response"), Controller->GetVictoryLine().EqualTo(NormalLine));
+		TestFalse(TEXT("Healing to 50 percent only re-arms"), Warn(100.f, 4.0));
+		TestFalse(TEXT("A second injury still respects cooldown"), Warn(35.f, 20.9));
+		TestTrue(TEXT("A new low-health episode can warn after cooldown"), Warn(35.f, 21.1));
+		TestFalse(TEXT("A small heal does not re-arm"), Warn(99.f, 25.0));
+		TestFalse(TEXT("Continuous low health never repeats"), Warn(24.f, 60.0));
+		AliceHealth->SynchronizeHealthFromGAS(0.f, 100.f);
+		TestTrue(TEXT("Fallen Alice cannot speak on victory"), Controller->GetVictoryLine().IsEmpty());
+		Controller->CompanionHealth.Reset();
 
 		// Prevent shutdown from making HTTP calls for this synthetic binding.
 		Chat->bBindingReady = false;

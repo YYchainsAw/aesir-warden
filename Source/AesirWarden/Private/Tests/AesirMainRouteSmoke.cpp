@@ -1232,6 +1232,11 @@ private:
 			if (!Tutorial.IsValid()) { return Finish(TEXT("The tutorial disappeared during its fight.")); }
 			if (Tutorial->IsComplete())
 			{
+				if (bDiscoverySmoke && FParse::Param(FCommandLine::Get(), TEXT("AesirLessonReactionProbe")))
+				{
+					if (LessonCompletedAt < 0.0) LessonCompletedAt = World->GetTimeSeconds();
+					if (World->GetTimeSeconds() - LessonCompletedAt < 5.5) return true;
+				}
 				if (bCheckpoints && bFromBeginning)
 				{
 					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::K, IE_Released, 0));
@@ -1456,6 +1461,7 @@ private:
 	EStage Stage = EStage::Menu;
 	int32 IntroTicks = 0;
 	float TutorialHealthBeforeHit = 0.0f;
+	double LessonCompletedAt = -1.0;
 	bool bTutorialHitApplied = false;
 	bool bTutorialDamageApplied = false;
 	bool bJumpPressed = false;
