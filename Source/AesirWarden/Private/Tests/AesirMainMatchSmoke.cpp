@@ -19,6 +19,7 @@
 #include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/TextBlock.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Containers/Ticker.h"
 #include "CoreGlobals.h"
 #include "Engine/Engine.h"
@@ -549,6 +550,30 @@ private:
 			}
 		}
 
+		if (!bPunishLanded && FParse::Param(FCommandLine::Get(), TEXT("AesirPunishProbe")))
+		{
+			const auto* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
+			if (!Poise) return Finish(TEXT("Boss is missing poise for the follow-up test."));
+			if (PunishPressedAt < 0.0 && Poise->IsCounterWindowOpen())
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("BladeOpening"), true, false);
+				PunishPressedAt = World->GetTimeSeconds();
+				PunishHealth = BossHealth->GetCurrentHealth();
+				CastChecked<AAesirPlayerCharacter>(Controller->GetPawn())->DoLightAttack();
+				UE_LOG(LogAesirWarden, Display, TEXT("PUNISH_PROBE_LIGHT: hp=%.1f"), PunishHealth);
+			}
+			else if (PunishPressedAt >= 0.0)
+			{
+				if (World->GetTimeSeconds() - PunishPressedAt >= 1.2)
+					return Finish(TEXT("Light attack missed the opening."));
+				if (!Poise->IsCounterWindowOpen() && BossHealth->GetCurrentHealth() < PunishHealth)
+				{
+					bPunishLanded = true;
+					UE_LOG(LogAesirWarden, Display, TEXT("PUNISH_PROBE_HIT: hp=%.1f"), BossHealth->GetCurrentHealth());
+				}
+			}
+		}
+
 		if (IsSparRun())
 			SparringPlayer.Tick(GameMode->GetMatchBoss(), Controller);
 
@@ -645,6 +670,8 @@ private:
 		{
 			if (IsCombatRun())
 			{
+				if (!bPunishLanded && FParse::Param(FCommandLine::Get(), TEXT("AesirPunishProbe")))
+					return Finish(TEXT("No counter landed during a blade opening."));
 				const FAesirBossEpisodeSummary Summary = Telemetry->GetEpisodeSummary();
 				const FString EpisodeFile = TelemetryEpisodeFile(EpisodeId);
 				if (Summary.DecisionCount <= 0 || Summary.AcceptedActionCount <= 0 ||
@@ -833,6 +860,9 @@ private:
 	FGameplayEffectContextHandle PendingDamageContext;
 	FString PendingEffect;
 	float PendingDamage = 0.0f;
+	double PunishPressedAt = -1.0;
+	float PunishHealth = 0.0f;
+	bool bPunishLanded = false;
 	float InitialPlayerHealth = 0.0f;
 	float InitialBossHealth = 0.0f;
 	float VerifiedBossDamage = 0.0f;
