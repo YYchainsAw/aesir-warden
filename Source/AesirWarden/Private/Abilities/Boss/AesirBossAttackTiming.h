@@ -1,11 +1,32 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AI/Boss/AesirBossDecisionTypes.h"
 
 class UAnimMontage;
 
 namespace AesirBossAttackTiming
 {
+	inline constexpr float ComboPause = 0.35f;
+	inline constexpr float ComboCooldown = 7.0f;
+	inline constexpr float PhaseLockLead = 0.28f;
+
+	inline bool ShouldEnterPhaseTwo(bool bObjective, float Health, float MaxHealth)
+	{
+		return bObjective && Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.5f;
+	}
+
+	inline bool IsOpener(EAesirBossAction Action)
+	{
+		return Action == EAesirBossAction::LightAttack || Action == EAesirBossAction::GapCloserSkill;
+	}
+
+	inline bool CanLink(bool bPhaseTwo, double Now, double ReadyAt, float Distance, float Facing)
+	{
+		return bPhaseTwo && Now >= ReadyAt && Distance <= 330.0f && Facing >= 0.5f;
+	}
+
+	float LastWindowEnd(const UAnimMontage& Montage);
 	float FirstWindowPosition(const UAnimMontage& Montage);
 
 	// Preserve at least half the windup for the boss to turn, even on a short clip.

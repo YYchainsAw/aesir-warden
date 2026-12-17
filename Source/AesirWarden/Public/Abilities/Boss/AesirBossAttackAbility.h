@@ -79,6 +79,8 @@ private:
 	TWeakObjectPtr<UAnimInstance> AttackAnim;
 	int32 AttackInstanceId = INDEX_NONE;
 	float FacingLockPosition = -1.0f;
+	float ComboPosition = -1.0f;
+	bool bHandedOffToHeavy = false;
 	float FurthestPosition = 0.0f;
 	double LastProgressSeconds = 0.0;
 

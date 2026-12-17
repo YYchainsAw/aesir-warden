@@ -244,6 +244,8 @@ void AAesirBossAIController::StopBossForMatchResult(EAesirBossEpisodeResult Resu
 
 void AAesirBossAIController::StopPossessedBossPolicy(EAesirBossEpisodeResult Result)
 {
+	if (IsValid(BossActionComponent))
+		BossActionComponent->EndEncounter();
 	if (IsValid(BossPolicyClientComponent)) BossPolicyClientComponent->Stop();
 	StopMovement();
 	if (UBehaviorTreeComponent* BehaviorTree = Cast<UBehaviorTreeComponent>(GetBrainComponent()))
@@ -389,6 +391,9 @@ void AAesirBossAIController::StartPossessedBossPolicy()
 	if (!IsValid(InPawn) || bWaitingForLevelStart)
 		return;
 
+	if (IsValid(BossActionComponent))
+		BossActionComponent->BeginEncounter();
+
 	const bool bUseRL = ShouldUseReinforcementLearningPolicy();
 	APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
 	FAesirBossStyleSelection Style;
@@ -486,6 +491,8 @@ void AAesirBossAIController::ClearLevelStartBinding()
 
 void AAesirBossAIController::OnUnPossess()
 {
+	if (IsValid(BossActionComponent))
+		BossActionComponent->EndEncounter();
 	ClearLevelStartBinding();
 	bWaitingForLevelStart = false;
 	if (IsValid(BossPolicyClientComponent))

@@ -1,6 +1,10 @@
 #include "AI/Boss/AesirBossActionComponent.h"
 
 #include "AesirWarden.h"
+#include "Abilities/AesirAttributeSet.h"
+#include "Abilities/Boss/AesirBossAttackTiming.h"
+#include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Tags/AesirGameplayTags.h"
 #include "Abilities/Boss/AesirBossAttackAbility.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
@@ -16,6 +20,7 @@ UAesirBossActionComponent::UAesirBossActionComponent()
 
 void UAesirBossActionComponent::InitializeForAvatar(APawn* InAvatar)
 {
+	EndEncounter();
 	Avatar = InAvatar;
 	CurrentActionTarget = nullptr;
 
@@ -25,6 +30,95 @@ void UAesirBossActionComponent::InitializeForAvatar(APawn* InAvatar)
 	}
 
 	GrantConfiguredAbilities();
+}
+
+void UAesirBossActionComponent::BeginEncounter()
+{
+	EndEncounter();
+	if (UAbilitySystemComponent* ASC = ResolveAbilitySystem())
+	{
+		PhaseHealthHandle = ASC->GetGameplayAttributeValueChangeDelegate(
+			UAesirAttributeSet::GetHealthAttribute()).AddUObject(this, &ThisClass::HandlePhaseHealth);
+		RefreshPhase();
+	}
+}
+
+void UAesirBossActionComponent::EndEncounter()
+{
+	if (PhaseHealthHandle.IsValid())
+	{
+		if (UAbilitySystemComponent* ASC = ResolveAbilitySystem())
+			ASC->GetGameplayAttributeValueChangeDelegate(
+				UAesirAttributeSet::GetHealthAttribute()).Remove(PhaseHealthHandle);
+		PhaseHealthHandle.Reset();
+	}
+	bPhaseTwo = false;
+	ComboReadyAt = 0.0;
+}
+
+void UAesirBossActionComponent::HandlePhaseHealth(const FOnAttributeChangeData& Change)
+{
+	RefreshPhase();
+}
+
+void UAesirBossActionComponent::RefreshPhase()
+{
+	const auto* Enemy = Cast<AAesirEnemyCharacter>(GetAvatar());
+	const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (bPhaseTwo || !IsValid(Enemy) || !Mode || Mode->GetMatchResult() != EAesirMatchResult::None ||
+		!AesirBossAttackTiming::ShouldEnterPhaseTwo(Mode->GetMatchBoss() == Enemy,
+			Enemy->GetGASHealth(), Enemy->GetGASMaxHealth()))
+		return;
+
+	bPhaseTwo = true;
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_TWO actor=%s health=%.1f max=%.1f"),
+		*GetNameSafe(Enemy), Enemy->GetGASHealth(), Enemy->GetGASMaxHealth());
+}
+
+bool UAesirBossActionComponent::CanLinkHeavyAttack() const
+{
+	const auto* Enemy = Cast<AAesirEnemyCharacter>(GetAvatar());
+	AActor* Target = GetCurrentActionTarget();
+	const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (!IsValid(Enemy) || !IsValid(Target) || Enemy->IsDead() || Enemy->IsStunned() ||
+		!Mode || Mode->GetMatchBoss() != Enemy || !Mode->IsMatchPlayer(Target) ||
+		Mode->GetMatchResult() != EAesirMatchResult::None)
+		return false;
+
+	const FVector Delta = Target->GetActorLocation() - Enemy->GetActorLocation();
+	if (!AesirBossAttackTiming::CanLink(bPhaseTwo, GetWorld()->GetTimeSeconds(), ComboReadyAt,
+		Delta.Size(), FVector::DotProduct(Delta.GetSafeNormal2D(), Enemy->GetActorForwardVector())))
+		return false;
+
+	// Check cost and cooldown *before* cutting the opener's recovery. The full activation
+	// check can run only once the combat component has released its previous attack.
+	UAbilitySystemComponent* ASC = ResolveAbilitySystem();
+	const auto Class = ActionAbilities.FindRef(EAesirBossAction::HeavyAttack);
+	const auto* Spec = ASC && Class ? ASC->FindAbilitySpecFromClass(Class) : nullptr;
+	return Spec && Spec->Ability && !Spec->IsActive() && ASC->AbilityActorInfo.IsValid() &&
+		!ASC->HasMatchingGameplayTag(AesirGameplayTags::Cooldown_Boss_GlobalAttack) &&
+		Spec->Ability->CheckCooldown(Spec->Handle, ASC->AbilityActorInfo.Get()) &&
+		Spec->Ability->CheckCost(Spec->Handle, ASC->AbilityActorInfo.Get());
+}
+
+bool UAesirBossActionComponent::StartHeavyFollowThrough(EAesirBossAction Opener)
+{
+	// This is a second swing within the selected action, not another policy decision.
+	// Use the actual heavy ability (including its cost, cooldown and warning), but
+	// never publish a second outcome or count another policy step.
+	constexpr auto Heavy = EAesirBossAction::HeavyAttack;
+	if (!AesirBossAttackTiming::IsOpener(Opener) || !CanLinkHeavyAttack() ||
+		!CanExecuteAction(Heavy, GetCurrentActionTarget()))
+		return false;
+
+	if (!ResolveAbilitySystem()->TryActivateAbilityByClass(ActionAbilities.FindRef(Heavy)) ||
+		!IsActionActive(Heavy))
+		return false;
+
+	ComboReadyAt = GetWorld()->GetTimeSeconds() + AesirBossAttackTiming::ComboCooldown;
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_COMBO opener=%s follow=HeavyAttack next=%.3f"),
+		*UEnum::GetValueAsString(Opener), ComboReadyAt);
+	return true;
 }
 
 FAesirBossActionOutcome UAesirBossActionComponent::TryExecuteAction(

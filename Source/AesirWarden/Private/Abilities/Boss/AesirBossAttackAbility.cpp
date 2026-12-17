@@ -168,9 +168,19 @@ void UAesirBossAttackAbility::ActivateAbility(
 	AttackInstanceId = Instance->GetInstanceID();
 	FurthestPosition = Instance->GetPosition();
 	LastProgressSeconds = GetWorld()->GetTimeSeconds();
+	const auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
+	const bool bPhaseTwo = Actions && Actions->IsPhaseTwo();
+	ComboPosition = -1.0f;
+	if (bPhaseTwo && AesirBossAttackTiming::IsOpener(AttackAction))
+	{
+		const float End = AesirBossAttackTiming::LastWindowEnd(*Instance->Montage);
+		if (End > 0.0f)
+			ComboPosition = End + AesirBossAttackTiming::ComboPause;
+	}
 	FacingLockPosition = AttackAction == EAesirBossAction::HeavyAttack
 		? AesirBossAttackTiming::LockPosition(
-			AesirBossAttackTiming::FirstWindowPosition(*Instance->Montage), HeavyFacingLockLead)
+			AesirBossAttackTiming::FirstWindowPosition(*Instance->Montage),
+			bPhaseTwo ? FMath::Max(HeavyFacingLockLead, AesirBossAttackTiming::PhaseLockLead) : HeavyFacingLockLead)
 		: -1.0f;
 
 	GetWorld()->GetTimerManager().SetTimer(PlaybackTimer, this,
@@ -186,6 +196,18 @@ float AesirBossAttackTiming::FirstWindowPosition(const UAnimMontage& Montage)
 			return Event.GetTriggerTime();
 	}
 	return -1.0f;
+}
+
+float AesirBossAttackTiming::LastWindowEnd(const UAnimMontage& Montage)
+{
+	float LastEnd = -1.0f;
+	for (const FAnimNotifyEvent& Event : Montage.Notifies)
+	{
+		const auto* Window = Cast<UAnimNotify_PlayMontageNotifyWindow>(Event.NotifyStateClass.Get());
+		if (Window && Window->GetNotifyName() == TEXT("AttackWindow"))
+			LastEnd = FMath::Max(LastEnd, Event.GetEndTriggerTime());
+	}
+	return LastEnd;
 }
 
 void UAesirBossAttackAbility::CheckAttackPlayback()
@@ -220,6 +242,30 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		}
 		HandleAttackWindowStarted();
 	}
+
+	if (ComboPosition < 0.0f || Instance->GetPosition() < ComboPosition)
+		return;
+
+	// Sample once. Leaving the arc during recovery must not trigger a late follow-up
+	// when the player returns, or a hit after the opener was interrupted.
+	ComboPosition = -1.0f;
+	auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
+	if (!Instance->IsActive() || !Instance->IsPlaying() || !IsValid(ActiveCombatComponent) ||
+		ActiveCombatComponent->IsDamageWindowActive() || !ActiveCombatComponent->CanCancelRecovery() ||
+		!Actions || !Actions->CanLinkHeavyAttack())
+		return;
+
+	// Disconnect the opener before cancelling its recovery. Both abilities use the
+	// same combat delegates, focus and timer callbacks, so transfer ownership first.
+	UAesirCombatComponent* Combat = ActiveCombatComponent.Get();
+	UnbindFromCombatComponent();
+	ClearGapCloserMotionWarpTarget();
+	EndTargetFacing();
+	Combat->CancelAttack();
+	if (!IsActive())
+		return;
+	bHandedOffToHeavy = IsValid(Actions) && Actions->StartHeavyFollowThrough(AttackAction);
+	K2_EndAbility();
 }
 
 void UAesirBossAttackAbility::EndAbility(
@@ -234,7 +280,9 @@ void UAesirBossAttackAbility::EndAbility(
 	if (UWorld* World = GetWorld())
 		World->GetTimerManager().ClearTimer(PlaybackTimer);
 	AttackAnim.Reset();
-	const bool bApplyRecovery = AttackInstanceId != INDEX_NONE && !bWasCancelled;
+	const bool bApplyRecovery = AttackInstanceId != INDEX_NONE && !bWasCancelled && !bHandedOffToHeavy;
+	bHandedOffToHeavy = false;
+	ComboPosition = -1.0f;
 	AttackInstanceId = INDEX_NONE;
 	if (bApplyRecovery && PostAttackRecoveryEffectClass && ActorInfo)
 	{
