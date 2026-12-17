@@ -108,6 +108,14 @@ protected:
 
 private:
 	void RefreshAvailability();
+	void RefreshBossPreset();
+
+	UFUNCTION()
+	void HandleBossPresetClicked();
+
+	UPROPERTY(Transient)
+	TObjectPtr<UButton> BossPresetButton;
+
 	void ShowDetails(FText Title, FText Body);
 	bool bShowingDetails = false;
 

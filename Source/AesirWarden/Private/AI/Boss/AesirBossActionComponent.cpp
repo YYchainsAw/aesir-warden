@@ -1,6 +1,8 @@
 #include "AI/Boss/AesirBossActionComponent.h"
 
 #include "AesirWarden.h"
+#include "AI/Boss/AesirBossAdaptationSubsystem.h"
+#include "Engine/GameInstance.h"
 #include "AI/Boss/AesirBossTelemetryTypes.h"
 #include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
@@ -140,7 +142,9 @@ bool UAesirBossActionComponent::StartFollowThrough(
 
 	Sample.Result = TEXT("Started");
 	Sample.Variant = FollowThroughVariant;
-	ComboReadyAt = GetWorld()->GetTimeSeconds() + AesirBossAttackTiming::ComboCooldown;
+	const auto* Adaptation = UGameInstance::GetSubsystem<UAesirBossAdaptationSubsystem>(GetWorld()->GetGameInstance());
+	ComboReadyAt = GetWorld()->GetTimeSeconds() +
+		(Adaptation ? Adaptation->GetTuning().ComboCooldown : AesirBossAttackTiming::ComboCooldown);
 	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_COMBO opener=%s follow=%s variant=%s next=%.3f"),
 		*UEnum::GetValueAsString(Opener),
 		*StaticEnum<EAesirBossAction>()->GetNameStringByValue(static_cast<int64>(Sample.Candidate)),
