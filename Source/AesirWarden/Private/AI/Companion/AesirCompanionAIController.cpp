@@ -737,6 +737,10 @@ FAesirVictoryExchange AAesirCompanionAIController::GetVictoryExchange() const
 		return { NSLOCTEXT("AliceSupport", "Relief", "艾莉　赢了。让我看看你的伤。"),
 			NSLOCTEXT("AliceSupport", "ReliefReply", "我还能走。你呢？"),
 			NSLOCTEXT("AliceSupport", "ReliefAnswer", "艾莉　我没事。来，扶着我。") };
+	if (bHeardCampStory && Discovered.Num() == 2)
+		return { NSLOCTEXT("AliceSupport", "RavenFare", "艾莉　走吧，过桥的钱我带着呢。"),
+			NSLOCTEXT("AliceSupport", "RavenFareReply", "渡鸦给你的那两枚？"),
+			NSLOCTEXT("AliceSupport", "RavenFareAnswer", "艾莉　嗯。留了这么多年，正好一人一枚。") };
 	if (Discovered.Num() == 2)
 		return { NSLOCTEXT("AliceSupport", "Coins", "艾莉　过桥的钱，这次我替你付。"),
 			NSLOCTEXT("AliceSupport", "CoinsReply", "那晚饭我请。"),
@@ -917,7 +921,7 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 	{
 		Discovered.Reset();
 		bSuggestedMissingClue = false;
-		bCampFarewell = bCampPromptExpired = false;
+		bCampFarewell = bCampPromptExpired = bHeardCampStory = false;
 	}
 	RefreshGestureTimer();
 	if (bRise) Alice->BeginCampRise(Camp->StandUpPlayRate, RisePhase);
@@ -976,7 +980,7 @@ void AAesirCompanionAIController::ReleaseBindings()
 	ClearGestures();
 	Discovered.Reset();
 	bSuggestedMissingClue = false;
-	bCampFarewell = bCampPromptExpired = false;
+	bCampFarewell = bCampPromptExpired = bHeardCampStory = false;
 	StopFollowTrail();
 	if (UAesirCompanionCombatComponent* Combat = ScopedCombatComponent.Get())
 	{

@@ -67,6 +67,7 @@ void AAesirCompanionAIController::EndDiscovery()
 	if (Discovery == EDiscovery::None) return;
 	// Release only the clue gesture, never a locomotion or combat montage.
 	if (Discovery == EDiscovery::CampDepart || Discovery == EDiscovery::CampLook ||
+		Discovery == EDiscovery::CampStoryReady || Discovery == EDiscovery::CampStory ||
 		Discovery == EDiscovery::Read || Discovery == EDiscovery::Reacting ||
 		Discovery == EDiscovery::Suggesting || Discovery == EDiscovery::Waiting)
 	{
@@ -99,7 +100,8 @@ bool AAesirCompanionAIController::CanInspectDiscovery() const
 	const ACharacter* Player = PC ? PC->GetCharacter() : nullptr;
 	const AActor* Target = DiscoveryTarget.Get();
 	const auto* Orders = GetPawn() ? GetPawn()->FindComponentByClass<UTacticalOrderComponent>() : nullptr;
-	const bool bCamp = Discovery == EDiscovery::CampReady && !bCampFarewell;
+	const bool bCamp = (Discovery == EDiscovery::CampReady && !bCampFarewell) ||
+		(Discovery == EDiscovery::CampStoryReady && bCampFarewell && !bHeardCampStory);
 	return (bCamp || Discovery == EDiscovery::Waiting) && Target && Player && !PC->IsCompanionChatOpen() &&
 		!bWaitingForPlayerCommand && !bFollowingPlayerCommand && IsExplorationAllowed() &&
 		(!CombatLesson.IsValid() || !CombatLesson->IsActive()) && (!Orders || !Orders->IsEncounterActive()) &&
@@ -116,10 +118,20 @@ bool AAesirCompanionAIController::CanInspectDiscovery() const
 bool AAesirCompanionAIController::InspectDiscovery()
 {
 	if (!CanInspectDiscovery()) return false;
-	if (Discovery == EDiscovery::CampReady)
+	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampStoryReady)
 	{
 		auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
 		if (!Alice) return false;
+		if (Discovery == EDiscovery::CampStoryReady)
+		{
+			bHeardCampStory = true;
+			Discovery = EDiscovery::CampStory;
+			DiscoverySince = GetWorld()->GetTimeSeconds();
+			DiscoveryHint = LOCTEXT("CampStory", "艾莉　小时候，我在桥头丢了一枚银币。\n第二天，一只渡鸦叼回来两枚。");
+			const bool bPlayed = Alice->PlayExplorationGesture(TEXT("gesture.think"), true);
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_STORY: played=%d"), bPlayed);
+			return true;
+		}
 		bCampFarewell = true;
 		Discovery = EDiscovery::CampDepart;
 		DiscoverySince = GetWorld()->GetTimeSeconds();
@@ -172,7 +184,17 @@ bool AAesirCompanionAIController::UpdateCampFarewell(AAesirCompanionCharacter& A
 		DiscoveryHint = LOCTEXT("CampReady", "[F]　和艾莉商量出发");
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_READY"));
 	}
-	if (Discovery == EDiscovery::CampReady)
+	// A player walking out after the farewell never needs another input.
+	// The invitation is timed independently of the optional glance montage.
+	if ((Discovery == EDiscovery::CampLook || Discovery == EDiscovery::CampDepart) &&
+		Now - DiscoverySince >= 4.0)
+	{
+		Discovery = EDiscovery::CampStoryReady;
+		DiscoverySince = Now;
+		DiscoveryHint = LOCTEXT("CampStoryReady", "艾莉　你听过渡鸦桥的故事吗？\n[F]　再听一会儿");
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_STORY_READY"));
+	}
+	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampStoryReady)
 	{
 		if (Now - DiscoverySince > 9.0)
 		{
@@ -205,7 +227,8 @@ bool AAesirCompanionAIController::UpdateCampFarewell(AAesirCompanionCharacter& A
 bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alice, ACharacter& Player,
 	double Now, bool bStill)
 {
-	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampDepart || Discovery == EDiscovery::CampLook)
+	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampDepart || Discovery == EDiscovery::CampLook ||
+		Discovery == EDiscovery::CampStoryReady || Discovery == EDiscovery::CampStory)
 		return UpdateCampFarewell(Alice, Player, Now, bStill);
 	if (Discovery == EDiscovery::None && UpdateCampFarewell(Alice, Player, Now, bStill)) return true;
 	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
@@ -244,7 +267,14 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 			DiscoveryIndex = Index;
 			Discovery = EDiscovery::Noticed;
 			DiscoverySince = Now;
-			DiscoveryHint = Clue.Notice;
+			if (bHeardCampStory)
+			{
+				DiscoveryHint = Index == 0
+					? LOCTEXT("RavenWallNotice", "艾莉　看，墙上那只渡鸦！跟桥头的一模一样。")
+					: LOCTEXT("RavenChestNotice", "艾莉　那只箱子上也有渡鸦。我的银币不会是从这儿来的吧？");
+				UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STORY_RECALL: clue=%d"), Index);
+			}
+			else DiscoveryHint = Clue.Notice;
 			auto* Light = NewObject<UPointLightComponent>(&Alice);
 			Light->SetMobility(EComponentMobility::Movable);
 			Light->SetCastShadows(false);

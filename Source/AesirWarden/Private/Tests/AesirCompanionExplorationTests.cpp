@@ -102,6 +102,12 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		// No loaded gestures or streamed level. The shared reaction must still be
 		// one-shot, obey the original deadline and leave the clue count untouched.
 		using EDiscovery = AAesirCompanionAIController::EDiscovery;
+		Controller->Discovery = EDiscovery::CampStoryReady;
+		Controller->DiscoveryHint = FText::FromString(TEXT("Story invitation"));
+		Controller->EndDiscovery();
+		TestTrue(TEXT("Leaving camp clears the story prompt"), Controller->GetDiscoveryHint().IsEmpty());
+		TestFalse(TEXT("Ignoring the invitation leaves the story unheard"), Controller->HeardCampStory());
+		TestEqual(TEXT("Skipping camp cannot inspect a clue"), Controller->GetDiscoveryCount(), 0);
 		const FVector OriginalPlayer = PlayerPawn->GetActorLocation();
 		const FVector OriginalCompanion = Companion->GetActorLocation();
 		PlayerPawn->SetActorLocation(FVector(4450, -555, 2700));
@@ -206,10 +212,20 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestFalse(TEXT("Surviving Alice remembers both clues on victory"), ClueLine.IsEmpty());
 		const auto ClueExchange = Controller->GetVictoryExchange();
 		TestFalse(TEXT("Bridge conversation has a reply"), ClueExchange.PlayerReply.IsEmpty());
+		Controller->Discovery = EDiscovery::CampStory;
+		Controller->bHeardCampStory = true;
+		Controller->EndDiscovery();
+		TestTrue(TEXT("The story outlasts its gesture"), Controller->HeardCampStory());
+		const auto RavenExchange = Controller->GetVictoryExchange();
+		TestFalse(TEXT("Hearing the story changes the bridge reply"),
+			RavenExchange.PlayerReply.EqualTo(ClueExchange.PlayerReply));
+		TestFalse(TEXT("Alice answers the story reply"), RavenExchange.Response.IsEmpty());
 		Controller->Discovered.Reset();
 		TestFalse(TEXT("Alice answers differently after finding both clues"),
 			Controller->GetVictoryExchange().Response.EqualTo(ClueExchange.Response));
 		const FText NormalLine = Controller->GetVictoryLine();
+		TestFalse(TEXT("The story alone cannot qualify for the bridge ending"),
+			NormalLine.EqualTo(RavenExchange.Opening));
 		TestFalse(TEXT("Without both clues Alice avoids the bridge callback"), NormalLine.EqualTo(ClueLine));
 		Controller->ObserveCallout(FText::GetEmpty(), FLinearColor::White, 1.2f);
 		auto Warn = [Controller](float HP, double Now, bool bChat = false)
@@ -227,7 +243,11 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("A new low-health episode can warn after cooldown"), Warn(35.f, 21.1));
 		TestFalse(TEXT("A small heal does not re-arm"), Warn(99.f, 25.0));
 		TestFalse(TEXT("Continuous low health never repeats"), Warn(24.f, 60.0));
+		Controller->Discovered.Add(0);
+		Controller->Discovered.Add(1);
 		const auto WoundedExchange = Controller->GetVictoryExchange();
+		TestFalse(TEXT("Checking for wounds takes priority over the story"),
+			WoundedExchange.PlayerReply.EqualTo(RavenExchange.PlayerReply));
 		TestFalse(TEXT("Wounded player can answer"), WoundedExchange.PlayerReply.IsEmpty());
 		TestFalse(TEXT("Alice's reply advances the dialogue"), WoundedExchange.Response.EqualTo(WoundedExchange.Opening));
 		AliceHealth->SynchronizeHealthFromGAS(0.f, 100.f);

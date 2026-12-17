@@ -32,6 +32,7 @@ public:
 	const FText& GetDiscoveryHint() const { return DiscoveryHint; }
 	bool CanInspectDiscovery() const;
 	bool InspectDiscovery();
+	bool HeardCampStory() const { return bHeardCampStory; }
 	int32 GetDiscoveryCount() const { return Discovered.Num(); }
 	FAesirVictoryExchange GetVictoryExchange() const;
 	FText GetVictoryLine() const { return GetVictoryExchange().Opening; }
@@ -90,7 +91,11 @@ private:
 	void CancelApproach();
 	bool UpdateDiscovery(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now, bool bStill);
 	void EndDiscovery();
-	enum class EDiscovery : uint8 { None, Noticed, Walking, Studying, Waiting, Read, Reacting, Suggesting, CampReady, CampDepart, CampLook };
+	enum class EDiscovery : uint8
+	{
+		None, Noticed, Walking, Studying, Waiting, Read, Reacting, Suggesting,
+		CampReady, CampDepart, CampLook, CampStoryReady, CampStory
+	};
 	EDiscovery Discovery = EDiscovery::None;
 	TWeakObjectPtr<AActor> DiscoveryTarget;
 	TWeakObjectPtr<UPointLightComponent> DiscoveryLight;
@@ -98,6 +103,7 @@ private:
 	bool bSuggestedMissingClue = false;
 	bool bCampFarewell = false;
 	bool bCampPromptExpired = false;
+	bool bHeardCampStory = false;
 	bool UpdateCampFarewell(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now, bool bStill);
 	int32 DiscoveryIndex = INDEX_NONE;
 	FAIRequestID DiscoveryMove;
