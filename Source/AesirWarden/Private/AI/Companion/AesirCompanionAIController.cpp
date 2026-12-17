@@ -728,16 +728,22 @@ void AAesirCompanionAIController::UpdateCombatSupport()
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_LOW_HEALTH: health=%.1f max=%.1f"), Health, Maximum);
 }
 
-FText AAesirCompanionAIController::GetVictoryLine() const
+FAesirVictoryExchange AAesirCompanionAIController::GetVictoryExchange() const
 {
 	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
 	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice") ||
-		!CompanionHealth.IsValid() || CompanionHealth->IsDead()) return FText::GetEmpty();
+		!CompanionHealth.IsValid() || CompanionHealth->IsDead()) return {};
 	if (bWarnedThisEncounter)
-		return NSLOCTEXT("AliceSupport", "Relief", "艾莉　赢了。让我看看你的伤。");
+		return { NSLOCTEXT("AliceSupport", "Relief", "艾莉　赢了。让我看看你的伤。"),
+			NSLOCTEXT("AliceSupport", "ReliefReply", "我还能走。你呢？"),
+			NSLOCTEXT("AliceSupport", "ReliefAnswer", "艾莉　我没事。来，扶着我。") };
 	if (Discovered.Num() == 2)
-		return NSLOCTEXT("AliceSupport", "Coins", "艾莉　过桥的钱，这次我替你付。");
-	return NSLOCTEXT("AliceSupport", "Together", "艾莉　我们做到了。一起回去吧。");
+		return { NSLOCTEXT("AliceSupport", "Coins", "艾莉　过桥的钱，这次我替你付。"),
+			NSLOCTEXT("AliceSupport", "CoinsReply", "那晚饭我请。"),
+			NSLOCTEXT("AliceSupport", "CoinsAnswer", "艾莉　说好了。我要两份。") };
+	return { NSLOCTEXT("AliceSupport", "Together", "艾莉　我们做到了。一起回去吧。"),
+		NSLOCTEXT("AliceSupport", "TogetherReply", "谢谢你一直守着我的背后。"),
+		NSLOCTEXT("AliceSupport", "TogetherAnswer", "艾莉　下次也一样。你只管往前。") };
 }
 
 void AAesirCompanionAIController::HandleLessonCompleted()

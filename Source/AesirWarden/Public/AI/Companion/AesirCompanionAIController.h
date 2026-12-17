@@ -16,6 +16,13 @@ class AAesirLevelFlowDirector;
 class UAesirHealthComponent;
 class UAesirCompanionCombatComponent;
 
+struct FAesirVictoryExchange
+{
+	FText Opening;
+	FText PlayerReply;
+	FText Response;
+};
+
 UCLASS()
 class AESIRWARDEN_API AAesirCompanionAIController : public AAIController
 {
@@ -26,7 +33,8 @@ public:
 	bool CanInspectDiscovery() const;
 	bool InspectDiscovery();
 	int32 GetDiscoveryCount() const { return Discovered.Num(); }
-	FText GetVictoryLine() const;
+	FAesirVictoryExchange GetVictoryExchange() const;
+	FText GetVictoryLine() const { return GetVictoryExchange().Opening; }
 
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;

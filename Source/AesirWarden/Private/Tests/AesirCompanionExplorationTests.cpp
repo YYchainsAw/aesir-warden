@@ -204,7 +204,11 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		AliceHealth->SynchronizeHealthFromGAS(100.f, 100.f);
 		const FText ClueLine = Controller->GetVictoryLine();
 		TestFalse(TEXT("Surviving Alice remembers both clues on victory"), ClueLine.IsEmpty());
+		const auto ClueExchange = Controller->GetVictoryExchange();
+		TestFalse(TEXT("Bridge conversation has a reply"), ClueExchange.PlayerReply.IsEmpty());
 		Controller->Discovered.Reset();
+		TestFalse(TEXT("Alice answers differently after finding both clues"),
+			Controller->GetVictoryExchange().Response.EqualTo(ClueExchange.Response));
 		const FText NormalLine = Controller->GetVictoryLine();
 		TestFalse(TEXT("Without both clues Alice avoids the bridge callback"), NormalLine.EqualTo(ClueLine));
 		Controller->ObserveCallout(FText::GetEmpty(), FLinearColor::White, 1.2f);
@@ -223,7 +227,11 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("A new low-health episode can warn after cooldown"), Warn(35.f, 21.1));
 		TestFalse(TEXT("A small heal does not re-arm"), Warn(99.f, 25.0));
 		TestFalse(TEXT("Continuous low health never repeats"), Warn(24.f, 60.0));
+		const auto WoundedExchange = Controller->GetVictoryExchange();
+		TestFalse(TEXT("Wounded player can answer"), WoundedExchange.PlayerReply.IsEmpty());
+		TestFalse(TEXT("Alice's reply advances the dialogue"), WoundedExchange.Response.EqualTo(WoundedExchange.Opening));
 		AliceHealth->SynchronizeHealthFromGAS(0.f, 100.f);
+		TestTrue(TEXT("No reply for fallen Alice"), Controller->GetVictoryExchange().PlayerReply.IsEmpty());
 		TestTrue(TEXT("Fallen Alice cannot speak on victory"), Controller->GetVictoryLine().IsEmpty());
 		Controller->CompanionHealth.Reset();
 
