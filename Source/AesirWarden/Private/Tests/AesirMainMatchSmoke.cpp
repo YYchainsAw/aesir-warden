@@ -615,6 +615,44 @@ private:
 			return Finish(TEXT("The result treatment or default action is unavailable."));
 		}
 
+		if (Stage == EStage::Result && FParse::Param(FCommandLine::Get(), TEXT("AesirAliceReplyProbe")))
+		{
+			UButton* Reply = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_AliceReply")));
+			const auto* Line = Cast<UTextBlock>(Widget->GetWidgetFromName(TEXT("TXT_AliceVictory")));
+			if (Expected != EAesirMatchResult::Victory)
+			{
+				if (Reply && Reply->IsVisible()) return Finish(TEXT("Defeat exposed the victory reply."));
+			}
+			else
+			{
+				if (!Reply || !Reply->IsVisible() || !Line || !Line->IsVisible() || Line->GetText().IsEmpty())
+					return Finish(TEXT("Alice's victory conversation is missing."));
+				const double Now = FPlatformTime::Seconds();
+				if (ReplyPageAt < 0.0) ReplyPageAt = Now;
+				if (Now - ReplyPageAt < 0.9) return true;
+				if (!bCapturedAliceLine)
+				{
+					FScreenshotRequest::RequestScreenshot(TEXT("AliceBeforeReply"), true, false);
+					bCapturedAliceLine = true;
+					return true;
+				}
+				if (Now - ReplyPageAt < 2.0) return true;
+				if (RepliedAt < 0.0)
+				{
+					if (!Reply->GetIsEnabled()) return Finish(TEXT("Alice reply was already disabled."));
+					const FText Before = Line->GetText();
+					Reply->OnClicked.Broadcast();
+					if (Reply->GetIsEnabled() || Line->GetText().IsEmpty() || Before.EqualTo(Line->GetText()))
+						return Finish(TEXT("Alice reply did not update the caption and lock the choice."));
+					RepliedAt = Now;
+					UE_LOG(LogAesirWarden, Display, TEXT("ALICE_REPLY_PROBE_ACCEPTED"));
+					return true;
+				}
+				if (Reply->GetIsEnabled()) return Finish(TEXT("Alice reply was offered twice."));
+				if (Now - RepliedAt < 2.0) return true;
+			}
+		}
+
 		const AAesirBossAIController* BossAI = BossController.Get();
 		if (!BossAI) { return Finish(TEXT("The designated Boss controller disappeared before its result was verified.")); }
 		const UBrainComponent* Brain = BossAI->GetBrainComponent();
@@ -837,6 +875,9 @@ private:
 	float InitialBossHealth = 0.0f;
 	float VerifiedBossDamage = 0.0f;
 	bool bDamageSourceFailed = false;
+	double ReplyPageAt = -1.0;
+	double RepliedAt = -1.0;
+	bool bCapturedAliceLine = false;
 	bool bObservedFallback = false;
 	FString Screenshot;
 	FString BossName;
