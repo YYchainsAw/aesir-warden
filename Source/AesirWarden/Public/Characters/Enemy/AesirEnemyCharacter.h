@@ -97,7 +97,7 @@ private:
 #endif
 	static float ExecutionRecoilTime(int32 Variant, float PlayerDuration);
 	static float ExecutionApproach(float Gap, float CapsuleRadii);
-	void AlignForExecution(ACharacter& Player);
+	void AlignForExecution(ACharacter& Player, int32 PairedVariant = 0);
 	void PlayExecutionFall();
 
 	UPROPERTY(Transient)
@@ -105,6 +105,8 @@ private:
 	TWeakObjectPtr<UAnimMontage> ExecutionFall;
 	FTimerHandle ExecutionFallTimer;
 	float ExecutionFallTime = 0.f;
+	TWeakObjectPtr<UAnimInstance> ExecutionPlayerAnim;
+	uint8 PreviousPlayerRootMode = 0;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly,
 		Category = "Aesir|Abilities",

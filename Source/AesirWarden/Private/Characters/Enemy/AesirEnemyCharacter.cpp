@@ -344,7 +344,7 @@ float AAesirEnemyCharacter::ExecutionApproach(float Gap, float CapsuleRadii)
 	return FMath::Clamp(Gap - FMath::Max(CapsuleRadii + 8.f, 136.f), 0.f, 36.f);
 }
 
-void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player)
+void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVariant)
 {
 	const UCapsuleComponent* Body = GetCapsuleComponent();
 	const UCapsuleComponent* Attacker = Player.GetCapsuleComponent();
@@ -384,6 +384,39 @@ void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player)
 	SetActorRotation((-Direction).Rotation());
 	UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_ALIGN gap=%.1f final=%.1f"),
 		Gap, FVector::Dist2D(Player.GetActorLocation(), Target));
+
+	if (PairedVariant == 0)
+		return;
+
+	// MOVE_None discards extracted root motion. For the two matching takes,
+	// keep the authored travel on the meshes while both capsules stay fixed.
+	// The first lunge travels 81 cm and the body falls 124 cm backwards.
+	// Include margin for the head and only keep this movement on level ground.
+	const FVector From = Player.GetActorLocation();
+	const FVector To = Target + Direction * (PairedVariant == 1 ? 200.f : 32.f);
+	const FVector Foot = Target - FVector::UpVector * Body->GetScaledCapsuleHalfHeight();
+	const auto Corridor = FCollisionShape::MakeCapsule(32.f, 65.f);
+	if (World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Pawn, Corridor, Query) ||
+		World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Visibility, Corridor, Query))
+		return;
+	for (float Fraction : {0.33f, 0.67f, 1.f})
+	{
+		const FVector Point = Foot + (To - Target) * Fraction;
+		FHitResult Ground;
+		if (!World->LineTraceSingleByChannel(Ground, Point + FVector::UpVector * 12.f,
+			Point - FVector::UpVector * 12.f, ECC_Pawn, Query) || Ground.ImpactNormal.Z < 0.95)
+			return;
+	}
+	auto* HeroAnim = Player.GetMesh() ? Player.GetMesh()->GetAnimInstance() : nullptr;
+	auto* BossAnim = GetMesh()->GetAnimInstance();
+	if (HeroAnim && BossAnim)
+	{
+		ExecutionPlayerAnim = HeroAnim;
+		PreviousPlayerRootMode = HeroAnim->RootMotionMode.GetValue();
+		HeroAnim->SetRootMotionMode(ERootMotionMode::NoRootMotionExtraction);
+		BossAnim->SetRootMotionMode(ERootMotionMode::NoRootMotionExtraction);
+		UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_ROOT visual=1 variant=%d"), PairedVariant);
+	}
 }
 
 bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Variant, float PlayerDuration)
@@ -410,7 +443,7 @@ bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Vari
 	ExecutionDeath = LoadReaction(FString::Printf(TEXT("AS_Boss_Target_%02d"), Variant));
 	if (ExecutionDeath)
 	{
-		AlignForExecution(*Player);
+		AlignForExecution(*Player, Variant);
 		ExecutionFallTime = PlayerDuration;
 		UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_BEGIN variant=%d recoil=0.000 death=%s hp=%.1f paired=1"),
 			Variant, *GetNameSafe(ExecutionDeath.Get()), GetGASHealth());
@@ -480,6 +513,12 @@ void AAesirEnemyCharacter::PlayExecutionFall()
 void AAesirEnemyCharacter::FinishExecutionReaction()
 {
 	GetWorldTimerManager().ClearTimer(ExecutionFallTimer);
+	if (auto* HeroAnim = ExecutionPlayerAnim.Get())
+	{
+		HeroAnim->SetRootMotionMode(static_cast<ERootMotionMode::Type>(PreviousPlayerRootMode));
+		ExecutionPlayerAnim.Reset();
+	}
+	// Keep the already-dead boss in the same space as its final held pose.
 	if (!ExecutionDeath || !IsDead() || !GetMesh())
 		return;
 	const auto* Anim = GetMesh()->GetAnimInstance();
