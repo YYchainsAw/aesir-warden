@@ -148,7 +148,13 @@ void UAesirBossPolicyClientComponent::RequestDecision()
 	FString DecisionBaseUrl = ResolveUnmanagedServiceBaseUrl();
 	if (UAesirBossProcessSubsystem* Host = GetProcessHost(); Host && Host->IsEnabled())
 	{
-		if (Host->GetState() == EAesirBossProcessState::Starting) return;
+		// The first decision is due now. Keep warming the game-instance service for
+		// the next attempt, but never leave this encounter waiting or switch it back.
+		if (Host->GetState() == EAesirBossProcessState::Starting)
+		{
+			Controller->ActivateBehaviorTreeFallback(TEXT("local_process_starting_at_decision"));
+			return;
+		}
 		if (!Host->IsReady())
 		{
 			Stop();

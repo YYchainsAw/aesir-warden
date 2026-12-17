@@ -476,6 +476,15 @@ private:
 					{
 						return Finish(TEXT("RLFallback transitioned without a fresh BT fallback episode or still left RL polling running."));
 					}
+					if (auto* Host = World->GetGameInstance()->GetSubsystem<UAesirBossProcessSubsystem>();
+						Host && Host->bHoldReadinessForSmoke)
+					{
+						const double Delay = FPlatformTime::Seconds() - CombatStartedAt;
+						if (Delay > 1.0 || Host->GetState() != EAesirBossProcessState::Starting)
+							return Finish(TEXT("Delayed readiness did not produce prompt BT control during startup."));
+						Host->bHoldReadinessForSmoke = false;
+						UE_LOG(LogAesirWarden, Display, TEXT("MATCH_MAIN_SMOKE_EARLY_BT: elapsed_ms=%.1f"), Delay * 1000.0);
+					}
 					bObservedFallback = true;
 					EpisodeId = Summary.EpisodeId;
 					UE_LOG(LogAesirWarden, Display, TEXT("MATCH_MAIN_SMOKE_FALLBACK: initial_episode=%s fallback_episode=%s"),
@@ -768,7 +777,8 @@ private:
 			const UWidget* Start = Menus.Num() == 1 ? Menus[0]->GetWidgetFromName(TEXT("Btn_Start")) : nullptr;
 			if (!Start || !Start->GetIsEnabled()) { return true; }
 			if (IsCombatRun() && RunCase != TEXT("BTCombat") && bManagedHost &&
-				ManagedHost->GetState() == EAesirBossProcessState::Starting)
+				ManagedHost->GetState() == EAesirBossProcessState::Starting &&
+				!ManagedHost->bHoldReadinessForSmoke)
 			{
 				return true;
 			}
