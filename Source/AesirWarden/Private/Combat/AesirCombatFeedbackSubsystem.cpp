@@ -5,6 +5,7 @@
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -528,10 +529,12 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 	case EAesirCombatImpactType::PerfectGuard:
 		if (IsPlayerActor(Event.Target.Get()) || IsPlayerActor(Event.Attacker.Get()))
 		{
+			const AAesirPlayerCharacter* Player = Cast<AAesirPlayerCharacter>(Event.Target.Get());
+			const bool bCanCounter = Player && Player->HasGuardCounterWindow();
 			OnCombatCallout.Broadcast(
-				LOCTEXT("PerfectGuardCallout", "精准格挡"),
+				bCanCounter ? LOCTEXT("GuardCounterHint", "精准格挡 · 轻击反击") : LOCTEXT("PerfectGuardCallout", "精准格挡"),
 				FLinearColor(1.0f, 0.84f, 0.28f, 1.0f),
-				0.85f);
+				bCanCounter ? 0.75f : 0.85f);
 		}
 		break;
 

@@ -10,6 +10,7 @@
 #include "EnhancedInputComponent.h"
 #include "TimerManager.h"
 #include "GameplayEffect.h"
+#include "GameplayEffectExtension.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Camera/CameraComponent.h"
@@ -348,11 +349,12 @@ bool AAesirPlayerCharacter::IsGASDead() const
 
 bool AAesirPlayerCharacter::HasGuardCounterWindow() const
 {
-	return bEnableGuardCounter &&
+	return bEnableGuardCounter && !IsGASDead() &&
 		AbilitySystemComponent &&
 		AbilitySystemComponent->HasMatchingGameplayTag(
 			AesirGameplayTags::State_GuardCounterWindow) &&
-		GuardCounterTarget.IsValid();
+		GuardCounterTarget.IsValid() &&
+		GetWorld() && GetWorld()->GetTimeSeconds() < GuardCounterDeadline;
 }
 
 bool AAesirPlayerCharacter::TryConsumeGuardCounter(
@@ -430,6 +432,25 @@ void AAesirPlayerCharacter::EndPerfectGuardWindow()
 	}
 }
 
+void AAesirPlayerCharacter::BindGuardCounterEvents()
+{
+	if (!bEnableGuardCounter || !AbilitySystemComponent)
+		return;
+
+	AbilitySystemComponent->GenericGameplayEventCallbacks.FindOrAdd(
+		AesirGameplayTags::Event_Player_Guard_Perfect).AddUObject(
+			this, &AAesirPlayerCharacter::HandlePerfectGuardEvent);
+
+	// Tutorial retry protects both participants before the final weapon sweep.
+	AbilitySystemComponent->RegisterGameplayTagEvent(
+		AesirGameplayTags::State_Invulnerable, EGameplayTagEventType::NewOrRemoved)
+		.AddWeakLambda(this, [this](FGameplayTag, int32 Count)
+		{
+			if (Count > 0 && GuardCounterTarget.IsValid())
+				EndGuardCounterWindow();
+		});
+}
+
 void AAesirPlayerCharacter::HandlePerfectGuardEvent(
 	const FGameplayEventData* Payload)
 {
@@ -443,10 +464,13 @@ void AAesirPlayerCharacter::HandlePerfectGuardEvent(
 		? const_cast<AActor*>(Payload->Instigator.Get())
 		: nullptr;
 
-	if (!AbilitySystemComponent || !IsValid(Attacker))
+	if (!AbilitySystemComponent || !IsValid(Attacker) || Attacker == this ||
+		IsGASDead() || bIsHitStunned || EvadeState != EAesirEvadeState::None ||
+		AbilitySystemComponent->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable))
 		return;
 
 	GuardCounterTarget = Attacker;
+	GuardCounterDeadline = GetWorld()->GetTimeSeconds() + GuardCounterWindowDuration;
 	AbilitySystemComponent->SetLooseGameplayTagCount(
 		AesirGameplayTags::State_GuardCounterWindow,
 		1);
@@ -468,6 +492,7 @@ void AAesirPlayerCharacter::HandlePerfectGuardEvent(
 
 void AAesirPlayerCharacter::EndGuardCounterWindow()
 {
+	GuardCounterDeadline = -1.0;
 	GetWorldTimerManager().ClearTimer(
 		GuardCounterWindowTimerHandle);
 
@@ -505,9 +530,12 @@ void AAesirPlayerCharacter::HandleGASHealthChanged(
 
 	if (HealthComponent && CoreAttributeSet)
 	{
+		AActor* DamageCauser = Data.GEModData
+			? Data.GEModData->EffectSpec.GetContext().GetEffectCauser() : nullptr;
 		HealthComponent->SynchronizeHealthFromGAS(
 			Data.NewValue,
-			CoreAttributeSet->GetMaxHealth());
+			CoreAttributeSet->GetMaxHealth(),
+			DamageCauser);
 	}
 
 	if (!bHealthDecreased)
@@ -551,19 +579,7 @@ void AAesirPlayerCharacter::BeginPlay()
 				this,
 				&AAesirPlayerCharacter::HandleBlockingTagChanged);
 
-		if (bEnableGuardCounter)
-		{
-			AbilitySystemComponent->GenericGameplayEventCallbacks.
-				FindOrAdd(
-					AesirGameplayTags::Event_Player_Guard_Perfect).
-				AddUObject(
-					this,
-					&AAesirPlayerCharacter::HandlePerfectGuardEvent);
-		}
-		else
-		{
-			EndGuardCounterWindow();
-		}
+		BindGuardCounterEvents();
 
 		AbilitySystemComponent->
 			GetGameplayAttributeValueChangeDelegate(
@@ -1047,7 +1063,7 @@ void AAesirPlayerCharacter::HandleLightAttackInput()
 	
 	if (CombatComponent)
 	{
-		AActor* AttackTarget = ResolveAttackAssistTarget();
+		AActor* AttackTarget = HasGuardCounterWindow() ? GuardCounterTarget.Get() : ResolveAttackAssistTarget();
 
 		AttackAssistTarget = AttackTarget;
 		AttackFacingAssistTimeRemaining =
@@ -1068,6 +1084,7 @@ void AAesirPlayerCharacter::HandleHeavyAttackInput()
 	if (IsGASDead())
 		return;
 
+	EndGuardCounterWindow();
 	if (bIsHitStunned || EvadeState != EAesirEvadeState::None)
 	{
 		BufferPlayerAction(EAesirBufferedPlayerAction::HeavyAttack);
@@ -1366,6 +1383,7 @@ void AAesirPlayerCharacter::RequestEvade(EAesirEvadeDirection Direction)
 	if (!World || EvadeState == EAesirEvadeState::Rolling)
 		return;
 
+	EndGuardCounterWindow();
 	const bool bAttacking = CombatComponent && CombatComponent->IsAttacking();
 	if (bIsHitStunned || (bAttacking && !CombatComponent->CanCancelRecovery()))
 	{
@@ -1615,6 +1633,7 @@ void AAesirPlayerCharacter::StopActiveHitReactMontage(float BlendOutTime)
 
 void AAesirPlayerCharacter::HandleHitReceived(FVector HitLocation, AActor* DamageCauser, bool bFatalHit)
 {
+	EndGuardCounterWindow();
 	if (bFatalHit)
 		return;
 
@@ -1662,8 +1681,13 @@ void AAesirPlayerCharacter::HandleHitReceived(FVector HitLocation, AActor* Damag
 	}
 
 	UAnimMontage* HitReactMontage = ResolveHitReactMontage(HitLocation, DamageCauser);
+	const UAesirCombatComponent* SourceCombat = IsValid(DamageCauser)
+		? DamageCauser->FindComponentByClass<UAesirCombatComponent>() : nullptr;
+	const bool bHeavyImpact = SourceCombat && (SourceCombat->GetCurrentAttackType() == EAesirAttackType::Heavy ||
+		SourceCombat->GetCurrentAttackType() == EAesirAttackType::UnblockableArea);
+	const float ReactionRate = HitReactMontagePlayRate * (bHeavyImpact ? 0.85f : 1.0f);
 	if (AnimInstance && HitReactMontage &&
-		AnimInstance->Montage_Play(HitReactMontage, HitReactMontagePlayRate) > 0.0f)
+		AnimInstance->Montage_Play(HitReactMontage, ReactionRate) > 0.0f)
 	{
 		ActiveHitReactMontage = HitReactMontage;
 	}

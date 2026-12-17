@@ -143,6 +143,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAesirHitReactDirectionalSelectionTest;
 	friend class FAesirBufferedEvadeDirectionTest;
+	friend class FAesirGuardCounterTest;
 #endif
 
 	enum class EAesirBufferedPlayerAction : uint8
@@ -197,6 +198,7 @@ private:
 	void HandleBlockingTagChanged(FGameplayTag Tag, int32 NewCount);
 	void EndPerfectGuardWindow();
 	void HandlePerfectGuardEvent(const FGameplayEventData* Payload);
+	void BindGuardCounterEvents();
 	void EndGuardCounterWindow();
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Abilities|Initialization")
@@ -213,7 +215,7 @@ private:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Abilities|Guard Counter",
 		meta = (AllowPrivateAccess = "true"))
-	bool bEnableGuardCounter = false;
+	bool bEnableGuardCounter = true;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Abilities|Guard Counter",
 		meta = (ClampMin = "0.1", ClampMax = "2.0"))
@@ -457,6 +459,7 @@ private:
 	FTimerHandle HitStunTimerHandle;
 	FTimerHandle PerfectGuardWindowTimerHandle;
 	FTimerHandle GuardCounterWindowTimerHandle;
+	double GuardCounterDeadline = -1.0;
 	TWeakObjectPtr<AActor> GuardCounterTarget;
 	bool bIsHitStunned = false;
 

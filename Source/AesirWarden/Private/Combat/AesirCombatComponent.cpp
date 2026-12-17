@@ -2,6 +2,7 @@
 
 #include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "AbilitySystemBlueprintLibrary.h"
@@ -361,6 +362,10 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	bool& bOutHitNegated)
 {
 	bOutHitNegated = false;
+	const bool bCounterContact = PendingGuardCounterTarget.IsValid() &&
+		PendingGuardCounterTarget.Get() == TargetActor;
+	if (bCounterContact)
+		PendingGuardCounterTarget.Reset();
 	if (const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
 		Mode && Mode->GetMatchResult() != EAesirMatchResult::None) return true;
 
@@ -469,6 +474,22 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 			GetGuardInteractionName(GuardInteraction),
 			GetPerfectGuardReactionName(Reaction));
 		return true;
+	}
+
+	// The standard opener supplies the real contact frame. Replace its damage
+	// for the parried enemy only, without depending on a CounterImpact notify.
+	if (bCounterContact && !bIsBlocking && CoreAttributes && CoreAttributes->GetHealth() > 0.0f)
+	{
+		const float Before = CoreAttributes->GetHealth();
+		if (ApplyGuardCounterHit(TargetActor, FMath::Max(HeavyAttackDamage, LightAttackDamage * 2.0f)))
+		{
+			if (CoreAttributes->GetHealth() < Before)
+			{
+				UE_LOG(LogTemp, Display, TEXT("PLAYER_GUARD_COUNTER_HIT target=%s health=%.1f->%.1f"),
+					*GetNameSafe(TargetActor), Before, CoreAttributes->GetHealth());
+			}
+			return true;
+		}
 	}
 
 	float ResolvedGuardPressure = FMath::Max(
@@ -721,6 +742,7 @@ void UAesirCombatComponent::ClearBufferedAttack()
 
 void UAesirCombatComponent::CancelAttack(float BlendOutTime)
 {
+	PendingGuardCounterTarget.Reset();
 	if (UAnimInstance* AnimInstance = GetOwnerAnimInstance())
 	{
 		if (UAnimMontage* CurrentMontage = GetCurrentMontage();
@@ -1025,6 +1047,18 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 		return;
 	}
 
+	PendingGuardCounterTarget.Reset();
+	if (AttackType == EAesirAttackType::Light && ComboIndex == 0)
+	{
+		AAesirPlayerCharacter* Player = Cast<AAesirPlayerCharacter>(GetOwner());
+		AActor* Target = nullptr;
+		if (Player && Player->HasGuardCounterWindow() && Player->TryConsumeGuardCounter(Target))
+		{
+			PendingGuardCounterTarget = Target;
+			UE_LOG(LogTemp, Display, TEXT("PLAYER_GUARD_COUNTER_START target=%s"), *GetNameSafe(Target));
+		}
+	}
+
 	BeginAttackTelegraph(AttackType);
 	
 	if (!bWasAttacking)
@@ -1222,6 +1256,7 @@ void UAesirCombatComponent::ResetCombo()
 
 	EndAttackTelegraph();
 	EndAttackTrace();
+	PendingGuardCounterTarget.Reset();
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(RecoveryCancelTimerHandle);

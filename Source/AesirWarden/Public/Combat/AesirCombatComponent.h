@@ -117,6 +117,7 @@ private:
 	friend class FAesirCrossComboAndBufferTTLTest;
 	friend class FAesirHeavyOpenerBufferTest;
 	friend class FAesirRecoveryCancelGatingTest;
+	friend class FAesirGuardCounterTest;
 #endif
 
 	UAnimInstance* GetOwnerAnimInstance() const;
@@ -320,6 +321,7 @@ private:
 	bool bDrawDebugWeaponTrace = false;
 
 	TSet<TWeakObjectPtr<AActor>> HitActorsThisAttack;
+	TWeakObjectPtr<AActor> PendingGuardCounterTarget;
 
 	FVector PreviousTraceStart = FVector::ZeroVector;
 	FVector PreviousTraceEnd = FVector::ZeroVector;

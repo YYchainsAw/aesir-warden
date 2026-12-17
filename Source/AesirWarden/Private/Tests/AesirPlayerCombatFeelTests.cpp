@@ -1,6 +1,11 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Abilities/AesirAbilitySystemComponent.h"
+#include "Abilities/AesirAttributeSet.h"
+#include "Abilities/GameplayAbilityTypes.h"
+#include "GameplayEffect.h"
+#include "Tags/AesirGameplayTags.h"
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
@@ -380,6 +385,95 @@ bool FAesirBufferedEvadeDirectionTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("The dash starts"), Player->IsEvading());
 	TestEqual(TEXT("The dash retains the original input"), Player->ActiveEvadeDirection, EAesirEvadeDirection::Right);
 	TestFalse(TEXT("One tap causes one dash"), Player->TryConsumeBufferedPlayerAction());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirGuardCounterTest,
+	"Aesir.Player.CombatFeel.GuardCounter",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirGuardCounterTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	if (!TestNotNull(TEXT("Animation fixture"), Fixture.SpawnCombatComponent()) ||
+		!TestNotNull(TEXT("Animation instance"), Fixture.AnimInstance))
+		return false;
+
+	auto SpawnFighter = [&Fixture](double X)
+	{
+		AAesirPlayerCharacter* Fighter = Fixture.World->SpawnActor<AAesirPlayerCharacter>(
+			FVector(X, 0.0, 0.0), FRotator::ZeroRotator);
+		if (Fighter)
+		{
+			Fighter->AbilitySystemComponent->InitAbilityActorInfo(Fighter, Fighter);
+			Fighter->AbilitySystemComponent->AddAttributeSetSubobject(Fighter->CoreAttributeSet.Get());
+			Fighter->HealthComponent->SynchronizeHealthFromGAS(Fighter->GetGASHealth(), Fighter->GetGASMaxHealth());
+		}
+		return Fighter;
+	};
+	AAesirPlayerCharacter* Player = SpawnFighter(500.0);
+	AAesirPlayerCharacter* Opponent = SpawnFighter(1000.0);
+	if (!TestNotNull(TEXT("Player"), Player) || !TestNotNull(TEXT("Opponent"), Opponent))
+		return false;
+	Player->GetMesh()->SetSkeletalMesh(Fixture.AnimInstance->GetSkelMeshComponent()->GetSkeletalMeshAsset());
+	Player->GetMesh()->SetAnimInstanceClass(UAnimInstance::StaticClass());
+	Player->GetMesh()->InitAnim(true);
+	Player->BindGuardCounterEvents();
+	UAesirCombatComponent* Combat = Player->CombatComponent;
+	Combat->LightAttackMontages = {Fixture.MakeAttackMontage()};
+	Combat->GameplayDamageEffect = LoadClass<UGameplayEffect>(nullptr,
+		TEXT("/Game/Aesir/Abilities/Effects/Damage/GE_Damage_NormalAttack.GE_Damage_NormalAttack_C"));
+	if (!TestNotNull(TEXT("Damage effect"), Combat->GameplayDamageEffect.Get()))
+		return false;
+
+	auto Parry = [Player, Opponent]()
+	{
+		FGameplayEventData Event;
+		Event.EventTag = AesirGameplayTags::Event_Player_Guard_Perfect;
+		Event.Instigator = Opponent;
+		Event.Target = Player;
+		Player->AbilitySystemComponent->HandleGameplayEvent(Event.EventTag, &Event);
+	};
+	Parry();
+	TestTrue(TEXT("Perfect guard opens the counter window"), Player->HasGuardCounterWindow());
+	Player->HandleGuardReleased();
+	TestTrue(TEXT("Releasing guard does not discard the opportunity"), Player->HasGuardCounterWindow());
+	// WorldSettings clamps long frame deltas. Cross the deadline in small ticks.
+	const double Deadline = Fixture.World->GetTimeSeconds() + Player->GuardCounterWindowDuration;
+	for (int32 Frame = 0; Frame < 120 && Fixture.World->GetTimeSeconds() <= Deadline; ++Frame)
+		Fixture.AdvanceWorldTime(1.0f / 60.0f);
+	TestTrue(TEXT("The fixture progressed beyond the counter deadline"), Fixture.World->GetTimeSeconds() > Deadline);
+	AActor* ExpiredTarget = nullptr;
+	TestFalse(TEXT("An expired counter cannot be consumed"), Player->TryConsumeGuardCounter(ExpiredTarget));
+	Parry();
+	Player->AbilitySystemComponent->AddLooseGameplayTag(AesirGameplayTags::State_Invulnerable);
+	Player->AbilitySystemComponent->RemoveLooseGameplayTag(AesirGameplayTags::State_Invulnerable);
+	TestFalse(TEXT("Lesson reset clears the old window"), Player->HasGuardCounterWindow());
+
+	Parry();
+	Player->DoLightAttack();
+	TestFalse(TEXT("A light opener consumes the window"), Player->HasGuardCounterWindow());
+	TestTrue(TEXT("Only the parried actor is marked"), Combat->PendingGuardCounterTarget.Get() == Opponent);
+	Combat->CancelAttack(0.0f);
+	TestFalse(TEXT("Interrupted counter cannot spill into the next swing"), Combat->PendingGuardCounterTarget.IsValid());
+
+	Parry();
+	Player->DoLightAttack();
+	auto Strike = [Combat, Opponent]()
+	{
+		bool bNegated = false;
+		Combat->TryApplyGameplayDamage(Opponent, Combat->LightAttackDamage, 0.0f,
+			EAesirGuardInteraction::Blockable, Opponent->GetActorLocation(), FVector::UpVector, bNegated);
+	};
+	const float Initial = Opponent->GetGASHealth();
+	Strike();
+	const float AfterCounter = Opponent->GetGASHealth();
+	TestEqual(TEXT("The counter replaces the normal hit"), Initial - AfterCounter,
+		FMath::Max(Combat->HeavyAttackDamage, Combat->LightAttackDamage * 2.0f));
+	Strike();
+	TestEqual(TEXT("Another contact only deals ordinary damage"), AfterCounter - Opponent->GetGASHealth(),
+		Combat->LightAttackDamage);
 	return true;
 }
 

@@ -10,14 +10,19 @@
 #include "AI/Boss/AesirBossAIController.h"
 #include "AI/Boss/AesirBossPolicyClientComponent.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "AnimNotifies/AnimNotify_PlayMontageNotify.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "BrainComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
+#include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/TextBlock.h"
 #include "Containers/Ticker.h"
 #include "CoreGlobals.h"
@@ -416,6 +421,21 @@ private:
 				}
 			}
 			InitialPolicySource = StartedSource;
+			// Optional fixtures are isolated from the standard policy comparison runs.
+			if (RunCase == TEXT("BTCombat") || RunCase == TEXT("RLCombat"))
+			{
+				bProbeCounter = FParse::Param(FCommandLine::Get(), TEXT("AesirCounterProbe"));
+				bProbeHalfHealth = FParse::Param(FCommandLine::Get(), TEXT("AesirHalfHealthProbe"));
+				if (bProbeHalfHealth)
+				{
+					auto* BossASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss);
+					const float Half = InitialBossHealth * 0.5f;
+					BossASC->SetNumericAttributeBase(HealthAttribute, Half);
+					if (!FMath::IsNearlyEqual(BossASC->GetNumericAttribute(HealthAttribute), Half))
+						return Finish(TEXT("Could not set up the half-health encounter."));
+					UE_LOG(LogAesirWarden, Display, TEXT("BOSS_HALF_HEALTH_FIXTURE: hp=%.1f"), Half);
+				}
+			}
 			CombatStartedAt = FPlatformTime::Seconds();
 			if (IsSparRun())
 			{
@@ -444,10 +464,60 @@ private:
 		return true;
 	}
 
+	// Exercise the real guard and light inputs against the first heavy attack.
+	// Read the montage notify so this also works if its windup changes.
+	void ProbeCounter(AAesirPlayerCharacter& Player, const ACharacter& Boss, float BossHP)
+	{
+		if (bCounterHit) return;
+		if (!bGuardPressed)
+		{
+			const auto* Combat = Boss.FindComponentByClass<UAesirCombatComponent>();
+			if (!Combat || Combat->GetCurrentAttackType() != EAesirAttackType::Heavy) return;
+			UAnimInstance* Anim = Boss.GetMesh()->GetAnimInstance();
+			const auto* Instance = Anim ? Anim->GetActiveMontageInstance() : nullptr;
+			if (!Instance || !Instance->Montage) return;
+			for (const auto& Event : Instance->Montage->Notifies)
+			{
+				const auto* Window = Cast<UAnimNotify_PlayMontageNotifyWindow>(Event.NotifyStateClass.Get());
+				if (!Window || Window->GetNotifyName() != TEXT("AttackWindow")) continue;
+				const float Lead = Event.GetTriggerTime() - Instance->GetPosition();
+				if (Lead > 0.f && Lead <= 0.12f)
+				{
+					bGuardPressed = true;
+					Player.HandleGuardPressed();
+					UE_LOG(LogAesirWarden, Display, TEXT("COUNTER_PROBE_GUARD: lead=%.3f"), Lead);
+				}
+				return;
+			}
+		}
+		else if (!bCounterPressed && Player.HasGuardCounterWindow())
+		{
+			if (ParriedAt < 0.0)
+			{
+				ParriedAt = World->GetTimeSeconds();
+				FScreenshotRequest::RequestScreenshot(TEXT("GuardCounter"), true, false);
+			}
+			if (World->GetTimeSeconds() - ParriedAt < 0.24) return;
+			CounterStartHP = BossHP;
+			bCounterPressed = true;
+			Player.DoLightAttack();
+			Player.HandleGuardReleased();
+			bWindowConsumed = !Player.HasGuardCounterWindow();
+			CounterStartTime = World->GetTimeSeconds();
+		}
+		else if (bCounterPressed && bWindowConsumed && World->GetTimeSeconds() - CounterStartTime < 1.0 &&
+			BossHP < CounterStartHP && !Player.HasGuardCounterWindow())
+		{
+			bCounterHit = true;
+			UE_LOG(LogAesirWarden, Display, TEXT("COUNTER_PROBE_CONTACT: hp=%.1f->%.1f window=consumed"), CounterStartHP, BossHP);
+		}
+	}
+
 	bool ObserveCombat(AAesirCombatPrototypeGameMode* GameMode, AAesirCombatPrototypePlayerController* Controller)
 	{
 		if (GameMode->GetMatchResult() != EAesirMatchResult::None)
 		{
+			if (bProbeCounter && !bCounterHit) return Finish(TEXT("Guard followed by light did not land a counter."));
 			SparringPlayer.ReleaseGuard();
 			Stage = EStage::Result;
 			return VerifyResult(GameMode, Controller);
@@ -463,6 +533,20 @@ private:
 			Director->GetFlowState() != EAesirLevelFlowState::BossCombat)
 		{
 			return Finish(TEXT("The live encounter lost a fighter, telemetry or its combat phase."));
+		}
+		if (bProbeCounter)
+		{
+			ProbeCounter(*CastChecked<AAesirPlayerCharacter>(Controller->GetPawn()),
+				*CastChecked<ACharacter>(Boss), BossHealth->GetCurrentHealth());
+		}
+		if (bProbeHalfHealth && PlayerHealth->GetCurrentHealth() > 0.f && PlayerHealth->GetCurrentHealth() <= InitialPlayerHealth * 0.30f)
+		{
+			if (LowHealthAt < 0.0) LowHealthAt = World->GetTimeSeconds();
+			if (World->GetTimeSeconds() - LowHealthAt > 0.35)
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("PhaseTwo"), true, false);
+				bProbeHalfHealth = false;
+			}
 		}
 		const FAesirBossEpisodeSummary Summary = Telemetry->GetEpisodeSummary();
 		const bool bBrainRunning = BossAI->GetBrainComponent() && BossAI->GetBrainComponent()->IsRunning();
@@ -641,6 +725,12 @@ private:
 
 		// Let Slate consume the focus request after the result page is attached.
 		if (!Retry->HasUserFocus(Controller)) { return true; }
+		// Let the result fade-in finish before capturing the buttons and companion line.
+		if (Stage == EStage::Result && FParse::Param(FCommandLine::Get(), TEXT("AesirResultCapture")))
+		{
+			if (FocusedAt < 0.0) FocusedAt = FPlatformTime::Seconds();
+			if (FPlatformTime::Seconds() - FocusedAt < 0.8) return true;
+		}
 		if (Stage == EStage::Result)
 		{
 			if (IsCombatRun())
@@ -836,6 +926,17 @@ private:
 	float InitialPlayerHealth = 0.0f;
 	float InitialBossHealth = 0.0f;
 	float VerifiedBossDamage = 0.0f;
+	bool bProbeCounter = false;
+	bool bProbeHalfHealth = false;
+	double FocusedAt = -1.0;
+	double LowHealthAt = -1.0;
+	double ParriedAt = -1.0;
+	bool bGuardPressed = false;
+	bool bCounterPressed = false;
+	bool bWindowConsumed = false;
+	bool bCounterHit = false;
+	float CounterStartHP = 0.f;
+	double CounterStartTime = 0.0;
 	bool bDamageSourceFailed = false;
 	bool bObservedFallback = false;
 	FString Screenshot;
