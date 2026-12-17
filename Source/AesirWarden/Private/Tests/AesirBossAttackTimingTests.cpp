@@ -80,8 +80,8 @@ bool FAesirBossBladeTest::RunTest(const FString& Parameters)
 		const bool bInstalled = FPackageName::DoesPackageExist(Package);
 		const FString Fallback = bLight ? TEXT("A_GreatSwordCombatAnimationV1_AttackCombo1_IP")
 			: TEXT("A_GreatSwordCombatAnimationV1_AttackCombo8_IP");
-		const FString TestName = bInstalled ? Asset : Fallback;
-		const FString SequencePath = Root + TEXT("Attack/") + TestName + TEXT(".") + TestName;
+		const FString ClipName = bInstalled ? Asset : Fallback;
+		const FString SequencePath = Root + TEXT("Attack/") + ClipName + TEXT(".") + ClipName;
 		auto* Sequence = LoadObject<UAnimSequence>(nullptr, *SequencePath);
 		if (!TestNotNull(TEXT("Great sword clip"), Sequence)) continue;
 		const float Start = bLight ? ReversalWindowStart : CleaveWindowStart;
@@ -92,7 +92,7 @@ bool FAesirBossBladeTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("One swing only"), Montage->Notifies.Num(), 1);
 		TestTrue(TEXT("Aligned attack start"), FMath::IsNearlyEqual(FirstWindowPosition(*Montage), Start));
 		TestTrue(TEXT("Aligned attack end"), FMath::IsNearlyEqual(LastWindowEnd(*Montage), End));
-		AddInfo(FString::Printf(TEXT("%s window %.3f to %.3f of %.3f"), *TestName, Start, End, Montage->GetPlayLength()));
+		AddInfo(FString::Printf(TEXT("%s window %.3f to %.3f of %.3f"), *ClipName, Start, End, Montage->GetPlayLength()));
 	}
 	return true;
 }

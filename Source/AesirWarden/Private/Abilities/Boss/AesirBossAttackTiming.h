@@ -8,10 +8,10 @@ class UAnimSequence;
 
 namespace AesirBossAttackTiming
 {
-	inline constexpr float ReversalWindowStart = 0.52f;
-	inline constexpr float ReversalWindowEnd = 0.76f;
-	inline constexpr float CleaveWindowStart = 0.86f;
-	inline constexpr float CleaveWindowEnd = 1.14f;
+	inline constexpr float ReversalWindowStart = 0.47f;
+	inline constexpr float ReversalWindowEnd = 0.66f;
+	inline constexpr float CleaveWindowStart = 0.77f;
+	inline constexpr float CleaveWindowEnd = 0.99f;
 	inline constexpr float ComboPause = 0.35f;
 	inline constexpr float ComboCooldown = 7.0f;
 	inline constexpr float PhaseLockLead = 0.28f;
