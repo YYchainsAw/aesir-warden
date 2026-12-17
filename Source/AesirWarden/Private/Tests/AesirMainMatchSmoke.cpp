@@ -15,6 +15,8 @@
 #include "AnimNotifies/AnimNotify_PlayMontageNotify.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "BrainComponent.h"
+#include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Tests/AesirCompanionSmokeHelpers.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
@@ -263,7 +265,7 @@ private:
 			}
 			const FVector Forward = Boss->GetActorForwardVector().GetSafeNormal2D();
 			bool bPlaced = false;
-			float PlacementDistance = 180.0f;
+			float PlacementDistance = FParse::Param(FCommandLine::Get(), TEXT("AesirExecutionProbe")) ? 145.f : 180.f;
 			if (IsSparRun())
 			{
 				bPlaced = AesirMainSparring::PlacePlayer(Player, BossCharacter, PlacementDistance);
@@ -342,6 +344,22 @@ private:
 				return Finish(TEXT("The combat placement changed the fighters' initial GAS health."));
 			}
 			ObservedPlayerASC = ASC;
+			// Direct combat fixtures bypass the arena gate which normally moves both fighters.
+			if (FParse::Param(FCommandLine::Get(), TEXT("AesirTeamProbe")))
+			{
+				bool bPlacedAlice = false;
+				for (TActorIterator<AAesirCompanionCharacter> It(World.Get()); It; ++It)
+				{
+					if (It->GetCompanionId() != FName(TEXT("companion.alice")) || !It->GetController()) continue;
+					FVector Spawn;
+					bPlacedAlice = AesirCompanionSmoke::FindNavLocationAround(World.Get(), Boss->GetActorLocation(),
+						420.f, 510.f, Boss->GetActorRightVector(), It->GetCapsuleComponent()->GetScaledCapsuleHalfHeight(),
+						{*It, Boss, Player}, Spawn) && It->TeleportTo(Spawn, (Boss->GetActorLocation() - Spawn).Rotation());
+					break;
+				}
+				if (!bPlacedAlice) return Finish(TEXT("Failed to place Alice near the encounter."));
+				UE_LOG(LogAesirWarden, Display, TEXT("TEAM_PROBE_READY: placed Alice near Boss"));
+			}
 			DamageSourceHandle = ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetDamageAttribute())
 				.AddSP(AsShared(), &FRun::ObserveDamageSource);
 			HealthSourceHandle = ASC->GetGameplayAttributeValueChangeDelegate(HealthAttribute)
@@ -426,6 +444,15 @@ private:
 			{
 				bProbeCounter = FParse::Param(FCommandLine::Get(), TEXT("AesirCounterProbe"));
 				bProbeHalfHealth = FParse::Param(FCommandLine::Get(), TEXT("AesirHalfHealthProbe"));
+				bProbeEvade = FParse::Param(FCommandLine::Get(), TEXT("AesirEvadeProbe"));
+				bProbeExecution = FParse::Param(FCommandLine::Get(), TEXT("AesirExecutionProbe"));
+				if (int(bProbeCounter) + int(bProbeHalfHealth) + int(bProbeEvade) + int(bProbeExecution) > 1)
+					return Finish(TEXT("Use one encounter fixture per run."));
+				if (bProbeExecution)
+				{
+					ExecutionFraction = FParse::Param(FCommandLine::Get(), TEXT("AesirExecutionAlternate")) ? 0.12f : 0.15f;
+					Expected = EAesirMatchResult::Victory;
+				}
 				if (bProbeHalfHealth)
 				{
 					auto* BossASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss);
@@ -464,12 +491,13 @@ private:
 		return true;
 	}
 
-	// Exercise the real guard and light inputs against the first heavy attack.
+	// Exercise guard or forward evade followed by light against the first heavy attack.
 	// Read the montage notify so this also works if its windup changes.
 	void ProbeCounter(AAesirPlayerCharacter& Player, const ACharacter& Boss, float BossHP)
 	{
 		if (bCounterHit) return;
-		if (!bGuardPressed)
+		const bool bReady = bProbeEvade ? Player.HasEvadeCounterWindow() : Player.HasGuardCounterWindow();
+		if (!bDefensePressed)
 		{
 			const auto* Combat = Boss.FindComponentByClass<UAesirCombatComponent>();
 			if (!Combat || Combat->GetCurrentAttackType() != EAesirAttackType::Heavy) return;
@@ -481,32 +509,40 @@ private:
 				const auto* Window = Cast<UAnimNotify_PlayMontageNotifyWindow>(Event.NotifyStateClass.Get());
 				if (!Window || Window->GetNotifyName() != TEXT("AttackWindow")) continue;
 				const float Lead = Event.GetTriggerTime() - Instance->GetPosition();
-				if (Lead > 0.f && Lead <= 0.12f)
+				if (Lead > 0.f && Lead <= (bProbeEvade ? 0.09f : 0.12f))
 				{
-					bGuardPressed = true;
-					Player.HandleGuardPressed();
-					UE_LOG(LogAesirWarden, Display, TEXT("COUNTER_PROBE_GUARD: lead=%.3f"), Lead);
+					bDefensePressed = true;
+					if (bProbeEvade)
+					{
+						Player.AddMovementInput(Player.GetActorForwardVector(), 1.f, true);
+						Player.DoEvade();
+						UE_LOG(LogAesirWarden, Display, TEXT("COUNTER_PROBE_EVADE: lead=%.3f"), Lead);
+					}
+					else
+					{
+						Player.HandleGuardPressed();
+						UE_LOG(LogAesirWarden, Display, TEXT("COUNTER_PROBE_GUARD: lead=%.3f"), Lead);
+					}
 				}
 				return;
 			}
 		}
-		else if (!bCounterPressed && Player.HasGuardCounterWindow())
+		else if (!bCounterPressed && bReady)
 		{
-			if (ParriedAt < 0.0)
+			if (CounterReadyAt < 0.0)
 			{
-				ParriedAt = World->GetTimeSeconds();
-				FScreenshotRequest::RequestScreenshot(TEXT("GuardCounter"), true, false);
+				CounterReadyAt = World->GetTimeSeconds();
+				FScreenshotRequest::RequestScreenshot(bProbeEvade ? TEXT("EvadeCounter") : TEXT("GuardCounter"), true, false);
 			}
-			if (World->GetTimeSeconds() - ParriedAt < 0.24) return;
+			if (World->GetTimeSeconds() - CounterReadyAt < (bProbeEvade ? 0.1 : 0.24)) return;
 			CounterStartHP = BossHP;
 			bCounterPressed = true;
 			Player.DoLightAttack();
-			Player.HandleGuardReleased();
-			bWindowConsumed = !Player.HasGuardCounterWindow();
+			if (!bProbeEvade) Player.HandleGuardReleased();
 			CounterStartTime = World->GetTimeSeconds();
 		}
-		else if (bCounterPressed && bWindowConsumed && World->GetTimeSeconds() - CounterStartTime < 1.0 &&
-			BossHP < CounterStartHP && !Player.HasGuardCounterWindow())
+		else if (bCounterPressed && !bReady && World->GetTimeSeconds() - CounterStartTime < 1.0 &&
+			BossHP < CounterStartHP)
 		{
 			bCounterHit = true;
 			UE_LOG(LogAesirWarden, Display, TEXT("COUNTER_PROBE_CONTACT: hp=%.1f->%.1f window=consumed"), CounterStartHP, BossHP);
@@ -517,7 +553,10 @@ private:
 	{
 		if (GameMode->GetMatchResult() != EAesirMatchResult::None)
 		{
-			if (bProbeCounter && !bCounterHit) return Finish(TEXT("Guard followed by light did not land a counter."));
+			if ((bProbeCounter || bProbeEvade) && !bCounterHit)
+				return Finish(TEXT("Defense followed by light did not land a counter."));
+			if (bProbeExecution && !bExecutionPressed)
+				return Finish(TEXT("Fight ended before heavy input."));
 			SparringPlayer.ReleaseGuard();
 			Stage = EStage::Result;
 			return VerifyResult(GameMode, Controller);
@@ -534,7 +573,26 @@ private:
 		{
 			return Finish(TEXT("The live encounter lost a fighter, telemetry or its combat phase."));
 		}
-		if (bProbeCounter)
+		if (bProbeExecution && ExecutionReadyAt < 0.0 && Telemetry->GetEpisodeSummary().AcceptedActionCount > 0)
+		{
+			// Reproduce an opening after a stagger. A single real heavy hit must finish the encounter.
+			auto* BossASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GameMode->GetMatchBoss());
+			auto* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
+			if (!BossASC || !Combat) return Finish(TEXT("Missing execution target components."));
+			Combat->ApplyCounterStagger(1.2f);
+			BossASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), InitialBossHealth * ExecutionFraction);
+			ExecutionReadyAt = World->GetTimeSeconds();
+			UE_LOG(LogAesirWarden, Display, TEXT("EXECUTION_PROBE_READY: hp=%.1f"), BossHealth->GetCurrentHealth());
+		}
+		if (bProbeExecution && !bExecutionPressed && ExecutionReadyAt >= 0.0 && World->GetTimeSeconds() - ExecutionReadyAt >= 0.25)
+		{
+			if (!FMath::IsNearlyEqual(BossHealth->GetCurrentHealth(), InitialBossHealth * ExecutionFraction))
+				return Finish(TEXT("Boss took damage before execution input."));
+			bExecutionPressed = true;
+			CastChecked<AAesirPlayerCharacter>(Controller->GetPawn())->DoHeavyAttack();
+			UE_LOG(LogAesirWarden, Display, TEXT("EXECUTION_PROBE_HEAVY: hp=%.1f"), BossHealth->GetCurrentHealth());
+		}
+		if (bProbeCounter || bProbeEvade)
 		{
 			ProbeCounter(*CastChecked<AAesirPlayerCharacter>(Controller->GetPawn()),
 				*CastChecked<ACharacter>(Boss), BossHealth->GetCurrentHealth());
@@ -655,6 +713,18 @@ private:
 
 	bool VerifyResult(AAesirCombatPrototypeGameMode* GameMode, AAesirCombatPrototypePlayerController* Controller)
 	{
+		if (GameMode->IsPresentingExecution())
+		{
+			if (ResultEvents != 0) return Finish(TEXT("Results appeared before the execution ended."));
+			if (ExecutionStartedAt < 0.0) ExecutionStartedAt = World->GetTimeSeconds();
+			if (bProbeExecution && !bCapturedExecution && World->GetTimeSeconds() - ExecutionStartedAt >= 0.65)
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("Execution"), true, false);
+				bCapturedExecution = true;
+			}
+			return true;
+		}
+		if (bProbeExecution && !bCapturedExecution) return Finish(TEXT("Missing execution presentation."));
 		if (GameMode->GetMatchResult() == EAesirMatchResult::None) { return true; }
 		SparringPlayer.ReleaseGuard();
 		if (IsSparRun() && Expected == EAesirMatchResult::None)
@@ -930,10 +1000,16 @@ private:
 	bool bProbeHalfHealth = false;
 	double FocusedAt = -1.0;
 	double LowHealthAt = -1.0;
-	double ParriedAt = -1.0;
-	bool bGuardPressed = false;
+	double CounterReadyAt = -1.0;
+	bool bDefensePressed = false;
 	bool bCounterPressed = false;
-	bool bWindowConsumed = false;
+	bool bProbeEvade = false;
+	bool bProbeExecution = false;
+	bool bExecutionPressed = false;
+	float ExecutionFraction = 0.15f;
+	double ExecutionStartedAt = -1.0;
+	bool bCapturedExecution = false;
+	double ExecutionReadyAt = -1.0;
 	bool bCounterHit = false;
 	float CounterStartHP = 0.f;
 	double CounterStartTime = 0.0;
