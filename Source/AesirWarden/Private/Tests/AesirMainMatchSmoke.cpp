@@ -717,6 +717,11 @@ private:
 		{
 			if (ResultEvents != 0) return Finish(TEXT("Results appeared before the execution ended."));
 			if (ExecutionStartedAt < 0.0) ExecutionStartedAt = World->GetTimeSeconds();
+			if (bProbeExecution && !bCapturedFall && World->GetTimeSeconds() - ExecutionStartedAt >= 1.50)
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("ExecutionFall"), true, false);
+				bCapturedFall = true;
+			}
 			if (bProbeExecution && !bCapturedExecution && World->GetTimeSeconds() - ExecutionStartedAt >= 0.65)
 			{
 				FScreenshotRequest::RequestScreenshot(TEXT("Execution"), true, false);
@@ -1008,6 +1013,7 @@ private:
 	bool bExecutionPressed = false;
 	float ExecutionFraction = 0.15f;
 	double ExecutionStartedAt = -1.0;
+	bool bCapturedFall = false;
 	bool bCapturedExecution = false;
 	double ExecutionReadyAt = -1.0;
 	bool bCounterHit = false;

@@ -267,6 +267,11 @@ void AAesirCombatPrototypeGameMode::FinishCombat(EAesirMatchResult NewResult)
 		if (UAnimMontage* Montage = Combat ? Combat->PlayConfirmedExecution(Variant) : nullptr)
 		{
 			bPresentingExecution = true;
+			for (TActorIterator<AAesirLevelFlowDirector> It(GetWorld()); It; ++It)
+			{
+				It->HideGameplayHUD();
+				break;
+			}
 			ExecutionMontage = Montage;
 			if (auto* PC = Cast<APlayerController>(MatchPlayer->GetController()))
 				MatchPlayer->DisableInput(PC);

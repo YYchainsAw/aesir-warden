@@ -25,7 +25,7 @@ AAesirExecutionShot::AAesirExecutionShot(const FObjectInitializer& ObjectInitial
 	PrimaryActorTick.bStartWithTickEnabled = true;
 	PrimaryActorTick.TickGroup = TG_PostPhysics;
 	GetCameraComponent()->SetConstraintAspectRatio(false);
-	GetCameraComponent()->SetFieldOfView(60.f);
+	GetCameraComponent()->SetFieldOfView(67.f);
 }
 
 bool AAesirExecutionShot::IsClear(const FVector& From, const FVector& To) const
@@ -82,12 +82,12 @@ void FAesirExecutionCamera::Begin(ACharacter* Player, AActor* Boss, float Durati
 
 	// Start just behind the player's shoulder line. Mirror the composition or
 	// move in closer if the arena edge prevents a wider two-shot.
-	const double Distance = FMath::Max(335.0, Separation.Size2D() * 1.25 + 125.0);
+	const double Distance = FMath::Max(415.0, Separation.Size2D() * 1.25 + 170.0);
 	for (const double Offset : {1.0, -1.0, 0.76, -0.76})
 	{
 		const FVector Direction = (Side * Offset - Axis * 0.32).GetSafeNormal();
 		const double Radius = Distance * FMath::Abs(Offset);
-		Shot->Destination = Shot->Focus + Direction * Radius + FVector(0, 0, 20);
+		Shot->Destination = Shot->Focus + Direction * Radius + FVector(0, 0, 55);
 		Shot->Start = Shot->Destination + (Direction * 68.0 + FVector(0, 0, 26)) * Motion;
 		if (!Shot->IsClear(Shot->Start, Shot->Destination) || !Shot->IsClear(Shot->Destination, Shot->Start)) continue;
 
