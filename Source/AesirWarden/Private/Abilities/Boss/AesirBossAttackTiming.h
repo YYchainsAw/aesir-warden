@@ -16,9 +16,27 @@ namespace AesirBossAttackTiming
 		return bObjective && Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.5f;
 	}
 
-	inline bool IsOpener(EAesirBossAction Action)
+	inline TOptional<EAesirBossAction> FollowUp(EAesirBossAction Action, bool bAlreadyChained)
 	{
-		return Action == EAesirBossAction::LightAttack || Action == EAesirBossAction::GapCloserSkill;
+		if (bAlreadyChained)
+			return {};
+		switch (Action)
+		{
+		case EAesirBossAction::HeavyAttack:
+			return EAesirBossAction::LightAttack;
+		case EAesirBossAction::LightAttack:
+		case EAesirBossAction::GapCloserSkill:
+		case EAesirBossAction::UnblockableAreaSkill:
+			return EAesirBossAction::HeavyAttack;
+		default:
+			return {};
+		}
+	}
+
+	inline float LinkDelay(EAesirBossAction Opener)
+	{
+		// Light starts much faster than heavy. Keep a dodge opportunity after the slam.
+		return Opener == EAesirBossAction::HeavyAttack ? 0.55f : ComboPause;
 	}
 
 	inline bool CanLink(bool bPhaseTwo, double Now, double ReadyAt, float Distance, float Facing)

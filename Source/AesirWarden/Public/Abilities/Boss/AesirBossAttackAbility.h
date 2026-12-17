@@ -80,7 +80,8 @@ private:
 	int32 AttackInstanceId = INDEX_NONE;
 	float FacingLockPosition = -1.0f;
 	float ComboPosition = -1.0f;
-	bool bHandedOffToHeavy = false;
+	float OpenerStartedAt = 0.0f;
+	bool bHandedOff = false;
 	float FurthestPosition = 0.0f;
 	double LastProgressSeconds = 0.0;
 

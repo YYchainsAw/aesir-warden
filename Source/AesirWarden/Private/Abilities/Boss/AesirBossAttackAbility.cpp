@@ -9,6 +9,7 @@
 #include "TimerManager.h"
 #include "AI/Boss/AesirBossActionComponent.h"
 #include "AI/Boss/AesirBossAIController.h"
+#include "AI/Boss/AesirBossTelemetryComponent.h"
 #include "Tags/AesirGameplayTags.h"
 #include "AbilitySystemComponent.h"
 #include "Combat/AesirCombatComponent.h"
@@ -171,11 +172,14 @@ void UAesirBossAttackAbility::ActivateAbility(
 	const auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
 	const bool bPhaseTwo = Actions && Actions->IsPhaseTwo();
 	ComboPosition = -1.0f;
-	if (bPhaseTwo && AesirBossAttackTiming::IsOpener(AttackAction))
+	// The player can push the boss across half health during a long montage.
+	// Arm the opportunity now, evaluate the phase only at the recovery point.
+	OpenerStartedAt = LastProgressSeconds;
+	if (Actions && AesirBossAttackTiming::FollowUp(AttackAction, Actions->IsStartingFollowThrough()).IsSet())
 	{
 		const float End = AesirBossAttackTiming::LastWindowEnd(*Instance->Montage);
 		if (End > 0.0f)
-			ComboPosition = End + AesirBossAttackTiming::ComboPause;
+			ComboPosition = End + AesirBossAttackTiming::LinkDelay(AttackAction);
 	}
 	FacingLockPosition = AttackAction == EAesirBossAction::HeavyAttack
 		? AesirBossAttackTiming::LockPosition(
@@ -252,8 +256,17 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 	auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
 	if (!Instance->IsActive() || !Instance->IsPlaying() || !IsValid(ActiveCombatComponent) ||
 		ActiveCombatComponent->IsDamageWindowActive() || !ActiveCombatComponent->CanCancelRecovery() ||
-		!Actions || !Actions->CanLinkHeavyAttack())
+		!Actions || !Actions->IsPhaseTwo())
 		return;
+
+	auto* Telemetry = FacingController->GetBossTelemetryComponent();
+	FAesirBossComboSample Sample;
+	if (!Actions->PrepareFollowThrough(AttackAction, Sample))
+	{
+		if (IsValid(Telemetry) && Sample.Result != TEXT("InvalidState"))
+			Telemetry->RecordPhaseCombo(AttackAction, OpenerStartedAt, Sample);
+		return;
+	}
 
 	// Disconnect the opener before cancelling its recovery. Both abilities use the
 	// same combat delegates, focus and timer callbacks, so transfer ownership first.
@@ -264,7 +277,9 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 	Combat->CancelAttack();
 	if (!IsActive())
 		return;
-	bHandedOffToHeavy = IsValid(Actions) && Actions->StartHeavyFollowThrough(AttackAction);
+	bHandedOff = IsValid(Actions) && Actions->StartFollowThrough(AttackAction, Sample);
+	if (IsValid(Telemetry))
+		Telemetry->RecordPhaseCombo(AttackAction, OpenerStartedAt, Sample);
 	K2_EndAbility();
 }
 
@@ -280,8 +295,8 @@ void UAesirBossAttackAbility::EndAbility(
 	if (UWorld* World = GetWorld())
 		World->GetTimerManager().ClearTimer(PlaybackTimer);
 	AttackAnim.Reset();
-	const bool bApplyRecovery = AttackInstanceId != INDEX_NONE && !bWasCancelled && !bHandedOffToHeavy;
-	bHandedOffToHeavy = false;
+	const bool bApplyRecovery = AttackInstanceId != INDEX_NONE && !bWasCancelled && !bHandedOff;
+	bHandedOff = false;
 	ComboPosition = -1.0f;
 	AttackInstanceId = INDEX_NONE;
 	if (bApplyRecovery && PostAttackRecoveryEffectClass && ActorInfo)

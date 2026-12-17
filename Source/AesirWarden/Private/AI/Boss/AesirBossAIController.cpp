@@ -184,6 +184,7 @@ FAesirBossActionOutcome AAesirBossAIController::ExecuteBossDecisionInternal(
 		Record.Observation = Observation;
 		Record.Outcome = Outcome;
 		Record.PolicyRequestedAction = PolicyRequestedAction;
+		Record.bPhaseTwoAtDecision = IsValid(BossActionComponent) && BossActionComponent->IsPhaseTwo();
 		Record.PolicyEvaluationMilliseconds =
 			FMath::Max(PolicyEvaluationMilliseconds, 0.0f);
 		Record.ActionRequestMilliseconds =

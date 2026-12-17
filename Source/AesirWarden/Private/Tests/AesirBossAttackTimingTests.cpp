@@ -2,6 +2,7 @@
 
 #include "Abilities/Boss/AesirBossAttackTiming.h"
 #include "Animation/AnimMontage.h"
+#include "AI/Boss/AesirBossTelemetryComponent.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossAttackTimingTest,
@@ -45,9 +46,10 @@ bool FAesirBossAttackAssetsTest::RunTest(const FString& Parameters)
 			Clip, Window, Montage->GetPlayLength(), End));
 		TestTrue(FString::Printf(TEXT("%s ends its final damage window"), Clip),
 			End > Window && End <= Montage->GetPlayLength() + KINDA_SMALL_NUMBER);
-		if (FCString::Strcmp(Clip, TEXT("LightAttack")) == 0 || FCString::Strcmp(Clip, TEXT("Dash_Fw")) == 0)
-			TestTrue(FString::Printf(TEXT("%s leaves time to link"), Clip),
-				End + AesirBossAttackTiming::ComboPause < Montage->GetPlayLength());
+		const auto Opener = FCString::Strcmp(Clip, TEXT("HeavyAttack")) == 0
+			? EAesirBossAction::HeavyAttack : EAesirBossAction::LightAttack;
+		TestTrue(FString::Printf(TEXT("%s leaves time to link"), Clip),
+			End + AesirBossAttackTiming::LinkDelay(Opener) < Montage->GetPlayLength());
 		TestTrue(FString::Printf(TEXT("%s has windup and attack window"), Clip),
 			Window > 0.0f && Window < Montage->GetPlayLength());
 	}
@@ -65,10 +67,6 @@ bool FAesirBossPhaseTwoTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Exactly half"), ShouldEnterPhaseTwo(true, 50.f, 100.f));
 	TestFalse(TEXT("Lethal damage"), ShouldEnterPhaseTwo(true, 0.f, 100.f));
 	TestFalse(TEXT("Uninitialized health"), ShouldEnterPhaseTwo(true, 1.f, 0.f));
-	TestTrue(TEXT("Light opener"), IsOpener(EAesirBossAction::LightAttack));
-	TestTrue(TEXT("Dash opener"), IsOpener(EAesirBossAction::GapCloserSkill));
-	TestFalse(TEXT("No infinite chain"), IsOpener(EAesirBossAction::HeavyAttack));
-	TestFalse(TEXT("No area follow-up"), IsOpener(EAesirBossAction::UnblockableAreaSkill));
 	TestFalse(TEXT("Phase one unchanged"), CanLink(false, 3., 0., 190.f, 1.f));
 	TestFalse(TEXT("Player escaped"), CanLink(true, 3., 0., 340.f, 1.f));
 	TestFalse(TEXT("Side roll escapes"), CanLink(true, 3., 0., 190.f, 0.f));
@@ -76,6 +74,68 @@ bool FAesirBossPhaseTwoTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Ready in front"), CanLink(true, 10., 10., 190.f, 1.f));
 	TestTrue(TEXT("Phase two offers a longer dodge window"),
 		LockPosition(0.994f, PhaseLockLead) < LockPosition(0.994f, 0.14f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossComboChoiceTest,
+	"Aesir.Boss.AttackTiming.ComboChoice", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirBossComboChoiceTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirBossAttackTiming;
+	using Action = EAesirBossAction;
+	for (const auto Opener : {Action::LightAttack, Action::GapCloserSkill, Action::UnblockableAreaSkill,
+		Action::HeavyAttack})
+	{
+		const auto Next = FollowUp(Opener, false);
+		if (TestTrue(TEXT("Has a follow-up"), Next.IsSet()))
+		{
+			TestEqual(TEXT("Complement the opener"), Next.GetValue(),
+				Opener == Action::HeavyAttack ? Action::LightAttack : Action::HeavyAttack);
+			TestFalse(TEXT("No third strike even after cooldown"), FollowUp(Next.GetValue(), true).IsSet());
+		}
+	}
+	TestTrue(TEXT("Leave extra time before the fast light swing"), LinkDelay(Action::HeavyAttack) > ComboPause);
+	TestFalse(TEXT("Do not override a defensive choice"), FollowUp(Action::Defend, false).IsSet());
+	TestFalse(TEXT("Do not override movement"), FollowUp(Action::Pursue, false).IsSet());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossComboTelemetryTest,
+	"Aesir.Boss.Telemetry.Combo", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirBossComboTelemetryTest::RunTest(const FString& Parameters)
+{
+	auto* Telemetry = NewObject<UAesirBossTelemetryComponent>();
+	Telemetry->StartEpisode(EAesirBossPolicySource::ReinforcementLearning, TEXT("Combo"));
+	FAesirBossDecisionRecord Opener;
+	Opener.Outcome.Action = EAesirBossAction::HeavyAttack;
+	Opener.Outcome.WorldTimeSeconds = 2.f;
+	Opener.Outcome.Result = EAesirBossActionResult::Accepted;
+	Telemetry->RecordDecision(Opener);
+	auto Rejected = Opener;
+	Rejected.Outcome.Result = EAesirBossActionResult::Busy;
+	Rejected.Outcome.WorldTimeSeconds = 3.f;
+	Telemetry->RecordDecision(Rejected);
+	FAesirBossComboSample Sample;
+	Sample.Result = TEXT("Started");
+	Sample.Candidate = EAesirBossAction::LightAttack;
+	Sample.WorldTimeSeconds = 4.5f;
+	Telemetry->RecordPhaseCombo(Opener.Outcome.Action, 2.f, Sample);
+	Sample.Result = TEXT("Cooldown");
+	Telemetry->RecordPhaseCombo(Opener.Outcome.Action, 2.f, Sample);
+	auto Records = Telemetry->GetDecisionRecords();
+	if (!TestEqual(TEXT("Follow-up is not a policy step"), Records.Num(), 2))
+		return false;
+	TestFalse(TEXT("Rejection does not steal sample"), Records[1].PhaseCombo.IsSet());
+	if (TestTrue(TEXT("Opener retains sample"), Records[0].PhaseCombo.IsSet()))
+	{
+		TestEqual(TEXT("First outcome retained"), Records[0].PhaseCombo.GetValue().Result, FString(TEXT("Started")));
+		TestEqual(TEXT("Policy action preserved"), Records[0].Outcome.Action, EAesirBossAction::HeavyAttack);
+	}
+	Telemetry->StartEpisode(EAesirBossPolicySource::Fallback, TEXT("Fallback"));
+	Telemetry->RecordPhaseCombo(Opener.Outcome.Action, 2.f, Sample);
+	TestTrue(TEXT("No sample carried over to fallback"), Telemetry->GetDecisionRecords().IsEmpty());
 	return true;
 }
 

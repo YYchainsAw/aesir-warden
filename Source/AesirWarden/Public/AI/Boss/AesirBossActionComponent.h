@@ -9,6 +9,7 @@ class UAbilitySystemComponent;
 class UGameplayAbility;
 class APawn;
 struct FOnAttributeChangeData;
+struct FAesirBossComboSample;
 
 UCLASS(ClassGroup = (Aesir), meta = (BlueprintSpawnableComponent))
 class AESIRWARDEN_API UAesirBossActionComponent
@@ -23,8 +24,9 @@ public:
 	void BeginEncounter();
 	void EndEncounter();
 	bool IsPhaseTwo() const { return bPhaseTwo; }
-	bool CanLinkHeavyAttack() const;
-	bool StartHeavyFollowThrough(EAesirBossAction Opener);
+	bool IsStartingFollowThrough() const { return bStartingFollowThrough; }
+	bool PrepareFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample) const;
+	bool StartFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample);
 
 	UFUNCTION(BlueprintCallable, Category = "Aesir|AI|Boss")
 	FAesirBossActionOutcome TryExecuteAction(
@@ -56,6 +58,7 @@ private:
 	void RefreshPhase();
 	FDelegateHandle PhaseHealthHandle;
 	bool bPhaseTwo = false;
+	bool bStartingFollowThrough = false;
 	double ComboReadyAt = 0.0;
 	UAbilitySystemComponent* ResolveAbilitySystem() const;
 	bool ActionRequiresTarget(EAesirBossAction Action) const;
