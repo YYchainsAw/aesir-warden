@@ -68,6 +68,9 @@ UAnimMontage* AesirBossAttackTiming::BladeMontage(
 		Event.Link(Montage, Start);
 		Event.EndLink.Link(Montage, End);
 		Event.SetDuration(End - Start);
+#if WITH_EDITOR
+		Montage->InitializeNotifyTrack();
+#endif
 		Montage->RefreshCacheData();
 		return Montage;
 	}
