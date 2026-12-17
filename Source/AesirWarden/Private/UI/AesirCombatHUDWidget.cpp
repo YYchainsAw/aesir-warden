@@ -8,6 +8,8 @@
 #include "AbilitySystemComponent.h"
 #include "AI/Boss/AesirBossAIController.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
+#include "AI/Companion/AesirCompanionAIController.h"
+#include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Blueprint/WidgetTree.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
@@ -246,6 +248,14 @@ void UAesirCombatHUDWidget::EnsureCombatReadouts()
 		BossTelegraphPanel = Panel;
 		BossTelegraphText = Label;
 	}
+	if (!DiscoveryText.IsValid())
+	{
+		auto* Label = CreateLabel(TEXT("Txt_AliceDiscovery"), 23, ETextJustify::Center);
+		Label->SetColorAndOpacity(FSlateColor(AesirHUD::Ivory));
+		Label->SetVisibility(ESlateVisibility::Collapsed);
+		Place(Label, FVector2D(0.5, 0.76), FVector2D(0.5, 0.5), FVector2D::ZeroVector);
+		DiscoveryText = Label;
+	}
 	if (!RoutePanel.IsValid())
 	{
 		auto* Panel = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("RouteHintPanel"));
@@ -349,6 +359,10 @@ void UAesirCombatHUDWidget::NativeConstruct()
 	{
 		RouteMarkers.Reset();
 		CurrentMarker.Reset();
+		AnnouncedMarkers.Reset();
+		RouteCompanion.Reset();
+		for (TActorIterator<AAesirCompanionCharacter> It(World); It; ++It)
+			if (It->GetCompanionId() == TEXT("companion.alice")) { RouteCompanion = *It; break; }
 		for (TActorIterator<AAesirBossEntrance> It(World); It; ++It)
 		{
 			if (It->IsRouteMarkerOnly()) RouteMarkers.Add(*It);
@@ -577,11 +591,48 @@ void UAesirCombatHUDWidget::RefreshRouteHint()
 		}
 	}
 
+	if (UTextBlock* Label = DiscoveryText.Get())
+	{
+		const auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
+		const auto* AI = RouteCompanion.IsValid() ? Cast<AAesirCompanionAIController>(RouteCompanion->GetController()) : nullptr;
+		const bool bShowDiscovery = AI && !AI->GetDiscoveryHint().IsEmpty() && PC && !PC->IsCompanionChatOpen() &&
+			!DisplayedBoss.IsValid() && (!RouteLesson.IsValid() || !RouteLesson->IsActive()) &&
+			CombatCalloutTimeRemaining <= 0.f && FlowDirector.IsValid() &&
+			FlowDirector->GetFlowState() == EAesirLevelFlowState::Exploration;
+		if (bShowDiscovery && !Label->GetText().EqualTo(AI->GetDiscoveryHint())) Label->SetText(AI->GetDiscoveryHint());
+		Label->SetVisibility(bShowDiscovery ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	}
 	const double Now = GetWorld()->GetTimeSeconds();
-	if (Nearby != CurrentMarker.Get())
+	// A tutorial callout can outlast the walk to the next sign. Defer the
+	// entry decision until there is room for the hint and it is still relevant.
+	if (Nearby != CurrentMarker.Get() && (!Nearby || CombatCalloutTimeRemaining <= 0.0f))
 	{
 		CurrentMarker = Nearby;
 		MarkerEnteredAt = Now;
+		if (auto* Marker = Cast<AAesirBossEntrance>(Nearby); Marker && !AnnouncedMarkers.Contains(Marker))
+		{
+			if (!RouteCompanion.IsValid())
+			{
+				for (TActorIterator<AAesirCompanionCharacter> It(GetWorld()); It; ++It)
+					if (It->GetCompanionId() == TEXT("companion.alice")) { RouteCompanion = *It; break; }
+			}
+			const auto* Alice = RouteCompanion.Get();
+			const auto* AI = Alice ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+			const auto* Health = Alice ? Alice->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+			const auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
+			if (AI && !AI->IsWaitingForPlayerCommand() && Health && !Health->IsDead() &&
+				PC && !PC->IsCompanionChatOpen() &&
+				FVector::DistSquared(Alice->GetActorLocation(), BoundPlayer->GetActorLocation()) < FMath::Square(850.0))
+			{
+				const FText& CompanionHint = Marker->GetAliceRouteHint();
+				if (!CompanionHint.IsEmpty())
+				{
+					AnnouncedMarkers.Add(Marker);
+					Hint = CompanionHint;
+					UE_LOG(LogAesirWarden, Display, TEXT("ALICE_ROUTE_HINT: %s"), *Marker->GetName());
+				}
+			}
+		}
 		if (Nearby)
 		{
 			RouteText->SetText(Hint);

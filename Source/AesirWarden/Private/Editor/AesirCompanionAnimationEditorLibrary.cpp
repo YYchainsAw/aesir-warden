@@ -3,6 +3,8 @@
 #include "AesirWarden.h"
 
 #if WITH_EDITOR
+#include "Algo/Find.h"
+#include "Animation/AnimData/IAnimationDataModel.h"
 #include "AnimGraphNode_Root.h"
 #include "AnimGraphNode_Slot.h"
 #include "Animation/AnimBlueprint.h"
@@ -267,8 +269,247 @@ bool ConfigureRate(UBlueprint* Blueprint, const TCHAR* Name)
 	const FFloatProperty* Property = FindFProperty<FFloatProperty>(Blueprint->GeneratedClass, Name);
 	return Property && FMath::IsNearlyEqual(Property->GetPropertyValue_InContainer(Blueprint->GeneratedClass->GetDefaultObject()), 1.0f);
 }
+
+// The player and Sparrow share the Paragon body axes, but their limb lengths,
+// accessory chains and root tracks differ. Keep Alice's joint offsets and grip.
+bool BakeJourneyClips(USkeleton* Skeleton)
+{
+	const FString Folder = TEXT("/Game/Aesir/Animations/Companions/Alice/Exploration/AS_Alice_");
+	const UAnimSequence* Idle = Load<UAnimSequence>(ObjectPath(Folder + TEXT("Relaxed")));
+	const IAnimationDataModel* Base = Idle ? Idle->GetDataModel() : nullptr;
+	if (!Base) return Fail(TEXT("Alice's relaxed pose is required."));
+	const TSet<FName> Body = {
+		TEXT("pelvis"), TEXT("spine_01"), TEXT("spine_02"), TEXT("spine_03"),
+		TEXT("neck_01"), TEXT("neck_02"), TEXT("head"),
+		TEXT("clavicle_l"), TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l"),
+		TEXT("clavicle_r"), TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r"),
+		TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l"), TEXT("ball_l"),
+		TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r"), TEXT("ball_r")
+	};
+	TArray<FName> Bones;
+	Base->GetBoneTrackNames(Bones);
+	struct FSource { const TCHAR* Name; const TCHAR* Path; };
+	const FSource Sources[] = {
+		{TEXT("Walk"), TEXT("Locomotion/Normal/AS_SSH_Walk_F")},
+		{TEXT("Jog"), TEXT("Locomotion/Normal/AS_SSH_Jog_F")},
+		{TEXT("Sit"), TEXT("Actions/AS_SSH_Sit_Start")},
+		{TEXT("Rest"), TEXT("Actions/AS_SSH_Sit_Loop")},
+		{TEXT("Rise"), TEXT("Actions/AS_SSH_Sit_End")}
+	};
+	for (const FSource& Spec : Sources)
+	{
+		const FString Package = Folder + Spec.Name;
+		if (FPackageName::DoesPackageExist(Package))
+		{
+			const UAnimSequence* Existing = Load<UAnimSequence>(ObjectPath(Package));
+			if (!Existing || Existing->GetSkeleton() != Skeleton || Existing->HasRootMotion() ||
+				!Existing->Notifies.IsEmpty()) return Fail(TEXT("Incompatible existing journey clip. Preserved."));
+			continue;
+		}
+		const UAnimSequence* Source = Load<UAnimSequence>(ObjectPath(
+			FString(TEXT("/Game/Aesir/Animations/Player/")) + Spec.Path));
+		const IAnimationDataModel* Data = Source ? Source->GetDataModel() : nullptr;
+		if (!Data || Data->GetNumberOfFrames() < 2 || !Data->IsValidBoneTrackName(TEXT("pelvis")))
+			return Fail(TEXT("Missing player locomotion or camp animation."));
+		const FName Name(*FPackageName::GetLongPackageAssetName(Package));
+		UAnimSequence* Clip = NewObject<UAnimSequence>(CreatePackage(*Package), Name,
+			RF_Public | RF_Standalone | RF_Transactional);
+		Clip->SetSkeleton(Skeleton);
+		Clip->SetPreviewMesh(Load<USkeletalMesh>(MeshPath), false);
+		Clip->bForceRootLock = true;
+		IAnimationDataController& Control = Clip->GetController();
+		{
+			IAnimationDataController::FScopedBracket Edit(Control, FText::FromName(Name), false);
+			Control.InitializeModel();
+			Control.SetFrameRate(Data->GetFrameRate(), false);
+			Control.SetNumberOfFrames(FFrameNumber(Data->GetNumberOfFrames()), false);
+			for (FName Bone : Bones)
+			{
+				const FTransform Neutral = Base->GetBoneTrackTransform(Bone, FFrameNumber(0));
+				const bool bTransfer = Body.Contains(Bone) && Data->IsValidBoneTrackName(Bone);
+				TArray<FVector> Positions, Scales;
+				TArray<FQuat> Rotations;
+				for (int32 Frame = 0; Frame < Data->GetNumberOfKeys(); ++Frame)
+				{
+					const FTransform Key = bTransfer ? Data->GetBoneTrackTransform(Bone, FFrameNumber(Frame)) : Neutral;
+					FVector Position = Neutral.GetTranslation();
+					if (Bone == TEXT("pelvis"))
+					{
+						Position = Key.GetTranslation();
+						// Sparrow's feet sit 6 cm lower than the source when folded.
+						Position.Z += 6.0 * (1.0 - FMath::SmoothStep(25.0, 100.0, Position.Z));
+					}
+					Positions.Add(Position);
+					Rotations.Add(Key.GetRotation());
+					Scales.Add(Neutral.GetScale3D());
+				}
+				if (!Control.AddBoneCurve(Bone, false) || !Control.SetBoneTrackKeys(Bone, Positions, Rotations, Scales, false))
+					return Fail(TEXT("Could not transfer the journey tracks."));
+			}
+			Control.NotifyPopulated();
+		}
+		Clip->PostEditChange();
+		FAssetRegistryModule::AssetCreated(Clip);
+		if (!Save(Clip)) return Fail(TEXT("Could not save Alice journey clip."));
+	}
+	return true;
+}
 }
 #endif
+
+bool UAesirCompanionAnimationEditorLibrary::CreateCompanionExplorationAssets()
+{
+#if WITH_EDITOR
+	using namespace AesirCompanionAnimationEditor;
+	UAnimSequence* Idle = Load<UAnimSequence>(ObjectPath(FString(ClipPackagePrefix) + TEXT("idle")));
+	USkeleton* Skeleton = Load<USkeleton>(SkeletonPath);
+	UAnimBlueprint* AnimBP = Load<UAnimBlueprint>(AnimBlueprintPath);
+	if (!Idle || !Skeleton || Idle->GetSkeleton() != Skeleton || !HasOutputSlot(AnimBP))
+		return Fail(TEXT("Expected Sparrow idle and Alice's output slot."));
+
+	const IAnimationDataModel* Model = Idle->GetDataModel();
+	if (!Model || Model->GetNumberOfFrames() < 2) return Fail(TEXT("Missing idle source keys."));
+	const FReferenceSkeleton& Ref = Skeleton->GetReferenceSkeleton();
+	TArray<FName> Bones;
+	Model->GetBoneTrackNames(Bones);
+	TMap<FName, TArray<FTransform>> Samples;
+	for (FName Name : Bones)
+	{
+		if (Ref.FindBoneIndex(Name) == INDEX_NONE) return Fail(TEXT("Unknown source bone."));
+		Model->GetBoneTrackTransforms(Name, Samples.Add(Name));
+		if (Samples[Name].Num() != Model->GetNumberOfKeys()) return Fail(TEXT("Incomplete idle track."));
+	}
+
+	// The original idle is an aiming pose. Keep the planted stance from the
+	// end of Alice's landing and layer the idle breathing cycle onto it.
+	const UAnimSequence* Land = Load<UAnimSequence>(ObjectPath(
+		TEXT("/Game/Aesir/Animations/Companions/Alice/Retargeted/AS_Alice_Land")));
+	const IAnimationDataModel* Rest = Land ? Land->GetDataModel() : nullptr;
+	if (!Rest || Land->GetSkeleton() != Skeleton || Rest->GetNumberOfFrames() < 1)
+		return Fail(TEXT("Missing Alice landing pose."));
+	const FFrameNumber End(Rest->GetNumberOfFrames());
+	for (FName Bone : Bones)
+	{
+		TArray<FTransform>& Keys = Samples.FindChecked(Bone);
+		const FString Label = Bone.ToString();
+		const bool bBreathing = Label.StartsWith(TEXT("spine_")) || Label.StartsWith(TEXT("neck_")) || Bone == TEXT("head");
+		// Preserve Sparrow's grip. The retargeted clip lacks prop animation.
+		if (Bone == TEXT("bow_base") || Bone == TEXT("arrow_nock") ||
+			(Label.EndsWith(TEXT("_l")) && Ref.BoneIsChildOf(Ref.FindBoneIndex(Bone), Ref.FindBoneIndex(TEXT("hand_l")))))
+		{
+			Keys.Init(FTransform(Keys[0]), Keys.Num());
+			continue;
+		}
+		const FTransform Pose = Rest->IsValidBoneTrackName(Bone) && !Label.StartsWith(TEXT("bow_"))
+			? Rest->GetBoneTrackTransform(Bone, End) : Ref.GetRefBonePose()[Ref.FindBoneIndex(Bone)];
+		const FQuat Start = Keys[0].GetRotation();
+		for (FTransform& Key : Keys)
+		{
+			const FQuat Offset = Start.Inverse() * Key.GetRotation();
+			Key = Pose;
+			if (bBreathing) Key.SetRotation((Pose.GetRotation() * Offset).GetNormalized());
+		}
+	}
+
+	// Time, yaw, pitch and tilt in degrees. Head leads, then neck and chest follow.
+	struct FBeat { double Time, Yaw, Pitch, Tilt; };
+	struct FGesture { const TCHAR* Name; TArray<FBeat> Beats; };
+	const FGesture Clips[] = {
+		{ TEXT("Relaxed"), {{0}, {Idle->GetPlayLength()}} },
+		{ TEXT("Nod"), {{0}, {.21,0,3}, {.49,0,-17}, {.81,0,2}, {1.15}} },
+		{ TEXT("Agree"), {{0}, {.18,0,4}, {.41,0,-18}, {.66,0,3}, {.88,0,-11}, {1.24,0,1}, {1.51}} },
+		{ TEXT("Think"), {{0}, {.58,-12,-8,5}, {1.38,-18,-13,8}, {1.91,-14,-11,7}, {2.61,2,1}, {2.99}} },
+		{ TEXT("LookAway"), {{0}, {.57,32,-4,-4}, {1.19,36,-6,-5}, {1.75,29,-3,-3}, {2.47}} },
+		{ TEXT("GlanceLeft"), {{0}, {.52,-48,4,-3}, {1.44,-50,2,-2}, {2.12}} },
+		{ TEXT("GlanceRight"), {{0}, {.52,48,4,3}, {1.44,50,2,2}, {2.12}} },
+		{ TEXT("NodLeft"), {{0}, {.42,-36,2}, {.7,-38,-14}, {1.05,-36,1}, {1.52}} },
+		{ TEXT("NodRight"), {{0}, {.42,36,2}, {.7,38,-14}, {1.05,36,1}, {1.52}} },
+		{ TEXT("LookAround"), {{0}, {.74,-36,5,3}, {1.48,-41,7,2}, {2.53,29,-2,-3}, {3.33,38,3,-2}, {4.31}} }
+	};
+	struct FJoint { FName Name; double Share, Lag; };
+	const FJoint Joints[] = {
+		{TEXT("spine_03"), .19, .115}, {TEXT("neck_01"), .24, .062}, {TEXT("head"), .57, 0}
+	};
+	for (const FJoint& Joint : Joints)
+		if (!Samples.Contains(Joint.Name)) return Fail(TEXT("Sparrow spine, neck or head track missing."));
+
+	const FFrameRate Rate = Model->GetFrameRate();
+	for (const FGesture& Clip : Clips)
+	{
+		const FString Name = FString(TEXT("AS_Alice_")) + Clip.Name;
+		const FString Package = TEXT("/Game/Aesir/Animations/Companions/Alice/Exploration/") + Name;
+		if (FPackageName::DoesPackageExist(Package))
+		{
+			const UAnimSequence* Existing = Load<UAnimSequence>(ObjectPath(Package));
+			if (!Existing || Existing->GetSkeleton() != Skeleton || Existing->HasRootMotion() ||
+				!Existing->Notifies.IsEmpty()) return Fail(TEXT("Incompatible existing gesture. Preserved."));
+			continue;
+		}
+		UAnimSequence* Sequence = NewObject<UAnimSequence>(CreatePackage(*Package), FName(*Name),
+			RF_Public | RF_Standalone | RF_Transactional);
+		Sequence->SetSkeleton(Skeleton);
+		Sequence->SetPreviewMesh(Load<USkeletalMesh>(MeshPath), false);
+		Sequence->bForceRootLock = true;
+		Sequence->RootMotionRootLock = ERootMotionRootLock::AnimFirstFrame;
+		const int32 Frames = FStringView(Clip.Name) == TEXT("Relaxed") ? Model->GetNumberOfFrames() : FMath::CeilToInt((Clip.Beats.Last().Time + .13) * Rate.AsDecimal());
+		IAnimationDataController& Control = Sequence->GetController();
+		{
+			IAnimationDataController::FScopedBracket Edit(Control, FText::FromString(Name), false);
+			Control.InitializeModel();
+			Control.SetFrameRate(Rate, false);
+			Control.SetNumberOfFrames(FFrameNumber(Frames), false);
+			for (FName Bone : Bones)
+			{
+				const FJoint* Joint = Algo::FindBy(Joints, Bone, &FJoint::Name);
+				TArray<FVector> Positions, Scales;
+				TArray<FQuat> Rotations;
+				const TArray<FTransform>& Keys = Samples.FindChecked(Bone);
+				for (int32 Frame = 0; Frame <= Frames; ++Frame)
+				{
+					const int32 Index = Frame % Model->GetNumberOfFrames();
+					const FTransform& Base = Keys[Index];
+					FQuat Local = Base.GetRotation();
+					if (Joint)
+					{
+						const double T = FMath::Max(0.0, Frame / Rate.AsDecimal() - Joint->Lag);
+						int32 Next = 1;
+						while (Next < Clip.Beats.Num() - 1 && Clip.Beats[Next].Time < T) ++Next;
+						const FBeat& A = Clip.Beats[Next - 1];
+						const FBeat& B = Clip.Beats[Next];
+						const double Alpha = FMath::SmoothStep(A.Time, B.Time, T);
+						const double Rad = Joint->Share * UE_PI / 180.0;
+						// Sparrow faces mesh +Y. Rotate in component space, preserving the idle bind axes.
+						const FQuat Delta = FQuat(FVector::UpVector, Rad * FMath::Lerp(A.Yaw, B.Yaw, Alpha))
+							* FQuat(FVector::ForwardVector, Rad * FMath::Lerp(A.Pitch, B.Pitch, Alpha))
+							* FQuat(FVector::RightVector, Rad * FMath::Lerp(A.Tilt, B.Tilt, Alpha));
+						FQuat Parent = FQuat::Identity;
+						for (int32 P = Ref.GetParentIndex(Ref.FindBoneIndex(Bone)); P >= 0; P = Ref.GetParentIndex(P))
+						{
+							const auto* Track = Samples.Find(Ref.GetBoneName(P));
+							Parent = (Track ? (*Track)[Index] : Ref.GetRefBonePose()[P]).GetRotation() * Parent;
+						}
+						Local = (Parent.Inverse() * Delta * Parent * Local).GetNormalized();
+					}
+					Positions.Add(Base.GetTranslation());
+					Scales.Add(Base.GetScale3D());
+					Rotations.Add(Local);
+				}
+				if (!Control.AddBoneCurve(Bone, false) || !Control.SetBoneTrackKeys(Bone, Positions, Rotations, Scales, false))
+					return Fail(TEXT("Could not author Alice idle tracks."));
+			}
+			Control.NotifyPopulated();
+		}
+		Sequence->PostEditChange();
+		FAssetRegistryModule::AssetCreated(Sequence);
+		if (!Save(Sequence)) return Fail(TEXT("Could not save Alice exploration gesture."));
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GESTURE_ASSET: %s length=%.3f bones=%d"),
+			*Name, Sequence->GetPlayLength(), Bones.Num());
+	}
+	return BakeJourneyClips(Skeleton);
+#else
+	return false;
+#endif
+}
 
 bool UAesirCompanionAnimationEditorLibrary::CreateCompanionCombatAnimationAssets(const FString& SourceProjectDirectory)
 {

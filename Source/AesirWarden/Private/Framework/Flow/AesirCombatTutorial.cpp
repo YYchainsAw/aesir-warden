@@ -640,7 +640,8 @@ void AAesirCombatTutorial::FinishLesson(bool bSkipped)
 		const FText Tip = bSkipped ? LOCTEXT("TutorialSkipped", "已跳过练习。沿石桥继续前进。") : bPracticedDefense
 			? LOCTEXT("TutorialComplete", "攻防练习完成。沿石桥继续前进。")
 			: LOCTEXT("TutorialSkippedDefense", "已击败对手。沿石桥继续前进。");
-		Feedback->OnCombatCallout.Broadcast(Tip, TutorialTipColor, TutorialTipDuration);
+		// Leave room for the bridge sign just beyond the lesson exit.
+		Feedback->OnCombatCallout.Broadcast(Tip, TutorialTipColor, 2.25f);
 	}
 
 	UE_LOG(LogAesirWarden, Display, TEXT("COMBAT_TUTORIAL_COMPLETED: defense=%s outcome=%s"),

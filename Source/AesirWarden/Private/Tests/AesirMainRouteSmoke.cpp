@@ -10,6 +10,12 @@
 #include "AI/Boss/AesirBossAIController.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
 #include "AIController.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "BrainComponent.h"
@@ -26,6 +32,7 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirCampfireStart.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -50,6 +57,7 @@ namespace
 {
 const FVector StartArea(-2230.0, -1600.0, 164.0);
 const FVector StairFoot(-900.0, 185.0, 75.0);
+const FVector DiscoveryStops[] = { FVector(3450, 355, 2535), FVector(5290, -1240, 2640) };
 const FVector TutorialFloor(6250.0, -1030.0, 2538.0);
 const FVector CliffFloor(16845.0, 12020.0, 4180.0);
 const FVector ArenaCenter(16940.0, 12715.0, 9215.0);
@@ -82,7 +90,7 @@ public:
 		: World(InWorld), GameInstance(InWorld->GetGameInstance()), StartedAt(FPlatformTime::Seconds()),
 		  bFollowCommand(FParse::Param(FCommandLine::Get(), TEXT("AesirFollowCommand"))),
 		  bFollowWalk(bFollowCommand || FParse::Param(FCommandLine::Get(), TEXT("AesirFollowWalk"))),
-		  bWalkRoute(bFollowWalk || FParse::Param(FCommandLine::Get(), TEXT("AesirMainRouteWalk"))),
+		  bWalkRoute(bFollowWalk || bDiscoverySmoke || FParse::Param(FCommandLine::Get(), TEXT("AesirMainRouteWalk"))),
 		  bCheckpoints(FParse::Param(FCommandLine::Get(), TEXT("AesirCheckpointSmoke"))),
 		  bFromBeginning(FParse::Param(FCommandLine::Get(), TEXT("AesirCheckpointFromBeginning"))) {}
 
@@ -221,6 +229,7 @@ private:
 			Destinations.Add(StairFoot);
 			Destinations.Append(FirstSwitchbackWalkPoints, UE_ARRAY_COUNT(FirstSwitchbackWalkPoints));
 			Destinations.Append(UpperStairWalkPoints, UE_ARRAY_COUNT(UpperStairWalkPoints));
+			if (bDiscoverySmoke) Destinations.Append(DiscoveryStops, UE_ARRAY_COUNT(DiscoveryStops));
 		}
 		Destinations.Add(Destination);
 
@@ -289,6 +298,14 @@ private:
 							*Feet.ToCompactString());
 					}
 				}
+				if (bDiscoverySmoke && DiscoveryStop < UE_ARRAY_COUNT(DiscoveryStops) &&
+					FVector::DistSquared2D(Waypoint, DiscoveryStops[DiscoveryStop]) < FMath::Square(40.0))
+				{
+					Movement->StopMovementImmediately();
+					DiscoveryStarted = World->GetTimeSeconds();
+					++WalkIndex;
+					return EWalkStatus::Moving;
+				}
 				++WalkIndex;
 				BestWalkDistance = TNumericLimits<double>::Max();
 				continue;
@@ -321,6 +338,13 @@ private:
 			const float Throttle = bAtFirstSwitchback
 				? FMath::Clamp(static_cast<float>(Distance / 118.0), 0.19f, 0.48f)
 				: (Distance < 115.0 ? 0.42f : 1.0f);
+			if (bDiscoverySmoke)
+			{
+				AController* PC = Player->GetController();
+				const FVector Look = WalkPoints[FMath::Min(WalkIndex + 1, WalkPoints.Num() - 1)] - Feet;
+				PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(), FRotator(-10, Look.Rotation().Yaw, 0),
+					World->GetDeltaSeconds(), 3.f));
+			}
 			Player->AddMovementInput(Direction, Throttle);
 			return EWalkStatus::Moving;
 		}
@@ -350,6 +374,31 @@ private:
 			PreviousPlayer = Lead;
 			LastProgressPosition = PreviousAlice = Here;
 			LastProgressAt = PreviousSampleAt = Time;
+		}
+		if (bGestureSmoke && Move->IsMovingOnGround())
+		{
+			const bool bWalking = Alice->IsPlayingExplorationClip(TEXT("walk"));
+			const bool bJogging = Alice->IsPlayingExplorationClip(TEXT("jog"));
+			if (bWalking) ++WalkSamples;
+			if (bJogging) ++JogSamples;
+			if (FollowCamera.IsValid() && Time < FollowCameraUntil)
+			{
+				const FVector Eye = Here + Alice->GetActorForwardVector() * 210.0
+					+ Alice->GetActorRightVector() * 185.0 + FVector(0, 0, 36);
+				FollowCamera->SetActorLocationAndRotation(Eye, (Here - Eye).Rotation());
+				if (bWalking && ++WalkFrames == 12)
+					FScreenshotRequest::RequestScreenshot(TEXT("AliceWalk"), false, false);
+				if (bJogging && ++JogFrames == 12)
+					FScreenshotRequest::RequestScreenshot(TEXT("AliceJog"), false, false);
+				if (!bWalking && WalkFrames < 12) WalkFrames = 0;
+				if (!bJogging && JogFrames < 12) JogFrames = 0;
+			}
+			else if (FollowCamera.IsValid())
+			{
+				World->GetFirstPlayerController()->SetViewTarget(Player.Get());
+				FollowCamera->Destroy();
+				FollowCamera.Reset();
+			}
 		}
 		const double Step = FVector::Dist(Here, PreviousAlice);
 		MaxStep = FMath::Max(MaxStep, Step);
@@ -400,6 +449,8 @@ private:
 		}
 		if (Stall > 5.0) return Finish(TEXT("Alice made no progress while separated for five seconds."));
 
+		// Full routes continue into the bridge and cliff section without the three scheduled stops.
+		if (!bFollowWalk) return true;
 		// Pause at the top landing, then at the cave approach, then at the lesson trigger.
 		const bool bLesson = Tutorial->IsActive();
 		if (bLesson && FollowStops < 2) return Finish(TEXT("Skipped a required walking checkpoint."));
@@ -415,6 +466,12 @@ private:
 			FollowStops, Time - FollowWaitAt, *Lead.ToCompactString(), *Here.ToCompactString(), Gap, Offset.Z);
 		FollowWaitAt = -1.0;
 		LastWalkProgressAt = FPlatformTime::Seconds();
+		if (bLesson && bGestureSmoke)
+		{
+			if (WalkSamples < 10 || JogSamples < 10 || Alice->IsPlayingExplorationGesture())
+				return Finish(TEXT("Missing exploration gait or stale animation during the tutorial."));
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GAITS_PASS: walk=%d jog=%d"), WalkSamples, JogSamples);
+		}
 		return bLesson ? Finish() : true;
 	}
 
@@ -618,6 +675,239 @@ private:
 		return true;
 	}
 
+	bool CheckDiscovery(APlayerController* PC)
+	{
+		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+		if (!AI) return Finish(TEXT("Missing exploration controller."));
+		const double Now = World->GetTimeSeconds();
+		const FVector Target = DiscoveryStop == 0 ? FVector(3377,24,2719) : FVector(5515,-1426,2660);
+		const FRotator Look = (Target - Player->GetActorLocation() - FVector(0,0,65)).Rotation();
+		PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(), Look, World->GetDeltaSeconds(), 5.f));
+		LastWalkProgressAt = FPlatformTime::Seconds();
+		if (bCheckDiscoveryInterruption && DiscoveryStop == 0 && !bInterruptionDone)
+		{
+			auto* ChatPC = Cast<AAesirCombatPrototypePlayerController>(PC);
+			if (!ChatPC) return Finish(TEXT("Missing chat controller."));
+			if (InterruptionStart < 0.0 && AI->CanInspectDiscovery())
+			{
+				InterruptionStart = Now;
+				PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::Enter, IE_Pressed, 0));
+				return true;
+			}
+			if (InterruptionStart >= 0.0)
+			{
+				if (Now - InterruptionStart < 0.35) return true;
+				PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::Enter, IE_Released, 0));
+				if (!ChatPC->IsCompanionChatOpen() || !AI->GetDiscoveryHint().IsEmpty() ||
+					AI->InspectDiscovery() || AI->GetDiscoveryCount() != 0 ||
+					(AI->GetBrainComponent() && AI->GetBrainComponent()->IsPaused()))
+					return Finish(TEXT("Chat did not release the investigation or advanced an unexamined clue."));
+				ChatPC->CloseCompanionChat();
+				DiscoveryStarted = Now;
+				bInterruptionDone = true;
+				UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_INTERRUPT_PASS: chat=1 inspected=0"));
+				return true;
+			}
+		}
+		if (Now - DiscoveryStarted > 14.0)
+		{
+			UE_LOG(LogAesirWarden, Error, TEXT("ALICE_DISCOVERY_TIMEOUT: stop=%d player=%s alice=%s hint=%s"),
+				DiscoveryStop, *Player->GetActorLocation().ToCompactString(), *Alice->GetActorLocation().ToCompactString(),
+				*AI->GetDiscoveryHint().ToString());
+			return Finish(TEXT("Alice did not investigate the nearby prop."));
+		}
+		if (DiscoveryPressed < 0.0)
+		{
+			if (!AI->CanInspectDiscovery()) return true;
+			if (DiscoveryReady < 0.0) DiscoveryReady = Now;
+			if (Now - DiscoveryReady < 1.0) return true;
+			if (!bCapturedPrompt)
+			{
+				FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RunePrompt") : TEXT("ChestPrompt"), true, false);
+				bCapturedPrompt = true;
+			}
+			if (Now - DiscoveryReady < 3.5) return true;
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Pressed, 0));
+			DiscoveryPressed = Now;
+			return true;
+		}
+		if (!bReleasedInspect)
+		{
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Released, 0));
+			bReleasedInspect = true;
+		}
+		if (Now - DiscoveryPressed < 0.6) return true;
+		if (AI->GetDiscoveryCount() != DiscoveryStop + 1 || AI->InspectDiscovery())
+			return Finish(TEXT("Inspection did not register exactly once."));
+		if (!bCapturedFinding)
+		{
+			FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneRead") : TEXT("ChestRead"), true, false);
+			bCapturedFinding = true;
+		}
+		if (Now - DiscoveryPressed < 3.8) return true;
+		DiscoveryStarted = DiscoveryPressed = DiscoveryReady = -1.0;
+		bReleasedInspect = bCapturedPrompt = bCapturedFinding = false;
+		if (++DiscoveryStop == UE_ARRAY_COUNT(DiscoveryStops))
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_PASS: inspected=2 duplicate=0"));
+		return true;
+	}
+
+	bool CheckPresence(APlayerController* Controller)
+	{
+		auto* PC = Cast<AAesirCombatPrototypePlayerController>(Controller);
+		if (!PC || !Player.IsValid() || !ResolveActors()) return Finish(TEXT("Missing interaction context."));
+		const double Now = World->GetTimeSeconds();
+		if (PresenceStart < 0.0) PresenceStart = Now;
+		const double T = Now - PresenceStart;
+		const FVector Offset = Player->GetActorLocation() - Alice->GetActorLocation();
+		const double Gap = Offset.Size2D();
+		const double Facing = FVector::DotProduct(Offset.GetSafeNormal2D(), Alice->GetActorForwardVector());
+		if (T > 12.0) return Finish(TEXT("Alice did not approach and maintain conversation facing."));
+		if (T < 1.8) return true;
+		if (!bChatStarted)
+		{
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::Enter, IE_Pressed, 0));
+			bChatStarted = true;
+			ChatStart = Now;
+			return true;
+		}
+		if (!bChatKeyReleased)
+		{
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::Enter, IE_Released, 0));
+			bChatKeyReleased = true;
+		}
+		if (!PC->IsCompanionChatOpen() && Now - ChatStart < 0.5)
+		{
+			return true;
+		}
+		if (!PC->IsCompanionChatOpen()) return Finish(TEXT("Chat closed unexpectedly."));
+		if (Now >= NextPresenceLog)
+		{
+			NextPresenceLog = Now + .5;
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CONVERSATION: gap=%.1f facing=%.3f speed=%.1f"),
+				Gap, Facing, Alice->GetVelocity().Size2D());
+		}
+		if (Gap < 90.0) return Finish(TEXT("Companion crowded the player."));
+		if (Gap > 161.0 || Facing < .94 || Alice->GetVelocity().Size2D() > 5.0)
+		{
+			FocusSince = -1.0;
+			return true;
+		}
+		if (FocusSince < 0) FocusSince = Now;
+		if (!bCapturedChat && Now - FocusSince > 0.9)
+		{
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceChat"), true, false);
+			bCapturedChat = true;
+		}
+		if (Now - FocusSince < 1.6 || Now - ChatStart < 3.0) return true;
+		FScreenshotRequest::RequestScreenshot(TEXT("AliceApproach"), false, false);
+		PC->CloseCompanionChat();
+		if (PC->IsCompanionChatOpen() || PC->IsMoveInputIgnored())
+			return Finish(TEXT("Conversation did not release control."));
+		bPresenceDone = true;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_PRESENCE_PASS: distance=%.1f facing=%.3f sustained=%.2f"),
+			Gap, Facing, Now - FocusSince);
+		return true;
+	}
+
+	bool CheckGestures(APlayerController* Controller)
+	{
+		if (!Alice.IsValid() || !GameInstance.IsValid()) return Finish(TEXT("Alice gesture context lost."));
+		auto* Chat = GameInstance->GetSubsystem<UCompanionChatSubsystem>();
+		auto* Anim = Alice->GetMesh()->GetAnimInstance();
+		if (!Chat || !Anim) return Finish(TEXT("Missing chat subsystem or animation instance."));
+		const double Now = World->GetTimeSeconds();
+		if (GestureStep == 0)
+		{
+			if (!Alice->IsPlayingExplorationGesture(false)) return true;
+			const FVector Focus = Alice->GetActorLocation() + FVector(0, 0, 36);
+			const FVector CameraPosition = Focus + Alice->GetActorForwardVector() * 190.0
+				+ Alice->GetActorRightVector() * 45.0 + FVector(0, 0, 9);
+			auto* Camera = World->SpawnActor<ACameraActor>(CameraPosition, (Focus - CameraPosition).Rotation());
+			if (!Camera) return Finish(TEXT("Preview camera spawn failed."));
+			Camera->GetCameraComponent()->SetFieldOfView(58.0f);
+			Controller->SetViewTarget(Camera);
+			GestureStart = Now;
+			++GestureStep;
+		}
+		const double Time = Now - GestureStart;
+		if (Time > 0.26 && Time < 4.0 && GestureStep <= 5)
+		{
+			const USkeletalMeshComponent* Mesh = Alice->GetMesh();
+			const double Shoulder = Mesh->GetSocketLocation(TEXT("clavicle_l")).Z;
+			if (Mesh->GetSocketLocation(TEXT("hand_l")).Z > Shoulder - 15.0 ||
+				Mesh->GetSocketLocation(TEXT("hand_r")).Z > Shoulder - 15.0)
+				return Finish(TEXT("Alice returned to the aiming pose during a conversation."));
+		}
+		if (Time > 0.28 && GestureStep == 1)
+		{
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceIdle"), false, false);
+			++GestureStep;
+		}
+		if (Time > 1.15 && GestureStep == 2)
+		{
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceScan"), false, false);
+			FCompanionChatReply Reply;
+			Reply.GestureId = TEXT("gesture.nod");
+			Reply.CompanionId = TEXT("companion.other");
+			UAnimMontage* Before = Anim->GetCurrentActiveMontage();
+			Chat->OnReplyReceived.Broadcast(Reply);
+			if (!Before || Anim->GetCurrentActiveMontage() != Before)
+				return Finish(TEXT("Another agent changed Alice's gesture."));
+			Reply.CompanionId = Alice->GetCompanionId().ToString();
+			Chat->OnReplyReceived.Broadcast(Reply);
+			if (!Alice->IsPlayingExplorationGesture() || Anim->GetCurrentActiveMontage() == Before)
+				return Finish(TEXT("Alice did not transition to a nod."));
+			++GestureStep;
+		}
+		if (Time > 1.67 && GestureStep == 3)
+		{
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceNod"), false, false);
+			++GestureStep;
+		}
+		if (Time > 2.65 && GestureStep == 4)
+		{
+			FCompanionChatReply Reply;
+			Reply.CompanionId = Alice->GetCompanionId().ToString();
+			Reply.GestureId = TEXT("gesture.think");
+			Reply.bInterruptible = false;
+			Chat->OnReplyReceived.Broadcast(Reply);
+			UAnimMontage* Thought = Anim->GetCurrentActiveMontage();
+			Reply.GestureId = TEXT("gesture.look_away");
+			Chat->OnReplyReceived.Broadcast(Reply);
+			if (!Thought || Anim->GetCurrentActiveMontage() != Thought)
+				return Finish(TEXT("Conversation interrupted a protected gesture."));
+			++GestureStep;
+		}
+		if (Time > 3.99 && GestureStep == 5)
+		{
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceThink"), false, false);
+			++GestureStep;
+		}
+		if (Time > 4.11 && GestureStep == 6)
+		{
+			Alice->StopCosmeticAnimationForAttack();
+			if (Alice->IsPlayingExplorationGesture() || Anim->GetCurrentActiveMontage())
+				return Finish(TEXT("Attack preparation left a gesture blocking the slot."));
+			++GestureStep;
+		}
+		if (Time > 4.44 && GestureStep == 7)
+		{
+			if (!Alice->PlayExplorationGesture(TEXT("gesture.look_away")) ||
+				!Alice->PlayExplorationGesture(TEXT("gesture.enthusiastic_nod"), true))
+				return Finish(TEXT("Waiting and agreement clips are missing."));
+			if (bFollowWalk)
+			{
+				FollowCamera = Cast<ACameraActor>(Controller->GetViewTarget());
+				FollowCameraUntil = Now + 8.0;
+			}
+			else Controller->SetViewTarget(Player.Get());
+			++GestureStep;
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GESTURES_PASS: sit=1 rise=1 idle=1 lowered_hands=1 reply=1 interruption=1 attack_priority=1"));
+		}
+		return true;
+	}
+
 	bool Tick(float)
 	{
 		const double Now = FPlatformTime::Seconds();
@@ -693,12 +983,46 @@ private:
 		case EStage::Menu:
 			if (Phase == EAesirLevelFlowState::Uninitialized) { return true; }
 			if (Phase != EAesirLevelFlowState::MainMenu) { return Finish(TEXT("Main has no startup menu.")); }
+			if (bGestureSmoke)
+			{
+				if (!ResolveActors() || !Controller || !Alice->IsPlayingExplorationClip(TEXT("rest")))
+					return World->GetTimeSeconds() < 12.0f ? true : Finish(TEXT("No seated camp loop."));
+				if (CampStart < 0)
+				{
+					const FVector Focus = Alice->GetActorLocation() - FVector(0,0,48);
+					const FVector Eye = Focus + Alice->GetActorForwardVector() * 190.0
+						+ Alice->GetActorRightVector() * 108.0 + FVector(0,0,55);
+					auto* Camera = World->SpawnActor<ACameraActor>(Eye, (Focus - Eye).Rotation());
+					if (!Camera) return Finish(TEXT("Camp camera spawn failed."));
+					Camera->GetCameraComponent()->SetFieldOfView(62.f);
+					PreviousView = Controller->GetViewTarget();
+					Controller->SetViewTarget(Camera);
+					CampStart = World->GetTimeSeconds();
+				}
+				const double Elapsed = World->GetTimeSeconds() - CampStart;
+				if (Elapsed > .45 && !bCampShot)
+				{
+					FScreenshotRequest::RequestScreenshot(TEXT("AliceRest"), false, false);
+					bCampShot = true;
+				}
+				if (Elapsed < 1.6) return true;
+				if (Alice->GetMesh()->GetSocketLocation(TEXT("pelvis")).Z > Alice->GetActorLocation().Z - 35.0)
+					return Finish(TEXT("Camp loop failed to lower Alice's hips."));
+				if (PreviousView.IsValid()) Controller->SetViewTarget(PreviousView.Get());
+			}
 			if (Flow->RequestStartGame()) { Stage = EStage::Opening; }
 			return true;
 
 		case EStage::Opening:
 			if (Phase == EAesirLevelFlowState::OpeningCinematic)
 			{
+				if (bGestureSmoke && !bSawRise)
+				{
+					if (!Alice.IsValid() || !Alice->IsPlayingExplorationClip(TEXT("rise")))
+						return Finish(TEXT("Alice did not stand up at camp."));
+					bSawRise = true;
+				}
+				if (bGestureSmoke && World->GetTimeSeconds() - CampStart < 2.7) return true;
 				Flow->SkipOpeningCinematic();
 				return true;
 			}
@@ -730,6 +1054,8 @@ private:
 				bool bHold = false;
 				if (!CheckFollow(bHold)) return false;
 			}
+			if (bGestureSmoke && (!bSawRise || Alice->IsPlayingExplorationClip(TEXT("rest")) || Alice->IsPlayingExplorationClip(TEXT("rise"))))
+				return Finish(TEXT("Camp gesture survived gameplay handoff."));
 			InitialPawnPosition = Player->GetActorLocation();
 			Stage = EStage::StartWalk;
 			return true;
@@ -764,6 +1090,12 @@ private:
 			{
 				return Finish(TEXT("The introduction did not hand the real player, Alice and undamaged registered Boss into arena combat."));
 			}
+			if (bDiscoverySmoke || bPresenceSmoke)
+			{
+				const auto* AI = Cast<AAesirCompanionAIController>(Alice->GetController());
+				if (!AI || !AI->GetDiscoveryHint().IsEmpty() || AI->CanInspectDiscovery())
+					return Finish(TEXT("Investigation survived arena entry."));
+			}
 			return bCheckpoints ? CheckArena() : Finish();
 		}
 		if (Stage == EStage::Cliff && Phase == EAesirLevelFlowState::BossIntro)
@@ -784,6 +1116,8 @@ private:
 		switch (Stage)
 		{
 		case EStage::StartWalk:
+			if (bPresenceSmoke && !bPresenceDone) return CheckPresence(Controller);
+			if (bGestureSmoke && GestureStep < 8) return CheckGestures(Controller);
 			if (bFollowWalk)
 			{
 				bool bHold = false;
@@ -842,7 +1176,22 @@ private:
 
 		case EStage::TutorialWalking:
 		{
-			if (bFollowWalk)
+			if (DiscoveryStarted >= 0.0) return CheckDiscovery(Controller);
+			if (bPresenceSmoke && RouteCaptureAt < 0.0)
+			{
+				for (TActorIterator<AAesirBossEntrance> It(World.Get()); It; ++It)
+					if (It->IsRouteMarkerOnly() && It->IsOnApproach(Player->GetActorLocation()))
+					{
+						RouteCaptureAt = World->GetTimeSeconds() + 0.5;
+						break;
+					}
+			}
+			if (RouteCaptureAt > 0.0 && World->GetTimeSeconds() >= RouteCaptureAt)
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("AliceRoute"), true, false);
+				RouteCaptureAt = 0.0;
+			}
+			if (bFollowWalk || bPresenceSmoke)
 			{
 				const auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
 				if (bFollowCommand && (!AI || !AI->IsFollowingPlayerCommand()))
@@ -858,6 +1207,8 @@ private:
 			if (Status == EWalkStatus::Arrived || (Tutorial.IsValid() && Tutorial->IsActive()))
 			{
 				Player->GetCharacterMovement()->StopMovementImmediately();
+				if (bDiscoverySmoke && DiscoveryStop != UE_ARRAY_COUNT(DiscoveryStops))
+					return Finish(TEXT("A discovery was skipped before the tutorial."));
 				Stage = EStage::Tutorial;
 			}
 			return true;
@@ -972,6 +1323,8 @@ private:
 
 		case EStage::CliffWalking:
 		{
+			bool bHold = false;
+			if (bPresenceSmoke && !CheckFollow(bHold)) return false;
 			const EWalkStatus Status = FollowWalk();
 			if (Status == EWalkStatus::Stalled) { return Finish(TEXT("The player stalled during the walk to the cliff.")); }
 			if (Status == EWalkStatus::Arrived)
@@ -1030,6 +1383,40 @@ private:
 	double BestWalkDistance = TNumericLimits<double>::Max();
 	double LastWalkProgressAt = 0.0;
 	const double StartedAt;
+	const bool bDiscoverySmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	const bool bCheckDiscoveryInterruption = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoveryInterrupt"));
+	bool bInterruptionDone = false;
+	double InterruptionStart = -1.0;
+	int32 DiscoveryStop = 0;
+	double DiscoveryStarted = -1.0;
+	double DiscoveryReady = -1.0;
+	double DiscoveryPressed = -1.0;
+	bool bReleasedInspect = false;
+	bool bCapturedPrompt = false;
+	bool bCapturedFinding = false;
+	const bool bGestureSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirGestureSmoke"));
+	const bool bPresenceSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirPresenceSmoke"));
+	bool bChatStarted = false;
+	bool bChatKeyReleased = false;
+	bool bCapturedChat = false;
+	double RouteCaptureAt = -1.0;
+	bool bPresenceDone = false;
+	double PresenceStart = -1.0;
+	double ChatStart = -1.0;
+	double NextPresenceLog = 0.0;
+	double FocusSince = -1.0;
+	int32 GestureStep = 0;
+	int32 WalkSamples = 0;
+	int32 JogSamples = 0;
+	int32 WalkFrames = 0;
+	int32 JogFrames = 0;
+	double FollowCameraUntil = 0;
+	TWeakObjectPtr<ACameraActor> FollowCamera;
+	TWeakObjectPtr<AActor> PreviousView;
+	double CampStart = -1;
+	bool bCampShot = false;
+	bool bSawRise = false;
+	double GestureStart = 0;
 	const bool bFollowCommand;
 	const bool bFollowWalk;
 	bool bSentWait = false;
@@ -1074,6 +1461,7 @@ FAutoConsoleCommandWithWorld RunCommand(
 	TEXT("Aesir.MainRoute.Smoke"),
 	TEXT("Verify Main tutorial and falling-only transfer. Add -AesirMainRouteWalk for the full walk, ")
 	TEXT("-AesirFollowWalk to check Alice through the tutorial entrance, ")
+	TEXT("-AesirDiscoverySmoke for both optional investigations and the full walk, ")
 	TEXT("-AesirCheckpointSmoke for checkpoint retries and optionally -AesirCheckpointFromBeginning to finish via restart."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
 	{

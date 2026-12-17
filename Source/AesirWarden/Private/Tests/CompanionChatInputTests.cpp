@@ -106,7 +106,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FCompanionChatInputTest,
 
 void FCompanionChatInputTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
 {
-	for (const TCHAR* Name : {TEXT("HandoffPreservesDraftAndHistory"), TEXT("RejectedButtonPreservesDraft"),
+	for (const TCHAR* Name : {TEXT("AliceDisplayName"), TEXT("HandoffPreservesDraftAndHistory"), TEXT("RejectedButtonPreservesDraft"),
 		TEXT("RejectedCombatCommandPreservesDraft"), TEXT("EnterUsesCommittedText"),
 		TEXT("AcceptedButtonQueuesOnce"), TEXT("InvalidatingSessionPreservesDraft"),
 		TEXT("BeginCombatHandoffPreservesDraft"), TEXT("ContextUnavailablePreservesDraft")})
@@ -176,7 +176,20 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 	const FString Draft = TEXT("  ") + Command + TEXT("  ");
 	Input->SetText(FText::FromString(Draft));
 
-	if (Parameters == TEXT("HandoffPreservesDraftAndHistory"))
+	if (Parameters == TEXT("AliceDisplayName"))
+	{
+		Chat->SetSelectedCompanionId(TEXT("companion.alice"));
+		Widget->ResetConversation();
+		if (!TestNotNull(TEXT("The chat header is present"), Widget->CompanionName.Get())) return false;
+		TestEqual(TEXT("The header uses Alice's name"), Widget->CompanionName->GetText().ToString(), FString(TEXT("艾莉")));
+		FCompanionChatReply Reply;
+		Reply.CompanionId = Chat->GetSelectedCompanionId();
+		Reply.ReplyText = TEXT("我在这里。");
+		Chat->OnReplyReceived.Broadcast(Reply);
+		TestTrue(TEXT("The reply uses the same name"), !Widget->TranscriptLines.IsEmpty() &&
+			Widget->TranscriptLines.Last().StartsWith(TEXT("艾莉")));
+	}
+	else if (Parameters == TEXT("HandoffPreservesDraftAndHistory"))
 	{
 		Widget->AppendLine(TEXT("你"), TEXT("上一条已经发送的消息"));
 		const FString OriginalLine = Widget->TranscriptLines.Last();

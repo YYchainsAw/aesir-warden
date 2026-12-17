@@ -112,6 +112,7 @@ void AAesirBossEntrance::BeginPlay()
 		if (Title == TEXT("UP THE STAIRS"))
 		{
 			RouteHint = NSLOCTEXT("AesirRoute", "Stairs", "沿石阶上行");
+			AliceRouteHint = NSLOCTEXT("AesirRoute", "AliceStairs", "艾莉　看那边的火光，沿石阶上去。");
 			// The first flight runs diagonally from the approach to the landing.
 			// Reuse the two existing shadowless lights to pick out its treads.
 			LeftLight->SetRelativeLocation(FVector(455.0, -240.0, 165.0));
@@ -125,9 +126,15 @@ void AAesirBossEntrance::BeginPlay()
 			}
 		}
 		else if (Title == TEXT("TO THE BRIDGE"))
+		{
 			RouteHint = NSLOCTEXT("AesirRoute", "Bridge", "穿过洞口，前往石桥");
+			AliceRouteHint = NSLOCTEXT("AesirRoute", "AliceBridge", "艾莉　穿过洞口就是石桥，我跟着你。");
+		}
 		else if (Title == TEXT("JUMP"))
+		{
 			RouteHint = NSLOCTEXT("AesirRoute", "Cliff", "从崖边跃下");
+			AliceRouteHint = NSLOCTEXT("AesirRoute", "AliceCliff", "艾莉　路在下面。从崖边跳下去，我随后就到。");
+		}
 
 		if (!RouteHint.IsEmpty())
 		{

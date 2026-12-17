@@ -70,7 +70,19 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("Synthetic binding passes the production scope/freshness gate"), Chat->IsDirectiveCurrent(Directive));
 		TestTrue(TEXT("Fixture is an exploration sandbox"), Controller->IsExplorationAllowed());
 		Companion->GetCharacterMovement()->Velocity = FVector(300.0f, 0.0f, 0.0f);
+		Controller->Discovery = AAesirCompanionAIController::EDiscovery::Walking;
+		Controller->DiscoveryMove = FAIRequestID(50);
+		Controller->DiscoveryHint = FText::FromString(TEXT("Investigate"));
+		Controller->ApproachId = FAIRequestID(51);
+		Controller->PendingGesture = TEXT("gesture.nod");
+		Controller->AttendUntil = 12.0;
 		Chat->OnDirectiveReceived.Broadcast(Directive);
+		TestFalse(TEXT("Wait cancels clue movement"), Controller->DiscoveryMove.IsValid());
+		TestTrue(TEXT("Wait clears the clue prompt"), Controller->GetDiscoveryHint().IsEmpty());
+		TestFalse(TEXT("Wait cannot interact with the clue"), Controller->InspectDiscovery());
+		TestFalse(TEXT("Wait cancels any approach"), Controller->ApproachId.IsValid());
+		TestTrue(TEXT("Wait drops a prior reply"), Controller->PendingGesture.IsEmpty());
+		TestEqual(TEXT("Wait clears prior attention"), Controller->AttendUntil, 0.0);
 		TestTrue(TEXT("A valid wait actually stops character velocity"), Companion->GetVelocity().IsNearlyZero());
 		TestTrue(TEXT("Wait becomes the active command"), Controller->IsWaitingForPlayerCommand());
 		TestEqual(TEXT("Local action retains the service directive ID"), Controller->GetActiveExplorationDirectiveId(), Directive.DirectiveId);
@@ -104,7 +116,11 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestEqual(TEXT("Failed follow does not claim its directive was applied"), Controller->GetActiveExplorationDirectiveId(), Directive.DirectiveId);
 
 		++Chat->ContextGeneration;
+		Controller->PendingGesture = TEXT("gesture.think");
+		Controller->ApproachId = FAIRequestID(52);
 		Chat->OnConversationReset.Broadcast();
+		TestTrue(TEXT("Reset drops deferred gesture"), Controller->PendingGesture.IsEmpty());
+		TestFalse(TEXT("Reset releases approach"), Controller->ApproachId.IsValid());
 		TestFalse(TEXT("Context reset clears wait"), Controller->IsWaitingForPlayerCommand());
 		TestTrue(TEXT("Context reset clears directive identity"), Controller->GetActiveExplorationDirectiveId().IsEmpty());
 		Chat->OnDirectiveReceived.Broadcast(Directive);

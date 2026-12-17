@@ -15,13 +15,19 @@
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
+#include "Framework/Flow/AesirCombatTutorial.h"
+#include "Framework/Flow/AesirCampfireStart.h"
+#include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Navigation/PathFollowingComponent.h"
+#include "NavigationSystem.h"
+#include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
 
 namespace
@@ -31,6 +37,15 @@ namespace
 	const FName CombatPendingKey(TEXT("ScopedCombatHasDirective"));
 	const FName CombatDirectiveKey(TEXT("ScopedCombatDirectiveId"));
 	const FName CombatTargetKey(TEXT("ScopedCombatTarget"));
+
+	// Select a glance within the visible side of the body, without overriding path steering.
+	double RelativeBearing(const AActor& Observer, const AActor* Target)
+	{
+		if (!IsValid(Target)) return 0.0;
+		const FVector ToTarget = Target->GetActorLocation() - Observer.GetActorLocation();
+		const double Angle = FMath::FindDeltaAngleDegrees(Observer.GetActorRotation().Yaw, ToTarget.Rotation().Yaw);
+		return FMath::Abs(Angle) <= 110.0 ? Angle : 0.0;
+	}
 
 	// The behavior tree follows the controller, explicit orders follow its pawn.
 	bool IsPlayerMove(const UPathFollowingComponent* Path, const ACharacter* Player)
@@ -83,6 +98,7 @@ void AAesirCompanionAIController::OnPossess(APawn* InPawn)
 	{
 		if (UCompanionChatSubsystem* Chat = Instance->GetSubsystem<UCompanionChatSubsystem>())
 		{
+			Chat->OnReplyReceived.AddUniqueDynamic(this, &AAesirCompanionAIController::HandleExplorationReply);
 			Chat->OnDirectiveReceived.AddUniqueDynamic(this, &AAesirCompanionAIController::HandleAgentDirective);
 			Chat->OnConversationReset.AddUniqueDynamic(this, &AAesirCompanionAIController::HandleConversationReset);
 			Chat->OnCombatHandoffStarted.AddUniqueDynamic(this, &AAesirCompanionAIController::HandleConversationReset);
@@ -90,6 +106,7 @@ void AAesirCompanionAIController::OnPossess(APawn* InPawn)
 	}
 	StartDefaultBehavior();
 	StartFollowTrail();
+	RefreshGestureTimer();
 }
 
 bool AAesirCompanionAIController::IsExplorationAllowed() const
@@ -222,14 +239,14 @@ void AAesirCompanionAIController::StopFollowTrail()
 		Path->PostProcessMove.Unbind();
 	FollowTrail.Reset();
 	TrailPlayer.Reset();
-	RestoreFollowSpeed();
+	RestoreFollowMovement();
 }
 
-void AAesirCompanionAIController::RestoreFollowSpeed()
+void AAesirCompanionAIController::RestoreFollowMovement()
 {
-	if (!NormalWalkSpeed.IsSet()) return;
-	if (ACharacter* Follower = GetCharacter())
-		Follower->GetCharacterMovement()->MaxWalkSpeed = NormalWalkSpeed.GetValue();
+	BlockedSince = -1.0;
+	if (NormalWalkSpeed.IsSet() && GetCharacter())
+		GetCharacter()->GetCharacterMovement()->MaxWalkSpeed = NormalWalkSpeed.GetValue();
 	NormalWalkSpeed.Reset();
 }
 
@@ -240,7 +257,7 @@ void AAesirCompanionAIController::SampleFollowTrail()
 	{
 		FollowTrail.Reset();
 		TrailPlayer.Reset();
-		RestoreFollowSpeed();
+		RestoreFollowMovement();
 		return;
 	}
 
@@ -265,7 +282,7 @@ void AAesirCompanionAIController::SampleFollowTrail()
 	if (bWaitingForPlayerCommand || !IsPlayerMove(Path, Player) ||
 		Path->GetStatus() != EPathFollowingStatus::Moving)
 	{
-		RestoreFollowSpeed();
+		RestoreFollowMovement();
 		return;
 	}
 
@@ -275,10 +292,39 @@ void AAesirCompanionAIController::SampleFollowTrail()
 	if (Movement->MaxWalkSpeed <= 0.0f)
 	{
 		NormalWalkSpeed.Reset();
+		RestoreFollowMovement();
 		return;
 	}
+
+	// Broken paving can trap the smaller capsule against a steep lip. Only hop
+	// onto ground the player crossed, directly ahead on an active follow path.
+	const FVector Here = Movement->GetActorFeetLocation();
+	const double Distance = FVector::Dist(Feet, Here);
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Distance < 400.0 || Movement->Velocity.SizeSquared2D() > 400.0 ||
+		!Movement->IsMovingOnGround() || Now < NextStepAttempt || Movement->GetGravityZ() >= 0.0f)
+		BlockedSince = -1.0;
+	else if (BlockedSince < 0.0)
+		BlockedSince = Now;
+	else if (Now - BlockedSince > 0.3)
+	{
+		const FVector Ahead = (Path->GetCurrentTargetLocation() - Here).GetSafeNormal2D();
+		for (const FVector& Point : FollowTrail)
+		{
+			const FVector Step = Point - Here;
+			if (Step.Z < 18.0 || Step.Z > 60.0 || Step.Size2D() < 90.0 || Step.Size2D() > 165.0 ||
+				FVector::DotProduct(Step.GetSafeNormal2D(), Ahead) < 0.9) continue;
+			const double Gravity = -Movement->GetGravityZ();
+			const double Up = FMath::Sqrt(2.0 * Gravity * (Step.Z + 30.0));
+			const double Flight = (Up + FMath::Sqrt(60.0 * Gravity)) / Gravity;
+			GetCharacter()->LaunchCharacter(FVector(Step.X / Flight, Step.Y / Flight, Up), true, true);
+			NextStepAttempt = Now + 3.0;
+			UE_LOG(LogAesirWarden, Verbose, TEXT("ALICE_FOLLOW_STEP: rise=%.1f distance=%.1f"), Step.Z, Step.Size2D());
+			break;
+		}
+		BlockedSince = -1.0;
+	}
 	if (!NormalWalkSpeed.IsSet()) NormalWalkSpeed = Movement->MaxWalkSpeed;
-	const double Distance = FVector::Dist(Feet, Movement->GetActorFeetLocation());
 	const float CatchUp = FMath::GetMappedRangeValueClamped(FVector2D(250.0, 650.0), FVector2D(0.0, 1.0), Distance);
 	Movement->MaxWalkSpeed = FMath::Lerp(NormalWalkSpeed.GetValue(), FMath::Max(NormalWalkSpeed.GetValue(), CatchUpSpeed), CatchUp);
 }
@@ -357,6 +403,7 @@ void AAesirCompanionAIController::HandleAgentDirective(const FCompanionAgentDire
 		return;
 	}
 
+	ResetAttention();
 	const bool bAlreadyCommanded = bWaitingForPlayerCommand || bFollowingPlayerCommand;
 	PauseDefaultBehavior();
 	if (Directive.ActionType == TEXT("follow"))
@@ -376,10 +423,11 @@ void AAesirCompanionAIController::HandleAgentDirective(const FCompanionAgentDire
 	else
 	{
 		StopMovement();
-		RestoreFollowSpeed();
+		RestoreFollowMovement();
 		Companion->GetCharacterMovement()->StopMovementImmediately();
 		bWaitingForPlayerCommand = true;
 		bFollowingPlayerCommand = false;
+		NextGestureTime = GetWorld()->GetTimeSeconds() + 2.0;
 	}
 	CommandPlayer = Player;
 	ActiveExplorationDirectiveId = Directive.DirectiveId;
@@ -426,7 +474,7 @@ void AAesirCompanionAIController::UpdateExplorationCommand()
 
 void AAesirCompanionAIController::ResetExplorationCommand(bool bResumeDefaultBehavior)
 {
-	RestoreFollowSpeed();
+	RestoreFollowMovement();
 	GetWorldTimerManager().ClearTimer(ExplorationCommandTimer);
 	if (bWaitingForPlayerCommand || bFollowingPlayerCommand)
 		StopMovement();
@@ -455,14 +503,310 @@ void AAesirCompanionAIController::ResetExplorationCommand(bool bResumeDefaultBeh
 		StartDefaultBehavior();
 }
 
+void AAesirCompanionAIController::CancelApproach()
+{
+	UPathFollowingComponent* Path = GetPathFollowingComponent();
+	if (ApproachId.IsValid() && Path && Path->GetCurrentRequestId() == ApproachId)
+		Path->AbortMove(*this, FPathFollowingResultFlags::ForcedScript, ApproachId);
+	ApproachId = FAIRequestID::InvalidRequest;
+}
+
+void AAesirCompanionAIController::ResetAttention()
+{
+	EndDiscovery();
+	CancelApproach();
+	StationarySince = -1.0;
+	AttendUntil = 0.0;
+	bApproachTried = false;
+	PendingGesture.Reset();
+}
+
+void AAesirCompanionAIController::TryApproach(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now)
+{
+	// Keep the normal trail follower in charge outside this short, unobstructed step.
+	UNavigationSystemV1* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+	if (!Nav || GetMoveStatus() != EPathFollowingStatus::Idle) return;
+	const FVector Start = Alice.GetCharacterMovement()->GetActorFeetLocation();
+	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	const FVector Side = Player.GetActorRightVector().GetSafeNormal2D();
+	const FVector Ahead = Player.GetActorForwardVector().GetSafeNormal2D();
+	const double NearSide = FVector::DotProduct(Start - Feet, Side) < 0.0 ? -1.0 : 1.0;
+	const FNavAgentProperties& Agent = Alice.GetNavAgentPropertiesRef();
+	for (const double ForwardOffset : { 54.0, -44.0 })
+	{
+		// Prefer a place by the shoulder. Never take a detour around the player.
+		const FVector Spot = Feet + Side * (NearSide * 132.0) + Ahead * ForwardOffset;
+		FNavLocation Goal;
+		if (!Nav->ProjectPointToNavigation(Spot, Goal, FVector(36, 36, 55), &Agent) ||
+			FMath::Abs(Goal.Location.Z - Feet.Z) > 36.0 ||
+			FVector::DistSquared2D(Goal.Location, Start) > FMath::Square(330.0) ||
+			FMath::PointDistToSegment(Feet, Start, Goal.Location) < 106.0) continue;
+		FVector Hit;
+		if (UNavigationSystemV1::NavigationRaycast(this, Start, Goal.Location, Hit, nullptr, this)) continue;
+		FAIMoveRequest Request(Goal.Location);
+		Request.SetAllowPartialPath(false);
+		Request.SetAcceptanceRadius(12.f);
+		Request.SetReachTestIncludesAgentRadius(false);
+		Request.SetProjectGoalLocation(false);
+		const auto Result = Super::MoveTo(Request);
+		if (Result.Code != EPathFollowingRequestResult::RequestSuccessful) continue;
+		ApproachId = Result.MoveId;
+		ApproachDeadline = Now + 2.5;
+		UE_LOG(LogAesirWarden, Verbose, TEXT("ALICE_APPROACH: distance=%.0f"), FVector::Dist2D(Start, Feet));
+		return;
+	}
+}
+
+void AAesirCompanionAIController::UpdateAttention(AAesirCompanionCharacter& Alice, double Now)
+{
+	auto* Controller = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+	ACharacter* Player = Controller ? Controller->GetCharacter() : nullptr;
+	const auto* Orders = Alice.FindComponentByClass<UTacticalOrderComponent>();
+	if (!Player || (Orders && Orders->IsEncounterActive()) ||
+		(ScopedCombatComponent.IsValid() && (ScopedCombatComponent->IsExecutingCombatAbility() ||
+			ScopedCombatComponent->HasPendingCombatDirective())))
+	{
+		ResetAttention();
+		return;
+	}
+
+	const FVector Offset = Player->GetActorLocation() - Alice.GetActorLocation();
+	const double Distance = Offset.Size2D();
+	const bool bClose = Distance < 520.0 && FMath::Abs(Offset.Z) < 115.0;
+	const bool bStill = Player->GetVelocity().SizeSquared2D() < 100.0 &&
+		Player->GetCharacterMovement()->IsMovingOnGround();
+	if (!PendingGesture.IsEmpty() && Now > AttendUntil) PendingGesture.Reset();
+	const auto* Chat = UGameInstance::GetSubsystem<UCompanionChatSubsystem>(GetGameInstance());
+	const bool bListening = Controller->IsCompanionChatOpen() && Chat &&
+		Chat->GetSelectedCompanionId() == Alice.GetCompanionId().ToString();
+	const bool bFree = !bWaitingForPlayerCommand && !bFollowingPlayerCommand;
+	if (ApproachId.IsValid())
+	{
+		if (!bStill || !bFree || !bClose || Now >= ApproachDeadline)
+			CancelApproach();
+		else if (!GetPathFollowingComponent() || GetPathFollowingComponent()->GetCurrentRequestId() != ApproachId)
+			ApproachId = FAIRequestID::InvalidRequest;
+	}
+	if (!bFree || Controller->IsCompanionChatOpen() || Now < AttendUntil || ApproachId.IsValid())
+		EndDiscovery();
+	else if (UpdateDiscovery(Alice, *Player, Now, bStill))
+	{
+		StationarySince = -1.0;
+		NextGestureTime = Now + 2.5;
+		return;
+	}
+	if (!bStill || !bClose)
+	{
+		StationarySince = -1.0;
+		bApproachTried = false;
+		if (!bClose) PendingGesture.Reset();
+		return;
+	}
+	if (GetMoveStatus() != EPathFollowingStatus::Idle || Alice.GetVelocity().SizeSquared2D() >= 100.0)
+	{
+		StationarySince = -1.0;
+		return;
+	}
+	if (StationarySince < 0.0) StationarySince = Now;
+	const double Stopped = Now - StationarySince;
+	if (Stopped < 0.15) return;
+	const bool bTalking = bListening || Now < AttendUntil;
+	if (Stopped > 2.2 && !bTalking) return;
+	if (!LineOfSightTo(Player)) return;
+	if (bFree && !bApproachTried && Stopped > (bListening ? 0.3 : 1.15) && Distance > (bListening ? 162.0 : 185.0) &&
+		Distance < 380.0 && FMath::Abs(Offset.Z) < 50.0 && !Alice.IsPlayingExplorationGesture(false))
+	{
+		bApproachTried = true;
+		TryApproach(Alice, *Player, Now);
+		if (ApproachId.IsValid()) return;
+	}
+
+	// Watch the player on arrival and throughout a conversation. Do not compete
+	// with navigation or a protected reply for facing.
+	if (!bTalking && Stopped < 0.4) return;
+	if (!Alice.IsPlayingExplorationGesture(false) && Distance > 1.0)
+	{
+		const double Yaw = Alice.GetActorRotation().Yaw;
+		const double Delta = FMath::FindDeltaAngleDegrees(Yaw, Offset.Rotation().Yaw);
+		if (FMath::Abs(Delta) > 6.0)
+			Alice.SetActorRotation(FRotator(0.0, Yaw + FMath::Clamp(Delta, -6.0, 6.0), 0.0));
+	}
+	if (bTalking) NextGestureTime = FMath::Max(NextGestureTime, Now + 2.5);
+	if (!PendingGesture.IsEmpty() && Alice.PlayExplorationGesture(PendingGesture, true, bPendingInterruptible))
+	{
+		PendingGesture.Reset();
+		NextGestureTime = Now + 9.0;
+	}
+}
+
+void AAesirCompanionAIController::ClearGestures()
+{
+	ResetAttention();
+	GetWorldTimerManager().ClearTimer(GestureTimer);
+	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()))
+		Alice->StopExplorationGesture();
+	CombatLesson.Reset();
+	RouteMarkers.Reset();
+	LastGlanceTarget.Reset();
+	AmbientIndex = 0;
+}
+
+void AAesirCompanionAIController::RefreshGestureTimer()
+{
+	ClearGestures();
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	if (!LevelFlowDirector.IsValid() || !Alice || Alice->GetCompanionId() != TEXT("companion.alice") ||
+		GetNetMode() == NM_DedicatedServer) return;
+	const auto Phase = LevelFlowDirector->GetFlowState();
+	if (Phase == EAesirLevelFlowState::OpeningCinematic)
+	{
+		GetWorldTimerManager().SetTimer(GestureTimer, this, &ThisClass::UpdateGestures, 0.05f, true);
+		return;
+	}
+	if (Phase != EAesirLevelFlowState::MainMenu && Phase != EAesirLevelFlowState::Exploration) return;
+	CombatLesson = Cast<AAesirCombatTutorial>(UGameplayStatics::GetActorOfClass(this, AAesirCombatTutorial::StaticClass()));
+	for (TActorIterator<AAesirBossEntrance> It(GetWorld()); It; ++It)
+		RouteMarkers.Add(*It);
+	RelaxAt = GetWorld()->GetTimeSeconds() + 0.2;
+	NextGestureTime = RelaxAt + 3.0;
+	GetWorldTimerManager().SetTimer(GestureTimer, this, &ThisClass::UpdateGestures, 0.05f, true);
+}
+
+void AAesirCompanionAIController::UpdateGestures()
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	if (!Alice || !LevelFlowDirector.IsValid()) { ClearGestures(); return; }
+	const double Now = GetWorld()->GetTimeSeconds();
+	const auto Phase = LevelFlowDirector->GetFlowState();
+	if (Phase == EAesirLevelFlowState::OpeningCinematic)
+	{
+		// Remain relaxed if the camera continues past the stand-up montage.
+		Alice->PlayExplorationGesture(TEXT("idle"));
+		return;
+	}
+	const bool bCamp = Phase == EAesirLevelFlowState::MainMenu;
+	if ((!bCamp && !IsExplorationAllowed()) || (CombatLesson.IsValid() && CombatLesson->IsActive()) ||
+		!Alice->GetCharacterMovement()->IsMovingOnGround())
+	{
+		ResetAttention();
+		Alice->StopExplorationGesture();
+		RelaxAt = Now + 0.5;
+		NextGestureTime = Now + (bWaitingForPlayerCommand ? 2.0 : 4.0);
+		return;
+	}
+	if (bCamp && LevelFlowDirector->IsA<AAesirCampfireStart>())
+	{
+		if (!Alice->IsPlayingExplorationGesture())
+		{
+			const FVector ToFire = LevelFlowDirector->GetActorLocation() - Alice->GetActorLocation();
+			if (!ToFire.IsNearlyZero())
+				Alice->SetActorRotation(FRotator(0.0, ToFire.Rotation().Yaw, 0.0));
+		}
+		if (Alice->UpdateCampPose()) return;
+	}
+	if (!bCamp) UpdateAttention(*Alice, Now);
+	if (!bCamp && Alice->UpdateExplorationGait())
+	{
+		RelaxAt = Now;
+		NextGestureTime = Now + (bWaitingForPlayerCommand ? 2.0 : 4.0);
+		return;
+	}
+	if (Now < NextGestureTime)
+	{
+		if (Now >= RelaxAt)
+			Alice->PlayExplorationGesture(TEXT("idle"));
+		return;
+	}
+	const TCHAR* Idle[] = { TEXT("gesture.look_around"), TEXT("gesture.think"), TEXT("gesture.look_away") };
+	const int32 First = bCamp ? 1 : 0;
+	FString Gesture = Idle[(First + AmbientIndex) % UE_ARRAY_COUNT(Idle)];
+	const APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
+	const AActor* Target = nullptr;
+	if (!bCamp && Player)
+	{
+		if (bWaitingForPlayerCommand)
+			Target = Player;
+		else
+		{
+			for (const auto& Marker : RouteMarkers)
+				if (Marker.IsValid() && Marker->IsOnApproach(Player->GetActorLocation()))
+				{
+					Target = Marker.Get();
+					break;
+				}
+			auto* Camp = Cast<AAesirCampfireStart>(LevelFlowDirector.Get());
+			if (!Target && Camp && FVector::DistSquared(Player->GetActorLocation(), Camp->GetActorLocation()) < FMath::Square(750.0))
+				Target = Camp->GetExitLandmark();
+		}
+	}
+	const double Bearing = RelativeBearing(*Alice, Target);
+	if (Target != LastGlanceTarget.Get() && FMath::Abs(Bearing) > 22.0)
+		Gesture = Bearing < 0 ? TEXT("gesture.glance_left") : TEXT("gesture.glance_right");
+	if (Alice->PlayExplorationGesture(Gesture))
+	{
+		LastGlanceTarget = Target;
+		AmbientIndex = (AmbientIndex + 1) % UE_ARRAY_COUNT(Idle);
+		NextGestureTime = Now + (bWaitingForPlayerCommand ? 9.0 : 13.0) + AmbientIndex * 1.4;
+	}
+	else NextGestureTime = Now + 1.0;
+}
+
+void AAesirCompanionAIController::HandleExplorationReply(const FCompanionChatReply& Reply)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	if (!Alice || Reply.GestureId == TEXT("idle") ||
+		Reply.CompanionId != Alice->GetCompanionId().ToString() || !IsExplorationAllowed() ||
+		(CombatLesson.IsValid() && CombatLesson->IsActive())) return;
+	FString Gesture = Reply.GestureId.IsEmpty() && !Reply.ReplyText.IsEmpty()
+		? TEXT("gesture.nod") : Reply.GestureId;
+	if (Gesture == TEXT("gesture.nod"))
+	{
+		const double Bearing = RelativeBearing(*Alice, UGameplayStatics::GetPlayerPawn(this, 0));
+		if (FMath::Abs(Bearing) > 22.0)
+			Gesture = Bearing < 0 ? TEXT("gesture.nod_left") : TEXT("gesture.nod_right");
+	}
+	const double Now = GetWorld()->GetTimeSeconds();
+	EndDiscovery();
+	AttendUntil = Now + 3.0;
+	PendingGesture.Reset();
+	if (Alice->PlayExplorationGesture(Gesture, true, Reply.bInterruptible))
+		NextGestureTime = Now + 9.0;
+	else if (Alice->GetVelocity().SizeSquared2D() >= 100.0 || ApproachId.IsValid())
+	{
+		PendingGesture = Gesture;
+		bPendingInterruptible = Reply.bInterruptible;
+	}
+}
+
 void AAesirCompanionAIController::HandleConversationReset()
 {
+	ResetAttention();
+	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn())) Alice->StopExplorationGesture();
 	ResetExplorationCommand(IsExplorationAllowed());
 	AppliedDirectiveIds.Reset();
 }
 
 void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, EAesirLevelFlowState NewState)
 {
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	const auto* Camp = Cast<AAesirCampfireStart>(LevelFlowDirector.Get());
+	const bool bRise = NewState == EAesirLevelFlowState::OpeningCinematic && Camp && Alice &&
+		(Alice->IsPlayingExplorationClip(TEXT("rest")) || Alice->IsPlayingExplorationClip(TEXT("sit")));
+	// When the player starts early, match the current height instead of snapping
+	// down to the beginning of a fully seated rise.
+	float RisePhase = 0.f;
+	if (bRise && Alice->IsPlayingExplorationClip(TEXT("sit")))
+	{
+		const auto* Mesh = Alice->GetMesh();
+		const double Height = Mesh->GetComponentTransform().InverseTransformPosition(
+			Mesh->GetSocketLocation(TEXT("pelvis"))).Z;
+		RisePhase = FMath::GetMappedRangeValueClamped(FVector2D(18, 105), FVector2D(0.30, 0.92), Height);
+	}
+	if (NewState == EAesirLevelFlowState::MainMenu) Discovered.Reset();
+	RefreshGestureTimer();
+	if (bRise) Alice->BeginCampRise(Camp->StandUpPlayRate, RisePhase);
+	if (Alice && NewState == EAesirLevelFlowState::Exploration)
+		Alice->PlayExplorationGesture(TEXT("idle"));
 	if (NewState != EAesirLevelFlowState::BossCombat)
 	{
 		if (UAesirCompanionCombatComponent* Combat = ScopedCombatComponent.Get())
@@ -499,6 +843,7 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 
 void AAesirCompanionAIController::HandleCompanionDeath(AController*, AActor*)
 {
+	ClearGestures();
 	if (UAesirCompanionCombatComponent* Combat = ScopedCombatComponent.Get())
 	{
 		Combat->ResetCombatContext(TEXT("COMPANION_DEAD"));
@@ -512,6 +857,8 @@ void AAesirCompanionAIController::HandleCompanionDeath(AController*, AActor*)
 
 void AAesirCompanionAIController::ReleaseBindings()
 {
+	ClearGestures();
+	Discovered.Reset();
 	StopFollowTrail();
 	if (UAesirCompanionCombatComponent* Combat = ScopedCombatComponent.Get())
 	{
@@ -525,6 +872,7 @@ void AAesirCompanionAIController::ReleaseBindings()
 	{
 		if (UCompanionChatSubsystem* Chat = Instance->GetSubsystem<UCompanionChatSubsystem>())
 		{
+			Chat->OnReplyReceived.RemoveDynamic(this, &AAesirCompanionAIController::HandleExplorationReply);
 			Chat->OnDirectiveReceived.RemoveDynamic(this, &AAesirCompanionAIController::HandleAgentDirective);
 			Chat->OnConversationReset.RemoveDynamic(this, &AAesirCompanionAIController::HandleConversationReset);
 			Chat->OnCombatHandoffStarted.RemoveDynamic(this, &AAesirCompanionAIController::HandleConversationReset);
