@@ -6,6 +6,11 @@
 #include "Misc/PackageName.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
 #include "Misc/AutomationTest.h"
+#include "Combat/AesirPoiseComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "GameFramework/Actor.h"
+#include "UObject/Package.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossAttackTimingTest,
 	"Aesir.Boss.AttackTiming.Playback", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -115,6 +120,49 @@ bool FAesirBossPhaseTwoTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Ready in front"), CanLink(true, 10., 10., 190.f, 1.f));
 	TestTrue(TEXT("Phase two offers a longer dodge window"),
 		LockPosition(0.994f, PhaseLockLead) < LockPosition(0.994f, 0.14f));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossCounterWindowTest,
+	"Aesir.Boss.AttackTiming.CounterWindow", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirBossCounterWindowTest::RunTest(const FString& Parameters)
+{
+	const UWorld::InitializationValues Init = UWorld::InitializationValues()
+		.InitializeScenes(false).AllowAudioPlayback(false).CreateNavigation(false)
+		.CreateAISystem(false).ShouldSimulatePhysics(false).SetTransactional(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false,
+		MakeUniqueObjectName(GetTransientPackage(), UWorld::StaticClass(), TEXT("AesirBossCounterTest")),
+		GetTransientPackage(), true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("Counter test world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	AActor* Owner = World->SpawnActor<AActor>();
+	if (TestNotNull(TEXT("Poise owner"), Owner))
+	{
+		auto* Poise = NewObject<UAesirPoiseComponent>(Owner);
+		Owner->AddInstanceComponent(Poise);
+		Poise->RegisterComponent();
+		const float Max = Poise->GetMaxPoise();
+		TestFalse(TEXT("No initial exposure"), Poise->IsCounterWindowOpen());
+		TestTrue(TEXT("Open after swing"), Poise->OpenCounterWindow(1.2f));
+		Poise->ApplyPoiseDamage(0.f);
+		TestTrue(TEXT("Zero cannot consume bonus"), Poise->IsCounterWindowOpen());
+		Poise->ApplyPoiseDamage(10.f);
+		TestEqual(TEXT("First strike doubles poise damage"), Poise->GetCurrentPoise(), Max - 20.f);
+		Poise->ApplyPoiseDamage(10.f);
+		TestEqual(TEXT("Second strike is normal"), Poise->GetCurrentPoise(), Max - 30.f);
+		Poise->OpenCounterWindow(0.05f);
+		World->Tick(LEVELTICK_TimeOnly, 0.1f);
+		TestFalse(TEXT("Missed opportunity expires"), Poise->IsCounterWindowOpen());
+		Poise->OpenCounterWindow(1.2f);
+		Poise->ResetPoise();
+		TestFalse(TEXT("Reset clears exposure"), Poise->IsCounterWindowOpen());
+		Poise->OpenCounterWindow(1.2f);
+		TestTrue(TEXT("Bonus can trigger break"), Poise->ApplyPoiseDamage(Max / 2.f));
+		TestFalse(TEXT("No opening on broken poise"), Poise->OpenCounterWindow(1.2f));
+	}
+	World->DestroyWorld(false);
+	GEngine->DestroyWorldContext(World);
 	return true;
 }
 

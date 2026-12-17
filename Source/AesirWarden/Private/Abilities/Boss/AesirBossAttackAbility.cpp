@@ -15,6 +15,7 @@
 #include "Tags/AesirGameplayTags.h"
 #include "AbilitySystemComponent.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "GameplayEffect.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Pawn.h"
@@ -262,6 +263,18 @@ void UAesirBossAttackAbility::ActivateAbility(
 			if (RestoreBladeRateAt > 0.f) Anim->Montage_SetPlayRate(Instance->Montage, 0.68f);
 			BladeVariant = RestoreBladeRateAt > 0.f ? TEXT("Combo8_DelayedCleave") : TEXT("StandardHeavy");
 		}
+		if (bCustom)
+		{
+			// Stretch only the backswing. Restore full speed before contact.
+			if (bLight)
+			{
+				RestoreBladeRateAt = 0.24f;
+				Anim->Montage_SetPlayRate(Instance->Montage, 0.57f);
+			}
+			BladeRecoveryAt = AesirBossAttackTiming::LastWindowEnd(*Instance->Montage);
+			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_TELL variant=%s instance=%d"),
+				*BladeVariant, AttackInstanceId);
+		}
 		Actions->SetFollowThroughVariant(BladeVariant);
 	}
 	ComboPosition = -1.0f;
@@ -274,10 +287,11 @@ void UAesirBossAttackAbility::ActivateAbility(
 		if (End > 0.0f)
 			ComboPosition = End + AesirBossAttackTiming::LinkDelay(AttackAction);
 	}
-	FacingLockPosition = AttackAction == EAesirBossAction::HeavyAttack
+	const float HeavyLead = bPhaseTwo
+		? FMath::Max(HeavyFacingLockLead, AesirBossAttackTiming::PhaseLockLead) : HeavyFacingLockLead;
+	FacingLockPosition = (bCustom || AttackAction == EAesirBossAction::HeavyAttack)
 		? AesirBossAttackTiming::LockPosition(
-			AesirBossAttackTiming::FirstWindowPosition(*Instance->Montage),
-			bPhaseTwo ? FMath::Max(HeavyFacingLockLead, AesirBossAttackTiming::PhaseLockLead) : HeavyFacingLockLead)
+			AesirBossAttackTiming::FirstWindowPosition(*Instance->Montage), bCustom ? 0.36f : HeavyLead)
 		: -1.0f;
 
 	GetWorld()->GetTimerManager().SetTimer(PlaybackTimer, this,
@@ -347,6 +361,23 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		if (FacingController.IsValid()) FacingController->LockActionFacing();
 	}
 
+	// Pay off defending the single-swing follow-up, never a cancelled windup
+	// or the pause between strikes in a fallback multi-hit montage.
+	if (bBladeWindowStarted && BladeRecoveryAt > 0.f && Instance->GetPosition() >= BladeRecoveryAt &&
+		Instance->IsActive() && IsValid(ActiveCombatComponent) && !ActiveCombatComponent->IsDamageWindowActive())
+	{
+		BladeRecoveryAt = -1.f;
+		const auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
+		AActor* Boss = ActorInfo->AvatarActor.Get();
+		auto* Poise = IsValid(Boss) ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+		constexpr float Duration = 1.2f;
+		if (Actions && Actions->IsPhaseTwo() && Poise && Poise->OpenCounterWindow(Duration))
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING variant=%s instance=%d duration=%.2f"),
+				*BladeVariant, AttackInstanceId, Duration);
+		}
+	}
+
 	if (ComboPosition < 0.0f || Instance->GetPosition() < ComboPosition)
 		return;
 
@@ -396,6 +427,8 @@ void UAesirBossAttackAbility::EndAbility(
 		World->GetTimerManager().ClearTimer(PlaybackTimer);
 	AttackAnim.Reset();
 	BladeVariant.Reset();
+	BladeRecoveryAt = -1.f;
+	bBladeWindowStarted = false;
 	RestoreBladeRateAt = -1.f;
 	const bool bApplyRecovery = AttackInstanceId != INDEX_NONE && !bWasCancelled && !bHandedOff;
 	bHandedOff = false;
@@ -456,6 +489,7 @@ void UAesirBossAttackAbility::HandleAttackWindowStarted()
 {
 	if (!BladeVariant.IsEmpty())
 	{
+		bBladeWindowStarted = true;
 		UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_WINDOW variant=%s instance=%d"),
 			*BladeVariant, AttackInstanceId);
 	}

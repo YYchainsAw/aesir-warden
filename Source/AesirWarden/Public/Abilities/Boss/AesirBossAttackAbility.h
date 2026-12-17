@@ -84,6 +84,8 @@ private:
 	bool bHandedOff = false;
 	FString BladeVariant;
 	float RestoreBladeRateAt = -1.f;
+	float BladeRecoveryAt = -1.f;
+	bool bBladeWindowStarted = false;
 	float FurthestPosition = 0.0f;
 	double LastProgressSeconds = 0.0;
 
