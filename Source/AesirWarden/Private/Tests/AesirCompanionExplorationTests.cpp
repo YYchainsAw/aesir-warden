@@ -13,6 +13,35 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
+#include "Services/Companion/CompanionCombatSubsystem.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionTeamworkTest,
+	"Aesir.Companion.Combat.Teamwork",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCompanionTeamworkTest::RunTest(const FString&)
+{
+	auto* Combat = NewObject<UCompanionCombatSubsystem>(NewObject<UGameInstance>());
+	TestFalse(TEXT("No automatic opening strike"), Combat->HasTeamStrikeWindow(0.0));
+	Combat->TeamStrikeUntil = 9.0;
+	Combat->NextTeamStrikeAt = 8.0;
+	TestFalse(TEXT("Cooldown suppresses repeated attacks"), Combat->HasTeamStrikeWindow(7.9));
+	TestTrue(TEXT("Hit window usable at cooldown boundary"), Combat->HasTeamStrikeWindow(8.0));
+	TestFalse(TEXT("Late attacks do not consume a stale window"), Combat->HasTeamStrikeWindow(9.1));
+	Combat->DeferAutonomousBasicAttack();
+	TestFalse(TEXT("A player order supersedes queued assistance"), Combat->HasTeamStrikeWindow(8.5));
+	TestFalse(TEXT("No resurrection"), Combat->CanRescue(0.f, 150.f));
+	TestFalse(TEXT("No early rescue"), Combat->CanRescue(46.f, 150.f));
+	TestTrue(TEXT("Rescue at 30 percent"), Combat->CanRescue(45.f, 150.f));
+	Combat->bRescueSpent = true;
+	TestFalse(TEXT("A second attack cannot be interrupted"), Combat->CanRescue(1.f, 150.f));
+	Combat->TeamStrikeUntil = 20.0;
+	Combat->EndLocalBossEncounter();
+	TestTrue(TEXT("Retry restores the rescue"), Combat->CanRescue(1.f, 150.f));
+	TestFalse(TEXT("Retry drops all old hit windows"), Combat->HasTeamStrikeWindow(10.0));
+	TestEqual(TEXT("Retry clears the teamwork cooldown"), Combat->NextTeamStrikeAt, 0.0);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionExplorationExecutionTest,
 	"Aesir.Companion.ExplorationExecution",

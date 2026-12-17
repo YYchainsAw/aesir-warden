@@ -911,6 +911,7 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 	{
 		Discovered.Reset();
 		bSuggestedMissingClue = false;
+		bCampFarewell = bCampPromptExpired = false;
 	}
 	RefreshGestureTimer();
 	if (bRise) Alice->BeginCampRise(Camp->StandUpPlayRate, RisePhase);
@@ -969,6 +970,7 @@ void AAesirCompanionAIController::ReleaseBindings()
 	ClearGestures();
 	Discovered.Reset();
 	bSuggestedMissingClue = false;
+	bCampFarewell = bCampPromptExpired = false;
 	StopFollowTrail();
 	if (UAesirCompanionCombatComponent* Combat = ScopedCombatComponent.Get())
 	{

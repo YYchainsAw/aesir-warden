@@ -646,6 +646,50 @@ bool UAesirCompanionCombatComponent::ExecuteAutonomousBasicAttack(AActor* Target
 	return ExecuteLocalBattleDirective(Target, DirectiveId, false);
 }
 
+static CompanionCombat::FDirective MakeAliceBattleDirective(const AAesirCompanionCharacter& Companion,
+	AActor* Target, const FString& DirectiveId, bool bPoiseBurst)
+{
+	CompanionCombat::FDirective Directive;
+	Directive.RequestId = DirectiveId;
+	Directive.DirectiveId = DirectiveId;
+	Directive.AgentId = Companion.GetCompanionId().ToString();
+	Directive.Domain = TEXT("combat");
+	Directive.ActionType = bPoiseBurst ? TEXT("burst") : TEXT("basic_attack");
+	Directive.AbilityId = bPoiseBurst ? TEXT("ability.alice.explosion") : TEXT("ability.alice.basic_attack");
+	Directive.TargetId = TEXT("encounter.primary_hostile");
+	Directive.Source = bPoiseBurst ? LocalPoiseBurstSource : LocalAutonomousAttackSource;
+	Directive.ValidUntilSeconds = FPlatformTime::Seconds() + LocalExecutionWindowSeconds;
+	Directive.LocalTarget = Target;
+	Directive.bLocalPoiseBurst = bPoiseBurst;
+	Directive.bLocalAutonomousAttack = !bPoiseBurst;
+	return Directive;
+}
+
+bool UAesirCompanionCombatComponent::TryInterruptForRescue(AActor* Target)
+{
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetOwner());
+	if (!Alice || !IsValid(Target) || bResetting || PendingDirective.IsSet()) return false;
+	auto* Combat = Target->FindComponentByClass<UAesirCombatComponent>();
+	EAesirAttackType AttackType;
+	EAesirGuardInteraction Interaction;
+	if (!Combat || !Combat->GetActiveTelegraph(AttackType, Interaction)) return false;
+
+	// Use the same encounter, state, range and line-of-sight gates as the ranged
+	// burst. This passive interrupt neither casts nor spends the player's burst.
+	FString Failure;
+	if (!ValidateOwnerAndTarget(MakeAliceBattleDirective(*Alice, Target, TEXT("rescue"), true), Failure)) return false;
+	Combat->ApplyCounterStagger(1.15f);
+	if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
+		VFX->SpawnAliceExplosion(Target->GetActorLocation());
+	if (ExplosionImpactSound)
+		UGameplayStatics::PlaySoundAtLocation(this, ExplosionImpactSound, Target->GetActorLocation(), 0.75f);
+	if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+		Feedback->OnCombatCallout.Broadcast(NSLOCTEXT("AliceSupport", "Rescue", "艾莉　我拦住他了，快退！"),
+			FLinearColor(0.57f, 0.86f, 1.0f), 1.8f);
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RESCUE: interrupted=%s recoil=1.15"), *GetNameSafe(Target));
+	return true;
+}
+
 bool UAesirCompanionCombatComponent::ExecuteLocalBattleDirective(AActor* Target, const FString& DirectiveId, bool bPoiseBurst)
 {
 	const AAesirCompanionCharacter* Companion = Cast<AAesirCompanionCharacter>(GetOwner());
@@ -656,20 +700,7 @@ bool UAesirCompanionCombatComponent::ExecuteLocalBattleDirective(AActor* Target,
 			(Existing->Result == TEXT("accepted") || Existing->Result == TEXT("executed"));
 	}
 
-	CompanionCombat::FDirective Directive;
-	Directive.RequestId = DirectiveId;
-	Directive.DirectiveId = DirectiveId;
-	Directive.AgentId = Companion->GetCompanionId().ToString();
-	Directive.Domain = TEXT("combat");
-	Directive.ActionType = bPoiseBurst ? TEXT("burst") : TEXT("basic_attack");
-	Directive.AbilityId = bPoiseBurst ? TEXT("ability.alice.explosion") : TEXT("ability.alice.basic_attack");
-	Directive.TargetId = TEXT("encounter.primary_hostile");
-	Directive.Source = bPoiseBurst ? LocalPoiseBurstSource : LocalAutonomousAttackSource;
-	Directive.ValidUntilSeconds = FPlatformTime::Seconds() + LocalExecutionWindowSeconds;
-	Directive.LocalTarget = Target;
-	Directive.bLocalPoiseBurst = bPoiseBurst;
-	Directive.bLocalAutonomousAttack = !bPoiseBurst;
-	return ExecuteDirective(Directive);
+	return ExecuteDirective(MakeAliceBattleDirective(*Companion, Target, DirectiveId, bPoiseBurst));
 }
 
 bool UAesirCompanionCombatComponent::ExecuteDirective(const CompanionCombat::FDirective& Directive)

@@ -11,6 +11,7 @@
 #include "EngineUtils.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
+#include "Framework/Flow/AesirCampfireStart.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -65,7 +66,8 @@ void AAesirCompanionAIController::EndDiscovery()
 {
 	if (Discovery == EDiscovery::None) return;
 	// Release only the clue gesture, never a locomotion or combat montage.
-	if (Discovery == EDiscovery::Read || Discovery == EDiscovery::Reacting ||
+	if (Discovery == EDiscovery::CampDepart || Discovery == EDiscovery::CampLook ||
+		Discovery == EDiscovery::Read || Discovery == EDiscovery::Reacting ||
 		Discovery == EDiscovery::Suggesting || Discovery == EDiscovery::Waiting)
 	{
 		if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()); Alice && Alice->IsPlayingExplorationGesture(false))
@@ -97,19 +99,35 @@ bool AAesirCompanionAIController::CanInspectDiscovery() const
 	const ACharacter* Player = PC ? PC->GetCharacter() : nullptr;
 	const AActor* Target = DiscoveryTarget.Get();
 	const auto* Orders = GetPawn() ? GetPawn()->FindComponentByClass<UTacticalOrderComponent>() : nullptr;
-	return Discovery == EDiscovery::Waiting && Target && Player && !PC->IsCompanionChatOpen() &&
+	const bool bCamp = Discovery == EDiscovery::CampReady && !bCampFarewell;
+	return (bCamp || Discovery == EDiscovery::Waiting) && Target && Player && !PC->IsCompanionChatOpen() &&
 		!bWaitingForPlayerCommand && !bFollowingPlayerCommand && IsExplorationAllowed() &&
 		(!CombatLesson.IsValid() || !CombatLesson->IsActive()) && (!Orders || !Orders->IsEncounterActive()) &&
 		(!ScopedCombatComponent.IsValid() || (!ScopedCombatComponent->IsExecutingCombatAbility() &&
 			!ScopedCombatComponent->HasPendingCombatDirective())) &&
-		Player->GetCharacterMovement()->IsMovingOnGround() && InReach(*Player, *Target, 380.0) &&
-		FVector::DistSquared2D(GetPawn()->GetActorLocation(), Target->GetActorLocation()) < FMath::Square(340.0) &&
+		Player->GetCharacterMovement()->IsMovingOnGround() &&
+		(bCamp ? (Player->GetVelocity().SizeSquared2D() < 100.0 && InReach(*Player, *Target, 620.0) &&
+			FVector::DistSquared(GetPawn()->GetActorLocation(), Player->GetActorLocation()) < FMath::Square(520.0))
+		: (InReach(*Player, *Target, 380.0) &&
+			FVector::DistSquared2D(GetPawn()->GetActorLocation(), Target->GetActorLocation()) < FMath::Square(340.0))) &&
 		LineOfSightTo(Player);
 }
 
 bool AAesirCompanionAIController::InspectDiscovery()
 {
 	if (!CanInspectDiscovery()) return false;
+	if (Discovery == EDiscovery::CampReady)
+	{
+		auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+		if (!Alice) return false;
+		bCampFarewell = true;
+		Discovery = EDiscovery::CampDepart;
+		DiscoverySince = GetWorld()->GetTimeSeconds();
+		DiscoveryHint = LOCTEXT("CampDepart", "艾莉　让火再烧一会儿。回来的时候，远远就能看见。");
+		const bool bPlayed = Alice->PlayExplorationGesture(TEXT("gesture.enthusiastic_nod"), true);
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_DEPART: nodded=%d"), bPlayed);
+		return true;
+	}
 	Discovered.Add(DiscoveryIndex);
 	Discovery = EDiscovery::Read;
 	DiscoverySince = GetWorld()->GetTimeSeconds();
@@ -126,9 +144,70 @@ bool AAesirCompanionAIController::InspectDiscovery()
 	return true;
 }
 
+bool AAesirCompanionAIController::UpdateCampFarewell(AAesirCompanionCharacter& Alice, ACharacter& Player,
+	double Now, bool bStill)
+{
+	const bool bStarting = Discovery == EDiscovery::None;
+	if (bStarting && bCampPromptExpired)
+	{
+		if (LevelFlowDirector.IsValid() && !InReach(Player, *LevelFlowDirector.Get(), 620.0)) bCampPromptExpired = false;
+		return false;
+	}
+	if (bStarting && (bCampFarewell || StationarySince < 0.0 || Now - StationarySince < 3.0 ||
+		!Discovered.IsEmpty() || (CombatLesson.IsValid() && CombatLesson->IsComplete()))) return false;
+	auto* Camp = Cast<AAesirCampfireStart>(LevelFlowDirector.Get());
+	if (!Camp || !bStill || GetMoveStatus() != EPathFollowingStatus::Idle ||
+		Alice.GetVelocity().SizeSquared2D() >= 100.0 || !InReach(Player, *Camp, 620.0) ||
+		FVector::DistSquared(Alice.GetActorLocation(), Player.GetActorLocation()) >= FMath::Square(520.0) ||
+		!LineOfSightTo(&Player))
+	{
+		if (!bStarting) EndDiscovery();
+		return false;
+	}
+	if (bStarting)
+	{
+		Discovery = EDiscovery::CampReady;
+		DiscoveryTarget = Camp;
+		DiscoverySince = Now;
+		DiscoveryHint = LOCTEXT("CampReady", "[F]　和艾莉商量出发");
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_READY"));
+	}
+	if (Discovery == EDiscovery::CampReady)
+	{
+		if (Now - DiscoverySince > 9.0)
+		{
+			EndDiscovery();
+			// Avoid repeating the prompt until the player leaves camp.
+			bCampPromptExpired = true;
+			return false;
+		}
+		if (!Alice.IsPlayingExplorationGesture(false)) TurnTo(Alice, Player.GetActorLocation());
+	}
+	else if (Now - DiscoverySince >= 5.5)
+	{
+		EndDiscovery();
+		return false;
+	}
+	else if (Discovery == EDiscovery::CampDepart && Now - DiscoverySince >= 1.2 &&
+		!Alice.IsPlayingExplorationGesture(false))
+	{
+		const FVector Fire = Camp->GetActorLocation() - Alice.GetActorLocation();
+		const double Angle = FMath::FindDeltaAngleDegrees(Alice.GetActorRotation().Yaw, Fire.Rotation().Yaw);
+		const TCHAR* Gesture = FMath::Abs(Angle) < 18.0 ? TEXT("gesture.think") :
+			(Angle < 0.0 ? TEXT("gesture.glance_left") : TEXT("gesture.glance_right"));
+		const bool bPlayed = Alice.PlayExplorationGesture(Gesture);
+		Discovery = EDiscovery::CampLook;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_LOOK: gesture=%s played=%d"), Gesture, bPlayed);
+	}
+	return true;
+}
+
 bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alice, ACharacter& Player,
 	double Now, bool bStill)
 {
+	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampDepart || Discovery == EDiscovery::CampLook)
+		return UpdateCampFarewell(Alice, Player, Now, bStill);
+	if (Discovery == EDiscovery::None && UpdateCampFarewell(Alice, Player, Now, bStill)) return true;
 	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
 	if (Discovery == EDiscovery::Suggesting)
 	{

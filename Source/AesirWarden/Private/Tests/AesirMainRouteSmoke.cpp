@@ -675,6 +675,47 @@ private:
 		return true;
 	}
 
+	bool CheckCampFarewell(APlayerController* PC)
+	{
+		const double Now = World->GetTimeSeconds();
+		if (CampProbeStart < 0.0) CampProbeStart = Now;
+		if (Now - CampProbeStart > 18.0) return Finish(TEXT("Camp departure prompt or gesture timed out."));
+		if (!Alice.IsValid() && !ResolveActors()) return true;
+		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+		if (!AI) return Finish(TEXT("Missing Alice at camp."));
+		const FVector Focus = Alice->GetActorLocation() - Player->GetActorLocation();
+		PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(), Focus.Rotation(), World->GetDeltaSeconds(), 5.f));
+		if (CampPressed < 0.0)
+		{
+			if (!AI->CanInspectDiscovery()) return true;
+			if (CampReady < 0.0) CampReady = Now;
+			if (Now - CampReady < 1.0) return true;
+			FScreenshotRequest::RequestScreenshot(TEXT("CampPrompt"), true, false);
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Pressed, 0));
+			CampPressed = Now;
+			return true;
+		}
+		if (!bReleasedCamp)
+		{
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Released, 0));
+			bReleasedCamp = true;
+		}
+		if (Now - CampPressed < 0.25) return true;
+		if (AI->GetDiscoveryCount() != 0 || AI->CanInspectDiscovery()) return Finish(TEXT("Camp dialogue advanced a clue or repeated."));
+		if (!bSawCampNod)
+		{
+			if (!Alice->IsPlayingExplorationClip(TEXT("gesture.enthusiastic_nod")) || AI->GetDiscoveryHint().IsEmpty())
+				return Finish(TEXT("Missing Alice departure nod or dialogue."));
+			bSawCampNod = true;
+			FScreenshotRequest::RequestScreenshot(TEXT("CampFarewell"), true, false);
+		}
+		if (Now - CampPressed < 1.2 || !Alice->IsPlayingExplorationGesture(false) ||
+			Alice->IsPlayingExplorationClip(TEXT("gesture.enthusiastic_nod"))) return true;
+		bCampProbeDone = true;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_PROBE_PASS: nodded=1 looked=1 clues=0"));
+		return true;
+	}
+
 	bool CheckDiscovery(APlayerController* PC)
 	{
 		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
@@ -1121,6 +1162,7 @@ private:
 		switch (Stage)
 		{
 		case EStage::StartWalk:
+			if (bCampProbe && !bCampProbeDone) return CheckCampFarewell(Controller);
 			if (bPresenceSmoke && !bPresenceDone) return CheckPresence(Controller);
 			if (bGestureSmoke && GestureStep < 8) return CheckGestures(Controller);
 			if (bFollowWalk)
@@ -1393,6 +1435,13 @@ private:
 	double BestWalkDistance = TNumericLimits<double>::Max();
 	double LastWalkProgressAt = 0.0;
 	const double StartedAt;
+	const bool bCampProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirCampProbe"));
+	bool bCampProbeDone = false;
+	bool bReleasedCamp = false;
+	bool bSawCampNod = false;
+	double CampProbeStart = -1.0;
+	double CampReady = -1.0;
+	double CampPressed = -1.0;
 	const bool bDiscoverySmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
 	const bool bCheckDiscoveryInterruption = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoveryInterrupt"));
 	bool bInterruptionDone = false;
@@ -1473,6 +1522,7 @@ FAutoConsoleCommandWithWorld RunCommand(
 	TEXT("Aesir.MainRoute.Smoke"),
 	TEXT("Verify Main tutorial and falling-only transfer. Add -AesirMainRouteWalk for the full walk, ")
 	TEXT("-AesirFollowWalk to check Alice through the tutorial entrance, ")
+	TEXT("-AesirCampProbe to check the optional campfire farewell, ")
 	TEXT("-AesirDiscoverySmoke for both optional investigations and the full walk, ")
 	TEXT("-AesirCheckpointSmoke for checkpoint retries and optionally -AesirCheckpointFromBeginning to finish via restart."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
