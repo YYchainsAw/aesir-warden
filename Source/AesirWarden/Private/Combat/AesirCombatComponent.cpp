@@ -372,8 +372,9 @@ bool UAesirCombatComponent::IsExecutionTarget(const AActor* Target)
 	return Stats && IsInExecutionRange(Stats->GetHealth(), Stats->GetMaxHealth());
 }
 
-UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution()
+UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution(int32& OutVariant)
 {
+	OutVariant = 0;
 	if (ConfirmedExecution == 0)
 		return nullptr;
 	const int32 Preferred = ConfirmedExecution;
@@ -400,6 +401,7 @@ UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution()
 		if (UAnimMontage* Montage = Anim->PlaySlotAnimationAsDynamicMontage(
 			Sequence, TEXT("DefaultSlot"), 0.10f, 0.16f))
 		{
+			OutVariant = Variant;
 			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_ANIM sequence=%s duration=%.3f"),
 				*Asset, Montage->GetPlayLength());
 			return Montage;

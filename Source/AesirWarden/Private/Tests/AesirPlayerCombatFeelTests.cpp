@@ -11,6 +11,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimNotifies/AnimNotify.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
+#include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirCombatStateComponent.h"
@@ -552,6 +553,26 @@ bool FAesirPerfectEvadeTest::RunTest(const FString& Parameters)
 		Combat->bPendingEvadeCounter && Combat->PendingCounterTarget.Get() == Incoming->GetOwner());
 	Combat->CancelAttack(0.0f);
 	TestFalse(TEXT("Interrupted swing loses its counter"), Combat->PendingCounterTarget.IsValid());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirExecutionReactionTest,
+	"Aesir.Player.CombatFeel.ExecutionReaction",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirExecutionReactionTest::RunTest(const FString& Parameters)
+{
+	using FBoss = AAesirEnemyCharacter;
+	TestEqual(TEXT("No adjustment through a nearby capsule"), FBoss::ExecutionApproach(132.f, 130.f), 0.f);
+	TestEqual(TEXT("Alignment preserves minimum separation"), FBoss::ExecutionApproach(145.f, 100.f), 9.f);
+	TestEqual(TEXT("Gap correction is capped"), FBoss::ExecutionApproach(200.f, 100.f), 36.f);
+	TestEqual(TEXT("No forced movement at long range"), FBoss::ExecutionApproach(260.f, 100.f), 0.f);
+	TestTrue(TEXT("Short player montage reserves more time for the longer death"),
+		FBoss::ExecutionRecoilTime(2, 1.817f) < FBoss::ExecutionRecoilTime(1, 2.4f));
+	TestTrue(TEXT("First clip reserves enough time for the death"),
+		2.4f - FBoss::ExecutionRecoilTime(1, 2.4f) - 0.08f >= 1.417f);
+	TestTrue(TEXT("Second death plays at less than 1.3x"),
+		1.667f / (1.817f - FBoss::ExecutionRecoilTime(2, 1.817f) - 0.08f) < 1.3f);
 	return true;
 }
 

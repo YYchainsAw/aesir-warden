@@ -86,6 +86,7 @@ private:
 	void ResolvePendingMatchResult();
 	void StopMatchCombat();
 	void SampleExecution();
+	void HandleExecutionEnded(UAnimMontage* Montage, bool bInterrupted);
 	void PresentMatchResult();
 	bool RequestReload(const FString& Options);
 	FName RetryGate;

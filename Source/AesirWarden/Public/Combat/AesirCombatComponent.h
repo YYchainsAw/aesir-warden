@@ -68,7 +68,7 @@ public:
 	/** Shared by the heavy contact and the low-health HUD hint. */
 	static bool IsExecutionTarget(const AActor* Target);
 	/** Consumed by the match after same-frame deaths and attack cancellation. */
-	UAnimMontage* PlayConfirmedExecution();
+	UAnimMontage* PlayConfirmedExecution(int32& OutVariant);
 	void TryLightAttack();
 	void TryHeavyAttack();
 	void TryGapCloserSkill();
