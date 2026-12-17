@@ -12,6 +12,7 @@
 #include "BrainComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirExecutionCamera.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Engine/Engine.h"
@@ -273,6 +274,10 @@ void AAesirCombatPrototypeGameMode::FinishCombat(EAesirMatchResult NewResult)
 			// Even teardown of the mesh or an interrupted montage cannot strand the result.
 			const float Duration = FMath::Clamp(Montage->GetPlayLength() + 0.1f, 0.25f, 3.5f);
 			ACharacter* Player = Cast<ACharacter>(MatchPlayer.Get());
+			// The lethal hit applies per-actor hit stop. Release its remaining
+			// frames so the two montages share one timeline from frame zero.
+			if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+				Feedback->ClearActorHitStop(Player);
 			if (auto* Boss = Cast<AAesirEnemyCharacter>(MatchBoss.Get()))
 				Boss->BeginExecutionReaction(Player, Variant, Montage->GetPlayLength());
 			FAesirExecutionCamera::Begin(Player, MatchBoss.Get(), Duration);
@@ -313,6 +318,14 @@ void AAesirCombatPrototypeGameMode::SampleExecution()
 	const bool bPlaying = Anim && Montage && Anim->Montage_IsPlaying(Montage);
 	UE_LOG(LogAesirWarden, Display, TEXT("PLAYER_EXECUTION_SAMPLE playing=%d position=%.3f"),
 		bPlaying ? 1 : 0, bPlaying ? Anim->Montage_GetPosition(Montage) : 0.f);
+	const auto* Boss = Cast<ACharacter>(MatchBoss.Get());
+	const auto* BossAnim = Boss && Boss->GetMesh() ? Boss->GetMesh()->GetAnimInstance() : nullptr;
+	if (const auto* BossMontage = BossAnim ? BossAnim->GetCurrentActiveMontage() : nullptr)
+	{
+		UE_LOG(LogAesirWarden, Display, TEXT("BOSS_EXECUTION_SAMPLE playing=%d position=%.3f length=%.3f"),
+			BossAnim->Montage_IsPlaying(BossMontage) ? 1 : 0, BossAnim->Montage_GetPosition(BossMontage),
+			BossMontage->GetPlayLength());
+	}
 }
 
 void AAesirCombatPrototypeGameMode::PresentMatchResult()

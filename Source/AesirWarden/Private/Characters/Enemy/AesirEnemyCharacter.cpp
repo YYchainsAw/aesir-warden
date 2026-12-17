@@ -405,6 +405,18 @@ bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Vari
 		auto* Clip = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Name));
 		return Clip && Clip->GetSkeleton() == ReactionMesh->GetSkeleton() && Clip->GetPlayLength() > 0.f ? Clip : nullptr;
 	};
+	// A matched target includes the recoil and the fall on the player's
+	// timeline. Never substitute the other take, or play a second lead-in.
+	ExecutionDeath = LoadReaction(FString::Printf(TEXT("AS_Boss_Target_%02d"), Variant));
+	if (ExecutionDeath)
+	{
+		AlignForExecution(*Player);
+		ExecutionFallTime = PlayerDuration;
+		UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_BEGIN variant=%d recoil=0.000 death=%s hp=%.1f paired=1"),
+			Variant, *GetNameSafe(ExecutionDeath.Get()), GetGASHealth());
+		PlayExecutionFall();
+		return true;
+	}
 	for (const int32 Choice : {Variant, 3 - Variant})
 	{
 		ExecutionDeath = LoadReaction(FString::Printf(TEXT("AS_Boss_Die_%02d"), Choice));
