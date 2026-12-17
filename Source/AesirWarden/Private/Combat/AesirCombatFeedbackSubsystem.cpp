@@ -313,6 +313,27 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 	BroadcastRelevantCallout(Event);
 }
 
+void UAesirCombatFeedbackSubsystem::TriggerExecutionContact(AActor* Player, AActor* Target, const FVector& Location)
+{
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !IsPlayerActor(Player) || !IsValid(Target))
+		return;
+
+	// The lethal hit is already resolved. Never apply hit stop to just one
+	// participant here, or repeat combat callouts during the paired animation.
+	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayPlayerHit(Location, true);
+	if (auto* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		VFX->SpawnPlayerWeaponHit(Location, (Player->GetActorLocation() - Location).GetSafeNormal(), true);
+	SpawnImpactFlash(Location, FLinearColor(1.f, 0.56f, 0.24f), 14000.f, 340.f, 0.09f);
+
+	FAesirCombatImpactEvent Contact;
+	Contact.Attacker = Player;
+	Contact.Target = Target;
+	Contact.ImpactType = EAesirCombatImpactType::Execution;
+	PlayPlayerImpactShake(Contact);
+}
+
 void UAesirCombatFeedbackSubsystem::TriggerPoiseBreakFeedback(AActor* BrokenActor, AActor* Instigator)
 {
 	if (!IsValid(BrokenActor))

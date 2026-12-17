@@ -448,6 +448,10 @@ bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Vari
 		UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_BEGIN variant=%d recoil=0.000 death=%s hp=%.1f paired=1"),
 			Variant, *GetNameSafe(ExecutionDeath.Get()), GetGASHealth());
 		PlayExecutionFall();
+		if (auto* HeroAnim = Player->GetMesh() ? Player->GetMesh()->GetAnimInstance() : nullptr)
+		{
+			UpdateExecutionContact(HeroAnim, HeroAnim->GetCurrentActiveMontage(), Variant);
+		}
 		return true;
 	}
 	for (const int32 Choice : {Variant, 3 - Variant})
@@ -480,6 +484,40 @@ bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Vari
 	else
 		PlayExecutionFall();
 	return true;
+}
+
+float AAesirEnemyCharacter::ExecutionContactTime(int32 Variant, float Duration)
+{
+	// Paired pose samples at 1/60 intervals of each clip: the thrust reaches
+	// the torso at 7/60, the overhead strike lands on the fallen foe at 25/60.
+	return Duration * (Variant == 1 ? 7.f : 25.f) / 60.f;
+}
+
+void AAesirEnemyCharacter::UpdateExecutionContact(
+	TWeakObjectPtr<UAnimInstance> HeroAnim, TWeakObjectPtr<UAnimMontage> HeroShot, int32 Variant)
+{
+	if (!HeroAnim.IsValid() || !HeroShot.IsValid() || !HeroAnim->Montage_IsPlaying(HeroShot.Get()) ||
+		!IsDead() || !GetMesh())
+		return;
+
+	const float Position = HeroAnim->Montage_GetPosition(HeroShot.Get());
+	const float Remaining = ExecutionContactTime(Variant, HeroShot->GetPlayLength()) - Position;
+	if (Remaining > KINDA_SMALL_NUMBER)
+	{
+		// Paired clips have no delayed fall. Reuse its cancellable timer and
+		// check montage time again on wake, including after a slow frame.
+		GetWorldTimerManager().SetTimer(ExecutionFallTimer,
+			FTimerDelegate::CreateUObject(this, &ThisClass::UpdateExecutionContact, HeroAnim, HeroShot, Variant),
+			Remaining, false);
+		return;
+	}
+
+	static const FName Chest(TEXT("spine_03"));
+	if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+	{
+		Feedback->TriggerExecutionContact(HeroAnim->GetOwningActor(), this, GetMesh()->GetSocketLocation(Chest));
+		UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_CONTACT variant=%d position=%.3f"), Variant, Position);
+	}
 }
 
 void AAesirEnemyCharacter::PlayExecutionFall()

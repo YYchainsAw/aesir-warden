@@ -136,6 +136,7 @@ public:
 	virtual void Deinitialize() override;
 
 	void TriggerCombatImpact(const FAesirCombatImpactEvent& Event);
+	void TriggerExecutionContact(AActor* Player, AActor* Target, const FVector& Location);
 	void TriggerPoiseBreakFeedback(AActor* BrokenActor, AActor* Instigator);
 	void ClearActorHitStop(AActor* Actor);
 

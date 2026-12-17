@@ -563,6 +563,10 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirExecutionReactionTest,
 bool FAesirExecutionReactionTest::RunTest(const FString& Parameters)
 {
 	using FBoss = AAesirEnemyCharacter;
+	TestTrue(TEXT("Thrust lands as the boss starts recoiling"),
+		FMath::IsNearlyEqual(FBoss::ExecutionContactTime(1, 2.4f), 0.28f, 0.02f));
+	TestTrue(TEXT("Downstroke lands after the boss falls"),
+		FMath::IsNearlyEqual(FBoss::ExecutionContactTime(2, 1.817f), 0.757f, 0.02f));
 	TestEqual(TEXT("No adjustment through a nearby capsule"), FBoss::ExecutionApproach(132.f, 130.f), 0.f);
 	TestEqual(TEXT("Alignment preserves minimum separation"), FBoss::ExecutionApproach(145.f, 100.f), 9.f);
 	TestEqual(TEXT("Gap correction is capped"), FBoss::ExecutionApproach(200.f, 100.f), 36.f);

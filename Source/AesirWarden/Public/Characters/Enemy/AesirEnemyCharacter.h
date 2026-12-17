@@ -99,6 +99,8 @@ private:
 	static float ExecutionApproach(float Gap, float CapsuleRadii);
 	void AlignForExecution(ACharacter& Player, int32 PairedVariant = 0);
 	void PlayExecutionFall();
+	static float ExecutionContactTime(int32 Variant, float Duration);
+	void UpdateExecutionContact(TWeakObjectPtr<UAnimInstance> HeroAnim, TWeakObjectPtr<UAnimMontage> HeroShot, int32 Variant);
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimSequence> ExecutionDeath;
