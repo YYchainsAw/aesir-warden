@@ -26,17 +26,20 @@ namespace
 		FVector Anchor;
 		FVector Stand;
 		FVector LightOffset;
+		float LightRadius;
+		float LightCandelas;
 		const TCHAR* ActorClass;
 		FText Notice;
 		FText Prompt;
 		FText Finding;
 	};
 	const FClue Clues[] = {
-		{ {3377, 24, 2719}, {3490, 123, 2535}, {0, 115, 12}, TEXT("DecalActor"),
+		{ {3377, 24, 2719}, {3490, 123, 2535}, {0, 115, 12}, 210.f, 4800.f, TEXT("DecalActor"),
 			LOCTEXT("WallNotice", "艾莉　等等，墙上有字。"),
 			LOCTEXT("WallPrompt", "[F]　和艾莉辨认墙上的符文"),
 			LOCTEXT("WallRead", "艾莉　“过桥的人，留下一枚银币。”  下面还刻着一只渡鸦。") },
-		{ {5515, -1426, 2636}, {5390, -1180, 2630}, {0, 40, 85}, TEXT("BPP_Treasure_Chest_00_N1_C"),
+		// Share the chest's warm light with Alice as she turns back to the player.
+		{ {5515, -1426, 2636}, {5390, -1180, 2630}, {-55, 85, 125}, 390.f, 5900.f, TEXT("BPP_Treasure_Chest_00_N1_C"),
 			LOCTEXT("ChestNotice", "艾莉　这边，石堆上有只旧箱子。"),
 			LOCTEXT("ChestPrompt", "[F]　和艾莉查看旧箱子"),
 			LOCTEXT("ChestRead", "艾莉　箱扣上有只渡鸦。谁把这些钱留在这儿了？") }
@@ -167,9 +170,9 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 			Light->SetMobility(EComponentMobility::Movable);
 			Light->SetCastShadows(false);
 			Light->SetLightColor(FLinearColor(1.f, 0.56f, 0.2f));
-			Light->SetAttenuationRadius(210.f);
+			Light->SetAttenuationRadius(Clue.LightRadius);
 			Light->SetIntensityUnits(ELightUnits::Candelas);
-			Light->SetIntensity(Index == 0 ? 4800.f : 2400.f);
+			Light->SetIntensity(Clue.LightCandelas);
 			Light->SetWorldLocation(DiscoveryTarget->GetActorLocation() + Clue.LightOffset);
 			Light->RegisterComponent();
 			DiscoveryLight = Light;

@@ -744,9 +744,14 @@ private:
 			FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneRead") : TEXT("ChestRead"), true, false);
 			bCapturedFinding = true;
 		}
+		if (!bCapturedReaction && Now - DiscoveryPressed >= 3.0)
+		{
+			FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneReaction") : TEXT("ChestReaction"), true, false);
+			bCapturedReaction = true;
+		}
 		if (Now - DiscoveryPressed < 3.8) return true;
 		DiscoveryStarted = DiscoveryPressed = DiscoveryReady = -1.0;
-		bReleasedInspect = bCapturedPrompt = bCapturedFinding = false;
+		bReleasedInspect = bCapturedPrompt = bCapturedFinding = bCapturedReaction = false;
 		if (++DiscoveryStop == UE_ARRAY_COUNT(DiscoveryStops))
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_PASS: inspected=2 duplicate=0"));
 		return true;
@@ -1394,6 +1399,7 @@ private:
 	bool bReleasedInspect = false;
 	bool bCapturedPrompt = false;
 	bool bCapturedFinding = false;
+	bool bCapturedReaction = false;
 	const bool bGestureSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirGestureSmoke"));
 	const bool bPresenceSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirPresenceSmoke"));
 	bool bChatStarted = false;
