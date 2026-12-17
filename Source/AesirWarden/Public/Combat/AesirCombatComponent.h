@@ -67,6 +67,8 @@ public:
 
 	/** Shared by the heavy contact and the low-health HUD hint. */
 	static bool IsExecutionTarget(const AActor* Target);
+	/** Consumed by the match after same-frame deaths and attack cancellation. */
+	UAnimMontage* PlayConfirmedExecution();
 	void TryLightAttack();
 	void TryHeavyAttack();
 	void TryGapCloserSkill();
@@ -328,6 +330,7 @@ private:
 	TSet<TWeakObjectPtr<AActor>> HitActorsThisAttack;
 	TWeakObjectPtr<AActor> PendingCounterTarget;
 	bool bPendingEvadeCounter = false;
+	int32 ConfirmedExecution = 0;
 
 	FVector PreviousTraceStart = FVector::ZeroVector;
 	FVector PreviousTraceEnd = FVector::ZeroVector;

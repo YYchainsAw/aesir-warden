@@ -526,8 +526,13 @@ bool FAesirPerfectEvadeTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Late contact is not perfect"), Player->HasEvadeCounterWindow());
 	Player->HandleEvadeMontageEnded(Dash, true);
 
+	// The live Greystone dodge montages have no notify tracks. The same
+	// contact must be recognized without injecting a synthetic notify.
+	Dash = Fixture.MakeAttackMontage();
+	Dash->Notifies.Reset();
+	Player->DashMontages.Add(EAesirEvadeDirection::Backward, Dash);
 	Player->DoEvade();
-	Player->HandleEvadeNotifyBegin(Window, Fixture.MakeNotify(Dash));
+	TestTrue(TEXT("Unannotated dash starts protected"), Player->HealthComponent->IsInvulnerable());
 	const FName TutorialTag(TEXT("Aesir.TutorialOpponent"));
 	Incoming->GetOwner()->Tags.Add(TutorialTag);
 	TestTrue(TEXT("Tutorial damage remains negated"), Strike());
@@ -538,10 +543,10 @@ bool FAesirPerfectEvadeTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("No guard counter tag granted"), Player->HasGuardCounterWindow());
 	TestFalse(TEXT("Extra contacts cannot extend the offer"), Player->TryOpenEvadeCounter(Incoming->GetOwner()));
 	Player->DoLightAttack();
-	Player->HandleEvadeNotifyEnd(Window, Fixture.MakeNotify(Dash));
 	for (int32 Frame = 0; Frame < 24; ++Frame)
 		Fixture.AdvanceWorldTime(1.0f / 60.0f);
 	Player->HandleEvadeMontageEnded(Dash, false);
+	TestFalse(TEXT("Dodge cannot leave protection active"), Player->HealthComponent->IsInvulnerable());
 	TestFalse(TEXT("Buffered light consumes the offer"), Player->HasEvadeCounterWindow());
 	TestTrue(TEXT("The opener counters only the original attacker"),
 		Combat->bPendingEvadeCounter && Combat->PendingCounterTarget.Get() == Incoming->GetOwner());

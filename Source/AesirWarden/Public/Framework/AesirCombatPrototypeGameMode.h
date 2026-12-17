@@ -19,6 +19,7 @@ enum class EAesirMatchResult : uint8
 DECLARE_MULTICAST_DELEGATE_OneParam(FAesirMatchFinished, EAesirMatchResult);
 
 class UAesirHealthComponent;
+class UAnimMontage;
 class AAesirBossEntrance;
 
 UCLASS(abstract)
@@ -33,6 +34,7 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Aesir|Match")
 	EAesirMatchResult GetMatchResult() const { return MatchResult; }
+	bool IsPresentingExecution() const { return bPresentingExecution; }
 
 	/** Explicitly select the single objective; ordinary enemy deaths are irrelevant. */
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
@@ -83,6 +85,8 @@ private:
 	void QueueMatchResult(bool bPlayerDied);
 	void ResolvePendingMatchResult();
 	void StopMatchCombat();
+	void SampleExecution();
+	void PresentMatchResult();
 	bool RequestReload(const FString& Options);
 	FName RetryGate;
 	FName RetryTutorial;
@@ -96,6 +100,9 @@ private:
 	TWeakObjectPtr<APawn> MatchPlayer;
 	TWeakObjectPtr<UAesirHealthComponent> PlayerHealth;
 	FTimerHandle ResultResolutionTimer;
+	FTimerHandle ExecutionSampleTimer;
+	TWeakObjectPtr<UAnimMontage> ExecutionMontage;
+	bool bPresentingExecution = false;
 	FDelegateHandle TravelFailureHandle;
 	uint64 PendingResultFrame = 0;
 	bool bPendingPlayerDeath = false;

@@ -487,6 +487,7 @@ private:
 
 	static constexpr float PerfectEvadeDuration = 0.16f;
 	static constexpr float EvadeCounterDuration = 1.0f;
+	double FallbackEvadeDeadline = -1.0;
 	double PerfectEvadeDeadline = -1.0;
 	double EvadeCounterDeadline = -1.0;
 	TWeakObjectPtr<AActor> EvadeCounterTarget;

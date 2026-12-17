@@ -16,6 +16,9 @@
 #include "Combat/AesirPoiseComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
+#include "Engine/SkeletalMesh.h"
+#include "Misc/PackageName.h"
 #include "Combat/AesirCombatStateComponent.h"
 #include "Components/MeshComponent.h"
 #include "DrawDebugHelpers.h"
@@ -369,6 +372,43 @@ bool UAesirCombatComponent::IsExecutionTarget(const AActor* Target)
 	return Stats && IsInExecutionRange(Stats->GetHealth(), Stats->GetMaxHealth());
 }
 
+UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution()
+{
+	if (ConfirmedExecution == 0)
+		return nullptr;
+	const int32 Preferred = ConfirmedExecution;
+	ConfirmedExecution = 0;
+	UAnimInstance* Anim = GetOwnerAnimInstance();
+	const auto* Character = Cast<ACharacter>(GetOwner());
+	const USkeletalMesh* Mesh = Character && Character->GetMesh() ? Character->GetMesh()->GetSkeletalMeshAsset() : nullptr;
+	if (!Anim || !Mesh)
+		return nullptr;
+
+	for (const int32 Variant : {Preferred, 3 - Preferred})
+	{
+		const FString Asset = FString::Printf(TEXT("AS_SSH_Execution_%02d"), Variant);
+		const FString Package = TEXT("/Game/Aesir/Animations/Player/Combat/Attack/") + Asset;
+		if (!FPackageName::DoesPackageExist(Package))
+			continue;
+		UAnimSequence* Sequence = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset));
+		if (!Sequence || !Sequence->GetSkeleton() || Sequence->GetSkeleton() != Mesh->GetSkeleton() ||
+			Sequence->GetPlayLength() <= 0.f)
+			continue;
+
+		// Use the same full-body slot as AM_Player_Attack_A/B. Only a real,
+		// lethal weapon trace can get here, so the sequence requires no damage notify.
+		if (UAnimMontage* Montage = Anim->PlaySlotAnimationAsDynamicMontage(
+			Sequence, TEXT("DefaultSlot"), 0.10f, 0.16f))
+		{
+			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_ANIM sequence=%s duration=%.3f"),
+				*Asset, Montage->GetPlayLength());
+			return Montage;
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_FALLBACK reason=no_compatible_sequence"));
+	return nullptr;
+}
+
 bool UAesirCombatComponent::TryApplyGameplayDamage(
 	AActor* TargetActor,
 	float Damage,
@@ -651,6 +691,7 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		}
 		else if (bExecution && HealthAfter <= 0.0f)
 		{
+			ConfirmedExecution = HealthBefore <= CoreAttributes->GetMaxHealth() * 0.125f ? 2 : 1;
 			EmitCombatImpactFeedback(EAesirCombatImpactType::Execution,
 				TargetActor, ImpactLocation, ImpactNormal, HealthBefore);
 			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_HIT target=%s health=%.1f->0"),

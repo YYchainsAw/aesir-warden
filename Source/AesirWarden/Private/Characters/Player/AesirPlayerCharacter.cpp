@@ -729,6 +729,23 @@ void AAesirPlayerCharacter::EndPlay(
 void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (FallbackEvadeDeadline >= 0.0 && GetWorld()->GetTimeSeconds() >= FallbackEvadeDeadline)
+	{
+		FallbackEvadeDeadline = -1.0;
+		PerfectEvadeDeadline = -1.0;
+		SetDamageInvulnerable(false);
+	}
+
+	// A timely light input can cut the dodge recovery. Waiting for the entire
+	// dash would make the counter slower than the next swing of a heavy combo.
+	if (BufferedPlayerAction == EAesirBufferedPlayerAction::LightAttack && ActiveEvadeMontage &&
+		HasEvadeCounterWindow() && GetWorld()->GetTimeSeconds() >= EvadeCounterDeadline - EvadeCounterDuration + 0.14f)
+	{
+		UAnimMontage* Dash = ActiveEvadeMontage;
+		if (UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
+			Anim->Montage_Stop(0.08f, Dash);
+		HandleEvadeMontageEnded(Dash, false);
+	}
 	UpdateCameraFades(DeltaSeconds);
 	UpdateFacingMode();
 	UpdateAttackFacing(DeltaSeconds);
@@ -1549,6 +1566,11 @@ bool AAesirPlayerCharacter::TryPlayEvadeMontage(const TMap<EAesirEvadeDirection,
 	UAnimMontage* Montage = FoundMontage->Get();
 
 	EvadeCounterTarget.Reset();
+	if (FallbackEvadeDeadline >= 0.0)
+	{
+		SetDamageInvulnerable(false);
+		FallbackEvadeDeadline = -1.0;
+	}
 	PerfectEvadeDeadline = -1.0;
 	ActiveEvadeMontage = Montage;
 	EvadeState = NewState;
@@ -1585,6 +1607,18 @@ bool AAesirPlayerCharacter::TryPlayEvadeMontage(const TMap<EAesirEvadeDirection,
 		AbilitySystemComponent->SetLooseGameplayTagCount(
 			AesirGameplayTags::State_Dodging,
 			1);
+	}
+
+	// The Greystone dash and roll assets ship without montage notify windows.
+	// Authored windows, if present, still own their timing.
+	if (Montage->Notifies.IsEmpty())
+	{
+		SetDamageInvulnerable(true);
+		const double Start = GetWorld()->GetTimeSeconds();
+		PerfectEvadeDeadline = Start + PerfectEvadeDuration;
+		FallbackEvadeDeadline = Start + (NewState == EAesirEvadeState::Rolling ? 0.34 : 0.24);
+		UE_LOG(LogTemp, Display, TEXT("PLAYER_EVADE_WINDOW montage=%s duration=%.2f"),
+			*GetNameSafe(Montage), FallbackEvadeDeadline - Start);
 	}
 
 	GetCharacterMovement()->StopMovementImmediately();
@@ -1742,6 +1776,7 @@ void AAesirPlayerCharacter::HandleEvadeNotifyBegin(FName NotifyName,
 		   ActiveEvadeMontage)
 		return;
 
+	FallbackEvadeDeadline = -1.0;
 	SetDamageInvulnerable(true);
 	if (!EvadeCounterTarget.IsValid())
 		PerfectEvadeDeadline = GetWorld()->GetTimeSeconds() + PerfectEvadeDuration;
@@ -1755,6 +1790,7 @@ void AAesirPlayerCharacter::HandleEvadeNotifyEnd(FName NotifyName,
 		   ActiveEvadeMontage)
 		return;
 
+	FallbackEvadeDeadline = -1.0;
 	PerfectEvadeDeadline = -1.0;
 	SetDamageInvulnerable(false);
 }
@@ -1764,6 +1800,7 @@ void AAesirPlayerCharacter::HandleEvadeMontageEnded(UAnimMontage* Montage, bool 
 	if (Montage != ActiveEvadeMontage)
 		return;
 	
+	FallbackEvadeDeadline = -1.0;
 	PerfectEvadeDeadline = -1.0;
 	SetDamageInvulnerable(false);
 	if (AbilitySystemComponent)
@@ -1829,6 +1866,7 @@ void AAesirPlayerCharacter::HandlePlayerDeath(AController* InstigatedBy, AActor*
 	if (CombatComponent)
 		CombatComponent->CancelAttack();
 
+	FallbackEvadeDeadline = -1.0;
 	PerfectEvadeDeadline = -1.0;
 	SetDamageInvulnerable(false);
 	if (AbilitySystemComponent)

@@ -5,6 +5,9 @@
 #include "AI/Boss/AesirBossAIController.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "AIController.h"
 #include "BrainComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
@@ -252,6 +255,52 @@ void AAesirCombatPrototypeGameMode::FinishCombat(EAesirMatchResult NewResult)
 	GetWorldTimerManager().ClearTimer(BossEncounterTimer);
 	UnbindMatchDeaths();
 	StopMatchCombat();
+
+	// Combat, input and telemetry must stop before the cosmetic sequence.
+	// Only defer presentation, never the terminal result or the boss shutdown.
+	if (MatchResult == EAesirMatchResult::Victory && MatchPlayer.IsValid())
+	{
+		auto* Combat = MatchPlayer->FindComponentByClass<UAesirCombatComponent>();
+		if (UAnimMontage* Montage = Combat ? Combat->PlayConfirmedExecution() : nullptr)
+		{
+			bPresentingExecution = true;
+			ExecutionMontage = Montage;
+			if (auto* PC = Cast<APlayerController>(MatchPlayer->GetController()))
+				MatchPlayer->DisableInput(PC);
+
+			// Even teardown of the mesh or an interrupted montage cannot strand the result.
+			const float Duration = FMath::Clamp(Montage->GetPlayLength() + 0.1f, 0.25f, 3.5f);
+			GetWorldTimerManager().SetTimer(ExecutionSampleTimer, this, &ThisClass::SampleExecution, Duration * 0.5f, false);
+			GetWorldTimerManager().SetTimer(ResultResolutionTimer, this, &ThisClass::PresentMatchResult, Duration, false);
+			return;
+		}
+	}
+	PresentMatchResult();
+}
+
+void AAesirCombatPrototypeGameMode::SampleExecution()
+{
+	const auto* Player = Cast<ACharacter>(MatchPlayer.Get());
+	const auto* Anim = Player && Player->GetMesh() ? Player->GetMesh()->GetAnimInstance() : nullptr;
+	const auto* Montage = ExecutionMontage.Get();
+	const bool bPlaying = Anim && Montage && Anim->Montage_IsPlaying(Montage);
+	UE_LOG(LogAesirWarden, Display, TEXT("PLAYER_EXECUTION_SAMPLE playing=%d position=%.3f"),
+		bPlaying ? 1 : 0, bPlaying ? Anim->Montage_GetPosition(Montage) : 0.f);
+}
+
+void AAesirCombatPrototypeGameMode::PresentMatchResult()
+{
+	if (bPresentingExecution)
+	{
+		bPresentingExecution = false;
+		ExecutionMontage.Reset();
+		if (MatchPlayer.IsValid())
+		{
+			if (auto* PC = Cast<APlayerController>(MatchPlayer->GetController()))
+				MatchPlayer->EnableInput(PC);
+		}
+		UE_LOG(LogAesirWarden, Display, TEXT("PLAYER_EXECUTION_END"));
+	}
 	for (TActorIterator<AAesirLevelFlowDirector> It(GetWorld()); It; ++It) { It->EndBossCombat(false); break; }
 	UE_LOG(LogAesirWarden, Display, TEXT("Match ended once: result=%s boss=%s frame=%llu"),
 		*UEnum::GetValueAsString(MatchResult), *GetNameSafe(MatchBoss.Get()), GFrameCounter);
@@ -329,6 +378,7 @@ void AAesirCombatPrototypeGameMode::EndPlay(const EEndPlayReason::Type EndPlayRe
 	}
 	GetWorldTimerManager().ClearTimer(BossEncounterTimer);
 	GetWorldTimerManager().ClearTimer(ResultResolutionTimer);
+	GetWorldTimerManager().ClearTimer(ExecutionSampleTimer);
 	ClearMatchBindings();
 	OnMatchFinished.Clear();
 	Super::EndPlay(EndPlayReason);
