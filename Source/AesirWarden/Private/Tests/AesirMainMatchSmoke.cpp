@@ -26,6 +26,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/TextBlock.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Containers/Ticker.h"
 #include "CoreGlobals.h"
 #include "Engine/Engine.h"
@@ -214,7 +215,9 @@ private:
 		AActor* Boss = Mode.IsValid() ? Mode->GetMatchBoss() : nullptr;
 		const float LostHealth = Data.OldValue - Data.NewValue;
 		const bool bFromBoss = Boss && PendingDamageContext.GetInstigator() == Boss && PendingDamageContext.GetEffectCauser() == Boss;
-		const bool bAttributed = bFromBoss && PendingDamage > 0.0f && FMath::IsNearlyEqual(LostHealth, FMath::Min(PendingDamage, Data.OldValue));
+		// Fractional preset damage rounds when subtracted from the float health attribute.
+		const bool bAttributed = bFromBoss && PendingDamage > 0.0f &&
+			FMath::IsNearlyEqual(LostHealth, FMath::Min(PendingDamage, Data.OldValue), 1.e-4f);
 		bDamageSourceFailed |= !bAttributed;
 		if (bAttributed) VerifiedBossDamage += LostHealth;
 		UE_LOG(LogAesirWarden, Display,
@@ -691,6 +694,30 @@ private:
 			}
 		}
 
+		if (!bPunishLanded && FParse::Param(FCommandLine::Get(), TEXT("AesirPunishProbe")))
+		{
+			const auto* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
+			if (!Poise) return Finish(TEXT("Boss is missing poise for the follow-up test."));
+			if (PunishPressedAt < 0.0 && Poise->IsCounterWindowOpen())
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("BladeOpening"), true, false);
+				PunishPressedAt = World->GetTimeSeconds();
+				PunishHealth = BossHealth->GetCurrentHealth();
+				CastChecked<AAesirPlayerCharacter>(Controller->GetPawn())->DoLightAttack();
+				UE_LOG(LogAesirWarden, Display, TEXT("PUNISH_PROBE_LIGHT: hp=%.1f"), PunishHealth);
+			}
+			else if (PunishPressedAt >= 0.0)
+			{
+				if (World->GetTimeSeconds() - PunishPressedAt >= 1.2)
+					return Finish(TEXT("Light attack missed the opening."));
+				if (!Poise->IsCounterWindowOpen() && BossHealth->GetCurrentHealth() < PunishHealth)
+				{
+					bPunishLanded = true;
+					UE_LOG(LogAesirWarden, Display, TEXT("PUNISH_PROBE_HIT: hp=%.1f"), BossHealth->GetCurrentHealth());
+				}
+			}
+		}
+
 		if (IsSparRun())
 			SparringPlayer.Tick(GameMode->GetMatchBoss(), Controller);
 
@@ -848,6 +875,8 @@ private:
 		{
 			if (IsCombatRun())
 			{
+				if (!bPunishLanded && FParse::Param(FCommandLine::Get(), TEXT("AesirPunishProbe")))
+					return Finish(TEXT("No counter landed during a blade opening."));
 				const FAesirBossEpisodeSummary Summary = Telemetry->GetEpisodeSummary();
 				const FString EpisodeFile = TelemetryEpisodeFile(EpisodeId);
 				if (Summary.DecisionCount <= 0 || Summary.AcceptedActionCount <= 0 ||
@@ -985,6 +1014,26 @@ private:
 			{
 				return true;
 			}
+			int32 Clicks = 0;
+			if (FParse::Value(FCommandLine::Get(), TEXT("AesirPresetClicks="), Clicks))
+			{
+				auto* Preset = Cast<UButton>(Menus[0]->GetWidgetFromName(TEXT("Btn_BossPreset")));
+				if (!Preset || !Preset->IsVisible() || !Preset->GetIsEnabled() || Clicks < 0 || Clicks > 3)
+					return Finish(TEXT("Boss preset is not available on the main menu."));
+				if (PresetShownAt < 0.0)
+				{
+					for (int32 Index = 0; Index < Clicks; ++Index) Preset->OnClicked.Broadcast();
+					PresetShownAt = FPlatformTime::Seconds();
+					return true;
+				}
+				if (FPlatformTime::Seconds() - PresetShownAt < 1.0) return true;
+				if (!bCapturedPreset)
+				{
+					FScreenshotRequest::RequestScreenshot(TEXT("BossPreset"), true, false);
+					bCapturedPreset = true;
+				}
+				if (FPlatformTime::Seconds() - PresetShownAt < 1.5) return true;
+			}
 			Mode = GameMode;
 			MatchFinishedHandle = GameMode->OnMatchFinished.AddSP(AsShared(), &FRun::OnMatchFinished);
 			if (RunCase == TEXT("MenuQuit"))
@@ -1036,6 +1085,11 @@ private:
 	FGameplayEffectContextHandle PendingDamageContext;
 	FString PendingEffect;
 	float PendingDamage = 0.0f;
+	double PresetShownAt = -1.0;
+	bool bCapturedPreset = false;
+	double PunishPressedAt = -1.0;
+	float PunishHealth = 0.0f;
+	bool bPunishLanded = false;
 	float InitialPlayerHealth = 0.0f;
 	float InitialBossHealth = 0.0f;
 	float VerifiedBossDamage = 0.0f;

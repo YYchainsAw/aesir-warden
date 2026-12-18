@@ -2,6 +2,8 @@
 
 
 #include "Combat/AesirPoiseComponent.h"
+#include "AesirWarden.h"
+#include "Engine/World.h"
 
 // Sets default values for this component's properties
 UAesirPoiseComponent::UAesirPoiseComponent()
@@ -18,12 +20,35 @@ void UAesirPoiseComponent::BeginPlay()
 	bIsBroken = false;
 }
 
+bool UAesirPoiseComponent::OpenCounterWindow(float Duration)
+{
+	const UWorld* World = GetWorld();
+	if (!World || Duration <= 0.f || bIsBroken || CurrentPoise <= 0.f)
+		return false;
+
+	CounterWindowEnd = World->GetTimeSeconds() + Duration;
+	return true;
+}
+
+bool UAesirPoiseComponent::IsCounterWindowOpen() const
+{
+	return CounterWindowEnd > 0.0 && GetWorld() && GetWorld()->GetTimeSeconds() < CounterWindowEnd;
+}
+
 bool UAesirPoiseComponent::ApplyPoiseDamage(float PoiseDamage)
 {
 	if (PoiseDamage <= 0.0f || bIsBroken)
 		return false;
 
 	const float PreviousPoise = CurrentPoise;
+
+	if (IsCounterWindowOpen())
+	{
+		CounterWindowEnd = 0.0;
+		UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_PUNISH base=%.1f boosted=%.1f"),
+			PoiseDamage, PoiseDamage * 2.f);
+		PoiseDamage *= 2.f;
+	}
 
 	CurrentPoise = FMath::Clamp(
 		CurrentPoise - PoiseDamage,
@@ -46,6 +71,7 @@ bool UAesirPoiseComponent::ApplyPoiseDamage(float PoiseDamage)
 
 void UAesirPoiseComponent::ResetPoise()
 {
+	CounterWindowEnd = 0.0;
 	const float PreviousPoise = CurrentPoise;
 
 	CurrentPoise = MaxPoise;

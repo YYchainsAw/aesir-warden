@@ -22,6 +22,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|AI|Boss|Telemetry")
 	void RecordDecision(const FAesirBossDecisionRecord& Record);
 
+	void RecordPhaseCombo(EAesirBossAction Opener, float StartedAt, const FAesirBossComboSample& Sample);
+
 	UFUNCTION(BlueprintCallable, Category = "Aesir|AI|Boss|Telemetry")
 	void SetPolicyIdentifier(const FString& PolicyIdentifier);
 	void SetRequestedStyle(const FString& StyleId, const FString& Reason);

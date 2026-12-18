@@ -283,6 +283,27 @@ bool FAesirBossStyleModeTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("No mode override uses the rule"), DefaultChoice.Reason, FString(TEXT("guard_pressure")));
 	Selector->EndEncounter(Fixture.Controller, EAesirBossEpisodeResult::Aborted);
 
+	TestEqual(TEXT("Standard preserves the original damage"), Selector->GetTuning().DamageMultiplier, 1.f);
+	TestEqual(TEXT("Standard preserves the original combo cooldown"), Selector->GetTuning().ComboCooldown, 7.f);
+	Selector->CyclePreset();
+	const auto Relaxed = Selector->BeginEncounter(Fixture.Controller, Fixture.Target, true);
+	TestEqual(TEXT("Relaxed overrides the aggressive profile"), Relaxed.StyleId, FString(TEXT("defensive")));
+	TestEqual(TEXT("A preset is identified in telemetry"), Relaxed.Reason, FString(TEXT("boss_preset")));
+	Selector->CyclePreset();
+	TestEqual(TEXT("A live encounter cannot change tuning"), Selector->GetTuning().DamageMultiplier, 0.75f);
+	TestEqual(TEXT("Relaxed spaces out follow-ups"), Selector->GetTuning().ComboCooldown, 10.f);
+	Selector->EndEncounter(Fixture.Controller, EAesirBossEpisodeResult::Aborted);
+	Selector->CyclePreset();
+	TestEqual(TEXT("Challenge requests pressure"), Selector->SelectStyleForEncounter().StyleId, FString(TEXT("aggressive")));
+	TestEqual(TEXT("Challenge increases damage"), Selector->GetTuning().DamageMultiplier, 1.2f);
+	TestEqual(TEXT("Challenge permits faster follow-ups"), Selector->GetTuning().ComboCooldown, 5.f);
+	Selector->CyclePreset();
+	TestEqual(TEXT("Returning to standard restores adaptive selection"), Selector->SelectStyleForEncounter().Reason,
+		DefaultChoice.Reason);
+	Selector->ConfigureStyleSelection(TEXT("-AesirBossPreset=Challenge -AesirBossStyleSelection=FixedBalanced"));
+	TestEqual(TEXT("Command-line style takes priority"), Selector->SelectStyleForEncounter().StyleId, FString(TEXT("balanced")));
+	TestEqual(TEXT("Command-line style keeps difficulty"), Selector->GetTuning().DamageMultiplier, 1.2f);
+
 	Selector->ConfigureStyleSelection(TEXT("-AesirBossStyleSelection=FixedBalanced"));
 	const auto FixedChoice = Selector->BeginEncounter(Fixture.Controller, Fixture.Target, true);
 	TestEqual(TEXT("Fixed mode uses balanced against a guard profile"), FixedChoice.StyleId, FString(TEXT("balanced")));
@@ -296,7 +317,7 @@ bool FAesirBossStyleModeTest::RunTest(const FString& Parameters)
 
 	const TCHAR* RandomOptions = TEXT("-AesirBossStyleSelection=RandomStyle -AesirBossStyleSeed=893");
 	Selector->ConfigureStyleSelection(RandomOptions);
-	ReplaySelector->ConfigureStyleSelection(RandomOptions);
+	ReplaySelector->ConfigureStyleSelection(TEXT("-AesirBossPreset=Relaxed -AesirBossStyleSelection=RandomStyle -AesirBossStyleSeed=893"));
 	Selector->BeginEncounter(Fixture.Controller, Fixture.Target, false);
 	Selector->EndEncounter(Fixture.Controller, EAesirBossEpisodeResult::Aborted);
 	FRandomStream ExpectedSequence(893);

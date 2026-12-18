@@ -34,6 +34,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Poise")
 	void ResetPoise();
 
+	// Expose the next positive poise hit only. A break or reset also clears it.
+	bool OpenCounterWindow(float Duration);
+	bool IsCounterWindowOpen() const;
+
 	UFUNCTION(BlueprintPure, Category = "Aesir|Poise")
 	bool IsBroken() const
 	{
@@ -53,6 +57,8 @@ public:
 	FOnAesirPoiseBroken OnPoiseBroken;
 	
 private:
+	double CounterWindowEnd = 0.0;
+
 	UPROPERTY(EditAnywhere, BlueprintReadOnly,
 	Category = "Aesir|Poise",
 	meta = (AllowPrivateAccess = "true"))

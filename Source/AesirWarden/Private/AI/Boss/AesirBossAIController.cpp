@@ -184,6 +184,7 @@ FAesirBossActionOutcome AAesirBossAIController::ExecuteBossDecisionInternal(
 		Record.Observation = Observation;
 		Record.Outcome = Outcome;
 		Record.PolicyRequestedAction = PolicyRequestedAction;
+		Record.bPhaseTwoAtDecision = IsValid(BossActionComponent) && BossActionComponent->IsPhaseTwo();
 		Record.PolicyEvaluationMilliseconds =
 			FMath::Max(PolicyEvaluationMilliseconds, 0.0f);
 		Record.ActionRequestMilliseconds =
@@ -244,6 +245,8 @@ void AAesirBossAIController::StopBossForMatchResult(EAesirBossEpisodeResult Resu
 
 void AAesirBossAIController::StopPossessedBossPolicy(EAesirBossEpisodeResult Result)
 {
+	if (IsValid(BossActionComponent))
+		BossActionComponent->EndEncounter();
 	if (IsValid(BossPolicyClientComponent)) BossPolicyClientComponent->Stop();
 	StopMovement();
 	if (UBehaviorTreeComponent* BehaviorTree = Cast<UBehaviorTreeComponent>(GetBrainComponent()))
@@ -264,12 +267,22 @@ bool AAesirBossAIController::ShouldSuppressRepeatedDecision(
 	AActor* Target,
 	float WorldTimeSeconds) const
 {
-	return bHasLastDecisionRequest &&
-		RepeatedDecisionDebounceSeconds > 0.0f &&
-		LastDecisionAction == Action &&
-		LastDecisionTarget.Get() == Target &&
-		WorldTimeSeconds - LastDecisionWorldTimeSeconds <
-			RepeatedDecisionDebounceSeconds;
+	if (!bHasLastDecisionRequest || RepeatedDecisionDebounceSeconds <= 0.0f ||
+		LastDecisionAction != Action || LastDecisionTarget.Get() != Target ||
+		WorldTimeSeconds - LastDecisionWorldTimeSeconds >= RepeatedDecisionDebounceSeconds)
+	{
+		return false;
+	}
+
+	// A late policy reply may have arrived during the previous strike. Do not
+	// reuse a transient refusal after the montage or hit reaction has finished.
+	if ((LastDecisionResult == EAesirBossActionResult::Busy ||
+		 LastDecisionResult == EAesirBossActionResult::Stunned) &&
+		IsValid(BossActionComponent) && BossActionComponent->CanExecuteAction(Action, Target))
+	{
+		return false;
+	}
+	return true;
 }
 
 void AAesirBossAIController::RememberDecisionRequest(
@@ -379,6 +392,9 @@ void AAesirBossAIController::StartPossessedBossPolicy()
 	if (!IsValid(InPawn) || bWaitingForLevelStart)
 		return;
 
+	if (IsValid(BossActionComponent))
+		BossActionComponent->BeginEncounter();
+
 	const bool bUseRL = ShouldUseReinforcementLearningPolicy();
 	APawn* Player = UGameplayStatics::GetPlayerPawn(this, 0);
 	FAesirBossStyleSelection Style;
@@ -476,6 +492,8 @@ void AAesirBossAIController::ClearLevelStartBinding()
 
 void AAesirBossAIController::OnUnPossess()
 {
+	if (IsValid(BossActionComponent))
+		BossActionComponent->EndEncounter();
 	ClearLevelStartBinding();
 	bWaitingForLevelStart = false;
 	if (IsValid(BossPolicyClientComponent))

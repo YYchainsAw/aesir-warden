@@ -88,6 +88,18 @@ struct AESIRWARDEN_API FAesirBossRewardEvent
 	float WorldTimeSeconds = 0.0f;
 };
 
+// A rule-controlled continuation belongs to its opener, never to a new policy step.
+struct FAesirBossComboSample
+{
+	EAesirBossAction Candidate = EAesirBossAction::HeavyAttack;
+	float WorldTimeSeconds = 0.f;
+	float DistanceCm = 0.f;
+	float Facing = 0.f;
+	float CooldownRemaining = 0.f;
+	FString Result;
+	FString Variant;
+};
+
 USTRUCT(BlueprintType)
 struct AESIRWARDEN_API FAesirBossDecisionRecord
 {
@@ -117,6 +129,8 @@ struct AESIRWARDEN_API FAesirBossDecisionRecord
 
 	// Present when the runtime substitutes a different action for the policy's request.
 	TOptional<EAesirBossAction> PolicyRequestedAction;
+	bool bPhaseTwoAtDecision = false;
+	TOptional<FAesirBossComboSample> PhaseCombo;
 };
 
 USTRUCT(BlueprintType)

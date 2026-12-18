@@ -1075,8 +1075,25 @@ UAnimInstance* UAesirCombatComponent::GetOwnerAnimInstance() const
 	return OwnerCharacter->GetMesh()->GetAnimInstance();
 }
 
+const UAnimMontage* UAesirCombatComponent::GetAttackOpener(EAesirAttackType Type) const
+{
+	const auto* Montages = GetAttackMontages(Type);
+	return Montages && !Montages->IsEmpty() ? (*Montages)[0].Get() : nullptr;
+}
+
+bool UAesirCombatComponent::TryAttackVariant(EAesirAttackType Type, UAnimMontage* Montage)
+{
+	if (!CanStartAttack(Type) || !IsValid(Montage) ||
+		Montage->GetSkeleton() != GetAttackOpener(Type)->GetSkeleton())
+		return false;
+	PlayAttack(Type, 0, Montage);
+	return ActiveAttackVariant == Montage;
+}
+
 UAnimMontage* UAesirCombatComponent::GetCurrentMontage() const
 {
+	if (ActiveAttackVariant) return ActiveAttackVariant.Get();
+
 	const TArray<TObjectPtr<UAnimMontage>>* AttackMontages =
 		GetAttackMontages(CurrentAttackType);
 
@@ -1087,7 +1104,7 @@ UAnimMontage* UAesirCombatComponent::GetCurrentMontage() const
 	return (*AttackMontages)[CurrentComboIndex].Get();
 }
 
-void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboIndex)
+void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboIndex, UAnimMontage* Variant)
 {
 	if (const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
 		Mode && Mode->GetMatchResult() != EAesirMatchResult::None) return;
@@ -1123,8 +1140,8 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 	ClearBufferedAttack();
 	bComboWindowOpen = false;
 
-	if (AnimInstance->Montage_Play(
-		(*AttackMontages)[ComboIndex]) <= 0.0f)
+	ActiveAttackVariant = Variant;
+	if (AnimInstance->Montage_Play(GetCurrentMontage()) <= 0.0f)
 	{
 		ResetCombo();
 		return;
@@ -1354,6 +1371,7 @@ void UAesirCombatComponent::ResetCombo()
 	bHasCompletedAttackWindowThisStep = false;
 	AttackWindowEndedTime = -1.0;
 	ClearBufferedAttack();
+	ActiveAttackVariant = nullptr;
 	CurrentAttackType = EAesirAttackType::None;
 	CurrentComboIndex = INDEX_NONE;
 	CurrentAttackWindowIndex = INDEX_NONE;

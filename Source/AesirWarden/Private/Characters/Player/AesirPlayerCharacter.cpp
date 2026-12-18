@@ -18,6 +18,7 @@
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Combat/AesirCombatStateComponent.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Combat/AesirTargetingComponent.h"
 #include "Components/MeshComponent.h"
 #include "Components/PrimitiveComponent.h"
@@ -1240,6 +1241,21 @@ void AAesirPlayerCharacter::BufferPlayerAction(EAesirBufferedPlayerAction Action
 	BufferedPlayerActionExpireTime = World && Action != EAesirBufferedPlayerAction::Guard
 		? World->GetTimeSeconds() + ActionInputBufferDuration
 		: -1.0;
+
+	// The blade opening can appear before hit stun ends. Keep an attack
+	// entered on that cue until recovery without interrupting the reaction.
+	if (World && bIsHitStunned &&
+		(Action == EAesirBufferedPlayerAction::LightAttack || Action == EAesirBufferedPlayerAction::HeavyAttack))
+	{
+		const auto* Target = ResolveAttackAssistTarget();
+		const auto* Poise = Target ? Target->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+		if (Poise && Poise->IsCounterWindowOpen())
+		{
+			const float Remaining = GetWorldTimerManager().GetTimerRemaining(HitStunTimerHandle);
+			const float Grace = FMath::Clamp(Remaining + 0.08f, 0.f, 0.55f);
+			BufferedPlayerActionExpireTime = World->GetTimeSeconds() + FMath::Max(ActionInputBufferDuration, Grace);
+		}
+	}
 
 	if (CombatComponent &&
 		(Action == EAesirBufferedPlayerAction::Evade || Action == EAesirBufferedPlayerAction::Guard))

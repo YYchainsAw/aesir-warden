@@ -25,6 +25,7 @@ class AESIRWARDEN_API UAesirCombatVFXSubsystem : public UTickableWorldSubsystem
 public:
 	UAesirCombatVFXSubsystem();
 
+	void SpawnBossPhaseShift(AActor* Boss);
 	void StartBossWarning(AActor* Attacker, bool bUnblockable);
 	void StopBossWarning(AActor* Attacker);
 	void SpawnPoiseBreak(AActor* Actor, const FVector& Location);

@@ -108,6 +108,14 @@ protected:
 
 private:
 	void RefreshAvailability();
+	void RefreshBossPreset();
+
+	UFUNCTION()
+	void HandleBossPresetClicked();
+
+	// The widget tree owns this runtime-only button. Keep the cooked menu layout unchanged.
+	TWeakObjectPtr<UButton> BossPresetButton;
+
 	void ShowDetails(FText Title, FText Body);
 	bool bShowingDetails = false;
 

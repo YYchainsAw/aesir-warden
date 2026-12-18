@@ -4,6 +4,7 @@
 
 #include "AI/Boss/AesirBossAIController.h"
 #include "AesirWarden.h"
+#include "Abilities/Boss/AesirBossAttackTiming.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "Combat/AesirCombatComponent.h"
@@ -33,8 +34,42 @@ void UAesirBossAdaptationSubsystem::Initialize(FSubsystemCollectionBase& Collect
 	ConfigureStyleSelection(FCommandLine::Get());
 }
 
+FAesirBossPresetTuning UAesirBossAdaptationSubsystem::GetTuning() const
+{
+	switch (Preset)
+	{
+	case EAesirBossPreset::Relaxed:
+		return { TEXT("Relaxed"), TEXT("defensive"), 0.75f, 10.f };
+	case EAesirBossPreset::Challenge:
+		return { TEXT("Challenge"), TEXT("aggressive"), 1.2f, 5.f };
+	default:
+		return { TEXT("Standard"), nullptr, 1.f, AesirBossAttackTiming::ComboCooldown };
+	}
+}
+
+void UAesirBossAdaptationSubsystem::CyclePreset()
+{
+	if (EncounterBoss.IsValid()) return;
+	switch (Preset)
+	{
+	case EAesirBossPreset::Standard: Preset = EAesirBossPreset::Relaxed; break;
+	case EAesirBossPreset::Relaxed: Preset = EAesirBossPreset::Challenge; break;
+	default: Preset = EAesirBossPreset::Standard; break;
+	}
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PRESET_SELECTED preset=%s"), GetTuning().Name);
+}
+
 void UAesirBossAdaptationSubsystem::ConfigureStyleSelection(const TCHAR* CommandLine)
 {
+	Preset = EAesirBossPreset::Standard;
+	FString Requested;
+	if (FParse::Value(CommandLine, TEXT("AesirBossPreset="), Requested))
+	{
+		if (Requested.Equals(TEXT("Relaxed"), ESearchCase::IgnoreCase))
+			Preset = EAesirBossPreset::Relaxed;
+		else if (Requested.Equals(TEXT("Challenge"), ESearchCase::IgnoreCase))
+			Preset = EAesirBossPreset::Challenge;
+	}
 	StyleSelectionMode = EStyleSelectionMode::RuleAdaptive;
 	FString Mode;
 	if (FParse::Value(CommandLine, TEXT("AesirBossStyleSelection="), Mode))
@@ -49,12 +84,15 @@ void UAesirBossAdaptationSubsystem::ConfigureStyleSelection(const TCHAR* Command
 	}
 
 	int32 Seed = 0;
-	FParse::Value(CommandLine, TEXT("AesirBossStyleSeed="), Seed);
+	bStyleOverride = FParse::Value(CommandLine, TEXT("AesirBossStyleSeed="), Seed) || !Mode.IsEmpty();
 	StyleRandom.Initialize(Seed);
 }
 
 FAesirBossStyleSelection UAesirBossAdaptationSubsystem::SelectStyleForEncounter()
 {
+	const auto Tuning = GetTuning();
+	if (!bStyleOverride && Tuning.Style)
+		return { Tuning.Style, TEXT("boss_preset") };
 	if (StyleSelectionMode == EStyleSelectionMode::FixedBalanced)
 		return {TEXT("balanced"), TEXT("fixed_balanced")};
 	if (StyleSelectionMode == EStyleSelectionMode::RandomStyle)
@@ -87,6 +125,9 @@ FAesirBossStyleSelection UAesirBossAdaptationSubsystem::BeginEncounter(
 	ClearEncounter();
 	if (bUseRL)
 		EncounterStyle = SelectStyleForEncounter();
+	const auto Tuning = GetTuning();
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PRESET_APPLIED preset=%s damage=%.2f combo=%.1f requested=%s"),
+		Tuning.Name, Tuning.DamageMultiplier, Tuning.ComboCooldown, bUseRL ? *EncounterStyle.StyleId : TEXT("BT"));
 	UWorld* World = Boss->GetWorld();
 	EncounterBoss = Boss;
 	EncounterPlayer = Player;
