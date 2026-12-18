@@ -1,5 +1,16 @@
 #include "AI/Boss/AesirBossActionComponent.h"
 
+#include "AesirWarden.h"
+#include "AI/Boss/AesirBossAdaptationSubsystem.h"
+#include "Engine/GameInstance.h"
+#include "AI/Boss/AesirBossTelemetryTypes.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Combat/AesirCombatVFXSubsystem.h"
+#include "Abilities/AesirAttributeSet.h"
+#include "Abilities/Boss/AesirBossAttackTiming.h"
+#include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Tags/AesirGameplayTags.h"
+#include "Abilities/Boss/AesirBossAttackAbility.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "Abilities/GameplayAbility.h"
@@ -14,6 +25,7 @@ UAesirBossActionComponent::UAesirBossActionComponent()
 
 void UAesirBossActionComponent::InitializeForAvatar(APawn* InAvatar)
 {
+	EndEncounter();
 	Avatar = InAvatar;
 	CurrentActionTarget = nullptr;
 
@@ -23,6 +35,121 @@ void UAesirBossActionComponent::InitializeForAvatar(APawn* InAvatar)
 	}
 
 	GrantConfiguredAbilities();
+}
+
+void UAesirBossActionComponent::BeginEncounter()
+{
+	EndEncounter();
+	if (UAbilitySystemComponent* ASC = ResolveAbilitySystem())
+	{
+		PhaseHealthHandle = ASC->GetGameplayAttributeValueChangeDelegate(
+			UAesirAttributeSet::GetHealthAttribute()).AddUObject(this, &ThisClass::HandlePhaseHealth);
+		RefreshPhase();
+	}
+}
+
+void UAesirBossActionComponent::EndEncounter()
+{
+	if (PhaseHealthHandle.IsValid())
+	{
+		if (UAbilitySystemComponent* ASC = ResolveAbilitySystem())
+			ASC->GetGameplayAttributeValueChangeDelegate(
+				UAesirAttributeSet::GetHealthAttribute()).Remove(PhaseHealthHandle);
+		PhaseHealthHandle.Reset();
+	}
+	bPhaseTwo = false;
+	ComboReadyAt = 0.0;
+}
+
+void UAesirBossActionComponent::HandlePhaseHealth(const FOnAttributeChangeData& Change)
+{
+	RefreshPhase();
+}
+
+void UAesirBossActionComponent::RefreshPhase()
+{
+	auto* Enemy = Cast<AAesirEnemyCharacter>(GetAvatar());
+	const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (bPhaseTwo || !IsValid(Enemy) || !Mode || Mode->GetMatchResult() != EAesirMatchResult::None ||
+		!AesirBossAttackTiming::ShouldEnterPhaseTwo(Mode->GetMatchBoss() == Enemy,
+			Enemy->GetGASHealth(), Enemy->GetGASMaxHealth()))
+		return;
+
+	bPhaseTwo = true;
+	// Non-blocking transition. Do not interrupt damage windows, stagger or player control.
+	if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
+		VFX->SpawnBossPhaseShift(Enemy);
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayGuardContact(Enemy->GetActorLocation(), true);
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_TWO actor=%s health=%.1f max=%.1f"),
+		*GetNameSafe(Enemy), Enemy->GetGASHealth(), Enemy->GetGASMaxHealth());
+}
+
+bool UAesirBossActionComponent::PrepareFollowThrough(
+	EAesirBossAction Opener, FAesirBossComboSample& Sample) const
+{
+	const auto Next = AesirBossAttackTiming::FollowUp(Opener, bStartingFollowThrough);
+	const auto* Enemy = Cast<AAesirEnemyCharacter>(GetAvatar());
+	AActor* Target = GetCurrentActionTarget();
+	const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	Sample.Result = TEXT("InvalidState");
+	if (!Next.IsSet() || !bPhaseTwo || !IsValid(Enemy) || !IsValid(Target) || Enemy->IsDead() ||
+		Enemy->IsStunned() || !Mode || Mode->GetMatchBoss() != Enemy || !Mode->IsMatchPlayer(Target) ||
+		Mode->GetMatchResult() != EAesirMatchResult::None)
+		return false;
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	const FVector Delta = Target->GetActorLocation() - Enemy->GetActorLocation();
+	Sample.Candidate = Next.GetValue();
+	Sample.WorldTimeSeconds = Now;
+	Sample.CooldownRemaining = FMath::Max(0.0, ComboReadyAt - Now);
+	Sample.DistanceCm = Delta.Size();
+	Sample.Facing = FVector::DotProduct(Delta.GetSafeNormal2D(), Enemy->GetActorForwardVector());
+	if (!AesirBossAttackTiming::CanLink(bPhaseTwo, Now, ComboReadyAt, Sample.DistanceCm, Sample.Facing))
+	{
+		Sample.Result = Sample.CooldownRemaining > 0.f ? TEXT("Cooldown") : TEXT("OutsideArc");
+		return false;
+	}
+
+	// Check cost and cooldown before cutting the opener's recovery. The full activation
+	// check can run only once the combat component has released its previous attack.
+	UAbilitySystemComponent* ASC = ResolveAbilitySystem();
+	const auto Class = ActionAbilities.FindRef(Sample.Candidate);
+	const auto* Spec = ASC && Class ? ASC->FindAbilitySpecFromClass(Class) : nullptr;
+	Sample.Result = TEXT("Unavailable");
+	return Spec && Spec->Ability && !Spec->IsActive() && ASC->AbilityActorInfo.IsValid() &&
+		!ASC->HasMatchingGameplayTag(AesirGameplayTags::Cooldown_Boss_GlobalAttack) &&
+		Spec->Ability->CheckCooldown(Spec->Handle, ASC->AbilityActorInfo.Get()) &&
+		Spec->Ability->CheckCost(Spec->Handle, ASC->AbilityActorInfo.Get());
+}
+
+bool UAesirBossActionComponent::StartFollowThrough(
+	EAesirBossAction Opener, FAesirBossComboSample& Sample)
+{
+	// CancelAttack may have fired gameplay delegates. Revalidate before committing.
+	if (!PrepareFollowThrough(Opener, Sample) || !CanExecuteAction(Sample.Candidate, GetCurrentActionTarget()))
+		return false;
+
+	// Suppress recursion even if a hit stop or a long montage outlasts the cooldown.
+	TGuardValue<bool> StartingFollowThrough(bStartingFollowThrough, true);
+	FollowThroughVariant.Reset();
+	if (!ResolveAbilitySystem()->TryActivateAbilityByClass(ActionAbilities.FindRef(Sample.Candidate)) ||
+		!IsActionActive(Sample.Candidate))
+	{
+		Sample.Result = TEXT("ActivationFailed");
+		return false;
+	}
+
+	Sample.Result = TEXT("Started");
+	Sample.Variant = FollowThroughVariant;
+	const auto* Adaptation = UGameInstance::GetSubsystem<UAesirBossAdaptationSubsystem>(GetWorld()->GetGameInstance());
+	ComboReadyAt = GetWorld()->GetTimeSeconds() +
+		(Adaptation ? Adaptation->GetTuning().ComboCooldown : AesirBossAttackTiming::ComboCooldown);
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_COMBO opener=%s follow=%s variant=%s next=%.3f"),
+		*UEnum::GetValueAsString(Opener),
+		*StaticEnum<EAesirBossAction>()->GetNameStringByValue(static_cast<int64>(Sample.Candidate)),
+		*Sample.Variant, ComboReadyAt);
+	return true;
 }
 
 FAesirBossActionOutcome UAesirBossActionComponent::TryExecuteAction(
@@ -49,7 +176,11 @@ FAesirBossActionOutcome UAesirBossActionComponent::TryExecuteAction(
 
 	CurrentActionTarget = Target;
 
-	if (!AbilitySystem->TryActivateAbilityByClass(*AbilityClass))
+	// GAS reports a successful activation even when the attack ends synchronously
+	// during commit or montage startup. Don't reward or log that as an executed strike.
+	const bool bMontageAttack = (*AbilityClass)->IsChildOf(UAesirBossAttackAbility::StaticClass());
+	if (!AbilitySystem->TryActivateAbilityByClass(*AbilityClass) ||
+		(bMontageAttack && !IsActionActive(Action)))
 	{
 		CurrentActionTarget = nullptr;
 		return Resolve(EAesirBossActionResult::BlockedByGAS);
@@ -256,16 +387,15 @@ FAesirBossActionOutcome UAesirBossActionComponent::MakeOutcome(
 void UAesirBossActionComponent::PublishOutcome(
 	const FAesirBossActionOutcome& Outcome)
 {
-	/*UE_LOG(
-		LogTemp,
-		Display,
-		TEXT("Boss action: action=%s result=%s target=%s time=%.3f"),
-		*StaticEnum<EAesirBossAction>()->GetNameStringByValue(
-			static_cast<int64>(Outcome.Action)),
-		*StaticEnum<EAesirBossActionResult>()->GetNameStringByValue(
-			static_cast<int64>(Outcome.Result)),
-		*GetNameSafe(Outcome.Target),
-		Outcome.WorldTimeSeconds);*/
+	if (!Outcome.WasAccepted())
+	{
+		UE_LOG(LogAesirWarden, Verbose,
+			TEXT("BOSS_ACTION_REJECTED action=%s reason=%s target=%s time=%.3f"),
+			*UEnum::GetValueAsString(Outcome.Action),
+			*UEnum::GetValueAsString(Outcome.Result),
+			*GetNameSafe(Outcome.Target.Get()),
+			Outcome.WorldTimeSeconds);
+	}
 
 	OnActionResolved.Broadcast(Outcome);
 }

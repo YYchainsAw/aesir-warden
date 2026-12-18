@@ -2,6 +2,10 @@
 #include "Services/Companion/CompanionRecoverySubsystem.h"
 
 #include "AesirWarden.h"
+#include "Abilities/AesirAttributeSet.h"
+#include "AbilitySystemBlueprintLibrary.h"
+#include "AbilitySystemComponent.h"
+#include "GameplayEffectExtension.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
@@ -367,13 +371,31 @@ void UCompanionCombatSubsystem::BeginLocalBossEncounter(AActor* Boss)
 		if (It->GetCompanionId() == AliceId)
 		{
 			PoiseBurstExecutor = It->FindComponentByClass<UAesirCompanionCombatComponent>();
-			if (PoiseBurstExecutor.IsValid()) { break; }
+			if (PoiseBurstExecutor.IsValid())
+			{
+				// Health is clamped in PostGameplayEffectExecute. The incoming damage
+				// attribute still carries the instigator that actually landed the hit.
+				if (auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss))
+				{
+					TeamTarget = ASC;
+					BossDamageHandle = ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetDamageAttribute())
+						.AddUObject(this, &ThisClass::ObserveBossDamage);
+				}
+				break;
+			}
 		}
 	}
 }
 
 void UCompanionCombatSubsystem::EndLocalBossEncounter()
 {
+	if (auto* ASC = TeamTarget.Get())
+		ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetDamageAttribute()).Remove(BossDamageHandle);
+	BossDamageHandle.Reset();
+	TeamTarget.Reset();
+	TeamStrikeUntil = -1.0;
+	NextTeamStrikeAt = 0.0;
+	bRescueSpent = false;
 	DisarmPoiseBurst();
 	if (UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get())
 	{
@@ -533,8 +555,30 @@ void UCompanionCombatSubsystem::FinishPoiseBurst(const FText& Status)
 	DeferAutonomousBasicAttack();
 }
 
+void UCompanionCombatSubsystem::ObserveBossDamage(const FOnAttributeChangeData& Data)
+{
+	if (!CanShowPoiseBurst() || !Data.GEModData || Data.NewValue <= Data.OldValue ||
+		bPoiseBurstArmed || !PoiseBurstDirectiveId.IsEmpty()) return;
+	const auto& Context = Data.GEModData->EffectSpec.GetContext();
+	const APawn* Player = UGameplayStatics::GetPlayerPawn(PoiseBurstWorld.Get(), 0);
+	if (!Player || Context.GetInstigator() != Player || Context.GetEffectCauser() != Player) return;
+	const double Now = PoiseBurstWorld->GetTimeSeconds();
+	if (Now >= NextTeamStrikeAt) TeamStrikeUntil = Now + 1.8;
+}
+
+bool UCompanionCombatSubsystem::HasTeamStrikeWindow(double Now) const
+{
+	return Now >= NextTeamStrikeAt && Now <= TeamStrikeUntil;
+}
+
+bool UCompanionCombatSubsystem::CanRescue(float Health, float MaxHealth) const
+{
+	return !bRescueSpent && FMath::IsFinite(MaxHealth) && Health > 0.f && Health <= MaxHealth * 0.30f;
+}
+
 void UCompanionCombatSubsystem::DeferAutonomousBasicAttack()
 {
+	TeamStrikeUntil = -1.0;
 	if (const UWorld* World = PoiseBurstWorld.Get())
 	{
 		NextAutonomousAttackAt = World->GetTimeSeconds() + AutonomousAttackInterval;
@@ -547,8 +591,7 @@ void UCompanionCombatSubsystem::TryAutonomousBasicAttack(UAesirCompanionCombatCo
 		!PoiseBurstDirectiveId.IsEmpty() || Executor->HasPendingCombatDirective()) { return; }
 
 	const UWorld* World = PoiseBurstWorld.Get();
-	if (World->GetTimeSeconds() < NextAutonomousAttackAt ||
-		(ActiveStep.IsValid() && ActiveStep->bPlayerCommand) ||
+	if ((ActiveStep.IsValid() && ActiveStep->bPlayerCommand) ||
 		PendingSteps.ContainsByPredicate([](const TSharedPtr<FStep>& Step) { return Step->bPlayerCommand; }))
 	{
 		return;
@@ -557,13 +600,29 @@ void UCompanionCombatSubsystem::TryAutonomousBasicAttack(UAesirCompanionCombatCo
 	AActor* Boss = PoiseBurstBossState->GetOwner();
 	const AActor* Alice = Executor->GetOwner();
 	if (!IsValid(Player) || Player->GetGASHealth() <= 0.0f || !IsValid(Boss) || !IsValid(Alice) ||
-		PoiseBurstBossState->IsInCombatState(EAesirCombatState::Attacking) ||
+		!Alice->HasAuthority() ||
 		FVector::DistSquared2D(Alice->GetActorLocation(), Boss->GetActorLocation()) > FMath::Square(AutonomousEngageDistance))
 	{
 		return;
 	}
+	// Boss montages drive telegraphs directly, independent of the generic AI state.
+	if (CanRescue(Player->GetGASHealth(), Player->GetGASMaxHealth()) && Executor->TryInterruptForRescue(Boss))
+	{
+		bRescueSpent = true;
+		DeferAutonomousBasicAttack();
+		return;
+	}
+	if (PoiseBurstBossState->IsInCombatState(EAesirCombatState::Attacking)) return;
+	const double Now = World->GetTimeSeconds();
+	const bool bTeamStrike = HasTeamStrikeWindow(Now);
+	if (!bTeamStrike && Now < NextAutonomousAttackAt) return;
 	DeferAutonomousBasicAttack();
-	Executor->ExecuteAutonomousBasicAttack(Boss, NewCombatId());
+	const FString Id = NewCombatId();
+	if (Executor->ExecuteAutonomousBasicAttack(Boss, Id) && bTeamStrike)
+	{
+		NextTeamStrikeAt = Now + 7.0;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_STRIKE: directive=%s"), *Id);
+	}
 }
 
 bool UCompanionCombatSubsystem::IsLocalContextUsable() const

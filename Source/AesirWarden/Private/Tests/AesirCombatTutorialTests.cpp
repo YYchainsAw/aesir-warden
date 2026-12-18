@@ -9,6 +9,7 @@
 #include "Abilities/GameplayAbilityTypes.h"
 #include "AbilitySystemComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/BoxComponent.h"
@@ -16,6 +17,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Combat/AesirCombatComponent.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
 #include "Misc/ScopeExit.h"
 #include "Tags/AesirGameplayTags.h"
@@ -153,11 +155,54 @@ bool FAesirCombatTutorialDefenseTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("A match boss cannot be skipped"), SkipLesson->ApplyShortcut(true));
 	TestTrue(TEXT("Boss stays alive"), IsValid(SecondEnemy) && !SecondEnemy->IsDead());
 	SecondEnemy->Tags.Remove(BossTag);
+	SkipLesson->Challenge = AAesirCombatTutorial::EChallenge::Queued;
 	TestTrue(TEXT("Manual skip succeeds"), SkipLesson->ApplyShortcut(true));
+	TestFalse(TEXT("Skip cancels the guard"), SkipLesson->IsGuardChallengeQueued());
 	TestTrue(TEXT("Skip completes the lesson"), SkipLesson->IsComplete());
 	TestFalse(TEXT("Skip opens exit"), SkipLesson->ExitBlocker->IsCollisionEnabled());
 	TestFalse(TEXT("Skipped opponent is no longer targetable"), IsValid(SecondEnemy));
 	TestFalse(TEXT("Repeated skip is ignored"), SkipLesson->ApplyShortcut(true));
+
+	AAesirCombatTutorial* Challenge = World->SpawnActor<AAesirCombatTutorial>();
+	AAesirEnemyCharacter* Trainer = SpawnOpponent(650.0);
+	AAesirEnemyCharacter* GuardEnemy = SpawnOpponent(850.0);
+	if (!Challenge || !Trainer || !GuardEnemy) return false;
+	Challenge->TrainingOpponent = Trainer;
+	Challenge->ExitBlockerHalfExtents = FVector(50.0);
+	Challenge->UpdateVolumes();
+	if (!TestTrue(TEXT("Prepare optional round"), Challenge->PrepareOpponent())) return false;
+	Challenge->StartLesson(*Player);
+	Challenge->Challenge = AAesirCombatTutorial::EChallenge::Queued;
+	Trainer->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.0f);
+	TestFalse(TEXT("Trainer defeat waits for the guard"), Challenge->IsComplete());
+	TestTrue(TEXT("Exit blocked between rounds"), Challenge->ExitBlocker->IsCollisionEnabled());
+	TestNull(TEXT("Dead trainer is not the guard"), Challenge->GetChallengeOpponent());
+	TestTrue(TEXT("Reinforcement delay"), Challenge->GuardArrivalAt > World->GetTimeSeconds());
+
+	// This test world does not auto-dispatch BeginPlay. Use the initialized
+	// fixture pawn for round two. MainRouteSmoke covers spawning in Main.
+	Challenge->UnbindLesson();
+	Challenge->Challenge = AAesirCombatTutorial::EChallenge::Fighting;
+	GuardEnemy->Tags.Remove(FName(TEXT("Aesir.TutorialOpponent")));
+	GuardEnemy->GetCharacterMovement()->DisableMovement();
+	if (!TestTrue(TEXT("Configure fresh guard"), Challenge->ConfigureOpponent(GuardEnemy))) return false;
+	TestTrue(TEXT("An unpossessed guard can move"), GuardEnemy->GetCharacterMovement()->MovementMode != MOVE_None);
+	Challenge->StartLesson(*Player);
+	TestTrue(TEXT("Guard exposed during duel"), Challenge->GetChallengeOpponent() == GuardEnemy);
+	const auto* DuelCombat = GuardEnemy->FindComponentByClass<UAesirCombatComponent>();
+	if (!TestNotNull(TEXT("Duel combat component"), DuelCombat)) return false;
+	TestTrue(TEXT("The guard can hit the player"), DuelCombat->CanTraceDuelTarget(Player));
+	TestFalse(TEXT("Bystanders cannot be hit during the duel"), DuelCombat->CanTraceDuelTarget(Trainer));
+	TestFalse(TEXT("Live guard is vulnerable"), GuardEnemy->GetAbilitySystemComponent()->HasMatchingGameplayTag(
+		AesirGameplayTags::State_Invulnerable));
+	GuardEnemy->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 40.f);
+	TestTrue(TEXT("Practice retry works in second round"), Challenge->ApplyShortcut(false));
+	TestEqual(TEXT("Retry restores guard health"), GuardEnemy->GetGASHealth(), 100.f);
+	GuardEnemy->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.f);
+	TestTrue(TEXT("Guard defeat completes the lesson"), Challenge->IsComplete());
+	TestTrue(TEXT("Defeat clears the restriction"), DuelCombat->CanTraceDuelTarget(Trainer));
+	TestFalse(TEXT("Guard defeat opens bridge"), Challenge->ExitBlocker->IsCollisionEnabled());
+	TestNull(TEXT("Duel no longer active"), Challenge->GetChallengeOpponent());
 	return true;
 }
 

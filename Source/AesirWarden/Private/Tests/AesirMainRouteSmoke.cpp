@@ -20,6 +20,8 @@
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
@@ -563,6 +565,17 @@ private:
 		return true;
 	}
 
+	bool CheckExplorationProgress(bool bNewRun) const
+	{
+		if (!FParse::Param(FCommandLine::Get(), TEXT("AesirStoryRetryProbe"))) return true;
+		const auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+		if (!AI) return false;
+		const int32 ExpectedClues = !bNewRun && bDiscoverySmoke ? UE_ARRAY_COUNT(DiscoveryStops) : 0;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_PROGRESS_PROBE: fresh=%d heard=%d clues=%d"),
+			bNewRun, AI->HeardCampStory(), AI->GetDiscoveryCount());
+		return AI->HeardCampStory() == !bNewRun && AI->GetDiscoveryCount() == ExpectedClues;
+	}
+
 	bool CheckArena()
 	{
 		const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
@@ -577,6 +590,7 @@ private:
 		{
 			return Finish(TEXT("Arena handoff left stale health, pressure, input, Alice or Boss state."));
 		}
+		if (!CheckExplorationProgress(false)) return Finish(TEXT("Alice lost exploration progress at the arena."));
 		int32 ActiveEpisodes = 0;
 		for (TActorIterator<AAesirBossAIController> It(World.Get()); It; ++It)
 		{
@@ -675,6 +689,82 @@ private:
 		return true;
 	}
 
+	bool CheckCampFarewell(APlayerController* PC)
+	{
+		const double Now = World->GetTimeSeconds();
+		if (CampProbeStart < 0.0) CampProbeStart = Now;
+		if (Now - CampProbeStart > 18.0) return Finish(TEXT("Camp departure prompt or gesture timed out."));
+		if (!Alice.IsValid() && !ResolveActors()) return true;
+		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+		if (!AI) return Finish(TEXT("Missing Alice at camp."));
+		const FVector Focus = Alice->GetActorLocation() - Player->GetActorLocation();
+		PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(), Focus.Rotation(), World->GetDeltaSeconds(), 5.f));
+		if (CampPressed < 0.0)
+		{
+			if (!AI->CanInspectDiscovery()) return true;
+			if (CampReady < 0.0) CampReady = Now;
+			if (Now - CampReady < 1.0) return true;
+			FScreenshotRequest::RequestScreenshot(TEXT("CampPrompt"), true, false);
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Pressed, 0));
+			CampPressed = Now;
+			return true;
+		}
+		if (!bReleasedCamp)
+		{
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Released, 0));
+			bReleasedCamp = true;
+		}
+		if (Now - CampPressed < 0.25) return true;
+		if (bSawCampLook)
+		{
+			if (StoryPressed < 0.0)
+			{
+				if (!AI->CanInspectDiscovery()) return true;
+				if (StoryReady < 0.0) StoryReady = Now;
+				if (!bCapturedStoryPrompt && Now - StoryReady >= 0.5)
+				{
+					FScreenshotRequest::RequestScreenshot(TEXT("CampStoryPrompt"), true, false);
+					bCapturedStoryPrompt = true;
+				}
+				if (Now - StoryReady < 1.0) return true;
+				PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Pressed, 0));
+				StoryPressed = Now;
+				return true;
+			}
+			if (!bReleasedStory)
+			{
+				PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Released, 0));
+				bReleasedStory = true;
+			}
+			if (Now - StoryPressed < 1.2) return true;
+			if (!AI->HeardCampStory() || AI->CanInspectDiscovery() || AI->GetDiscoveryCount() != 0 || AI->GetDiscoveryHint().IsEmpty())
+				return Finish(TEXT("The camp story did not play independently of the clues."));
+			if (!bCapturedStory)
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("CampStory"), true, false);
+				bCapturedStory = true;
+			}
+			if (Now - StoryPressed < 3.1) return true;
+			bCampProbeDone = true;
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STORY_PROBE_PASS: heard=1 clues=0"));
+			return true;
+		}
+		if (AI->GetDiscoveryCount() != 0 || AI->CanInspectDiscovery()) return Finish(TEXT("Camp dialogue advanced a clue or repeated."));
+		if (!bSawCampNod)
+		{
+			if (!Alice->IsPlayingExplorationClip(TEXT("gesture.enthusiastic_nod")) || AI->GetDiscoveryHint().IsEmpty())
+				return Finish(TEXT("Missing Alice departure nod or dialogue."));
+			bSawCampNod = true;
+			FScreenshotRequest::RequestScreenshot(TEXT("CampFarewell"), true, false);
+		}
+		if (Now - CampPressed < 1.2 || !Alice->IsPlayingExplorationGesture(false) ||
+			Alice->IsPlayingExplorationClip(TEXT("gesture.enthusiastic_nod"))) return true;
+		bSawCampLook = FParse::Param(FCommandLine::Get(), TEXT("AesirCampStoryProbe"));
+		bCampProbeDone = !bSawCampLook;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_PROBE_PASS: nodded=1 looked=1 clues=0"));
+		return true;
+	}
+
 	bool CheckDiscovery(APlayerController* PC)
 	{
 		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
@@ -744,9 +834,14 @@ private:
 			FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneRead") : TEXT("ChestRead"), true, false);
 			bCapturedFinding = true;
 		}
+		if (!bCapturedReaction && Now - DiscoveryPressed >= 3.0)
+		{
+			FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneReaction") : TEXT("ChestReaction"), true, false);
+			bCapturedReaction = true;
+		}
 		if (Now - DiscoveryPressed < 3.8) return true;
 		DiscoveryStarted = DiscoveryPressed = DiscoveryReady = -1.0;
-		bReleasedInspect = bCapturedPrompt = bCapturedFinding = false;
+		bReleasedInspect = bCapturedPrompt = bCapturedFinding = bCapturedReaction = false;
 		if (++DiscoveryStop == UE_ARRAY_COUNT(DiscoveryStops))
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_PASS: inspected=2 duplicate=0"));
 		return true;
@@ -908,6 +1003,60 @@ private:
 		return true;
 	}
 
+	bool FightGuard(APlayerController* PC)
+	{
+		const double Now = World->GetTimeSeconds();
+		if (Now - GuardQueuedAt > 32.0) return Finish(TEXT("Timed out fighting the second guard."));
+		const auto* Enemy = Tutorial->GetChallengeOpponent();
+		if (!IsValid(Enemy)) return true;
+		const auto* HP = Enemy->FindComponentByClass<UAesirHealthComponent>();
+		const auto* HeroHP = Player->FindComponentByClass<UAesirHealthComponent>();
+		auto* Hero = Cast<AAesirPlayerCharacter>(Player.Get());
+		if (!Hero || !HP || !HeroHP || Enemy == Boss.Get()) return Finish(TEXT("Invalid challenge participants."));
+		if (HP->IsDead()) return true;
+		const FVector Offset = Enemy->GetActorLocation() - Hero->GetActorLocation();
+		PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(), FRotator(-8.0, Offset.Rotation().Yaw, 0.0), World->GetDeltaSeconds(), 8.f));
+		if (GuardStartingHP < 0.f)
+		{
+			GuardStartingHP = HP->GetCurrentHealth();
+			HeroStartingHP = HeroHP->GetCurrentHealth();
+			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_START enemy=%.1f player=%.1f"), GuardStartingHP, HeroStartingHP);
+		}
+		// Wait for a real incoming hit. Attack only through normal player inputs.
+		if (HeroHP->GetCurrentHealth() >= HeroStartingHP)
+		{
+			if (Now - GuardQueuedAt > 6.0 && !bCapturedApproach)
+			{
+				bCapturedApproach = true;
+				FScreenshotRequest::RequestScreenshot(TEXT("GuardApproach"), true, false);
+				UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_APPROACH offset=%s mode=%d attacking=%d stunned=%d"),
+					*Offset.ToCompactString(), int32(Enemy->GetCharacterMovement()->MovementMode),
+					Enemy->IsAttacking(), Enemy->IsStunned());
+			}
+			return true;
+		}
+		if (GuardHitAt < 0.0)
+		{
+			GuardHitAt = Now;
+			FScreenshotRequest::RequestScreenshot(TEXT("GuardAttack"), true, false);
+		}
+		if (Offset.Size2D() > 140.0) Hero->AddMovementInput(Offset.GetSafeNormal2D());
+		if (!bHitGuard && HP->GetCurrentHealth() < GuardStartingHP && GuardSwings > 0)
+		{
+			bHitGuard = true;
+			FScreenshotRequest::RequestScreenshot(TEXT("GuardFight"), true, false);
+			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_HIT enemy=%.1f player=%.1f"),
+				HP->GetCurrentHealth(), HeroHP->GetCurrentHealth());
+		}
+		if (Now - GuardHitAt >= 0.5 && Now >= NextSwing && Offset.Size2D() < 185.0)
+		{
+			Hero->DoLightAttack();
+			++GuardSwings;
+			NextSwing = Now + 0.38;
+		}
+		return true;
+	}
+
 	bool Tick(float)
 	{
 		const double Now = FPlatformTime::Seconds();
@@ -970,6 +1119,7 @@ private:
 				{
 					return Finish(TEXT("The lesson retry did not restore the real player at the tutorial."));
 				}
+				if (!CheckExplorationProgress(false)) return Finish(TEXT("Alice lost exploration progress during lesson retry."));
 				bRetriedLesson = true;
 				Stage = EStage::Tutorial;
 				UE_LOG(LogAesirWarden, Display, TEXT("CHECKPOINT_SMOKE_READY: target=lesson retry=1 click_to_control_s=%.3f player=%s"),
@@ -1040,6 +1190,7 @@ private:
 			if (bCheckpoints && Episodes.Num() == 4)
 			{
 				if (!ResolveActors()) { return true; }
+				if (!CheckExplorationProgress(true)) return Finish(TEXT("New run inherited exploration progress."));
 				const auto* Telemetry = GetTelemetry();
 				if (!bRetriedLesson || !CanPlay() || !HasRecovered() || !Telemetry || Telemetry->IsEpisodeActive() ||
 					IsBossBrainRunning() || Flow->GetActiveEncounterBoss() || Tutorial->IsActive() || Tutorial->IsComplete())
@@ -1116,6 +1267,7 @@ private:
 		switch (Stage)
 		{
 		case EStage::StartWalk:
+			if (bCampProbe && !bCampProbeDone) return CheckCampFarewell(Controller);
 			if (bPresenceSmoke && !bPresenceDone) return CheckPresence(Controller);
 			if (bGestureSmoke && GestureStep < 8) return CheckGestures(Controller);
 			if (bFollowWalk)
@@ -1227,11 +1379,18 @@ private:
 			if (!Tutorial.IsValid()) { return Finish(TEXT("The tutorial disappeared during its fight.")); }
 			if (Tutorial->IsComplete())
 			{
+				if (bDiscoverySmoke && FParse::Param(FCommandLine::Get(), TEXT("AesirLessonReactionProbe")))
+				{
+					if (LessonCompletedAt < 0.0) LessonCompletedAt = World->GetTimeSeconds();
+					if (World->GetTimeSeconds() - LessonCompletedAt < 5.5) return true;
+				}
 				if (bCheckpoints && bFromBeginning)
 				{
 					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::K, IE_Released, 0));
 					if (!bSkipPressed) { return Finish(TEXT("The lesson ended without the skip shortcut.")); }
 				}
+				if (bGuardProbe && (!bHitGuard || !HasRecovered() || Tutorial->GetChallengeOpponent()))
+					return Finish(TEXT("Guard duel did not complete and restore the player."));
 				if (bCheckpoints && (!bRetriedLesson || !bTutorialDamageApplied || !HasRecovered()))
 				{
 					return Finish(TEXT("Defeating the practice opponent did not restore HP and guard pressure."));
@@ -1247,6 +1406,26 @@ private:
 				if (!SetCheckpoint(CliffFloor)) { return Finish(TEXT("Could not stream the cliff checkpoint.")); }
 				Stage = EStage::CliffStreaming;
 				return true;
+			}
+			if (bGuardProbe && bGuardReleased && !Tutorial->IsGuardChallengeQueued()) return FightGuard(Controller);
+			if (bGuardProbe && Tutorial->IsActive())
+			{
+				const FKey Key = Tutorial->GetGuardChallengeKey();
+				if (GuardQueuedAt < 0.0)
+				{
+					GuardQueuedAt = World->GetTimeSeconds();
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Pressed, 0));
+					return true;
+				}
+				if (!bGuardReleased)
+				{
+					if (!Tutorial->IsGuardChallengeQueued())
+						return World->GetTimeSeconds() - GuardQueuedAt < 1.0 ? true : Finish(TEXT("Guard key was ignored."));
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Released, 0));
+					bGuardReleased = true;
+					FScreenshotRequest::RequestScreenshot(TEXT("GuardQueued"), true, false);
+				}
+				if (World->GetTimeSeconds() - GuardQueuedAt < 0.75) return true;
 			}
 			if (bCheckpoints && bFromBeginning && bTutorialDamageApplied && !bSkipPressed)
 			{
@@ -1273,6 +1452,23 @@ private:
 					ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable))
 				{
 					return Finish(TEXT("The tutorial did not activate its own damageable opponent."));
+				}
+				if (bGuardProbe)
+				{
+					// Walk up to the trainer and defeat both rounds through player input.
+					const double PracticeTime = World->GetTimeSeconds();
+					if (PracticeTime - GuardQueuedAt > 16.0) return Finish(TEXT("Could not defeat the trainer with light attacks."));
+					auto* Hero = CastChecked<AAesirPlayerCharacter>(Player.Get());
+					const FVector Delta = Opponent->GetActorLocation() - Hero->GetActorLocation();
+					Controller->SetControlRotation(FMath::RInterpTo(Controller->GetControlRotation(),
+						FRotator(-8.0, Delta.Rotation().Yaw, 0.0), World->GetDeltaSeconds(), 6.f));
+					if (Delta.Size2D() > 145.0) Hero->AddMovementInput(Delta.GetSafeNormal2D());
+					if (Delta.Size2D() < 185.0 && PracticeTime >= NextSwing)
+					{
+						Hero->DoLightAttack();
+						NextSwing = PracticeTime + 0.38;
+					}
+					return true;
 				}
 				if (!bTutorialHitApplied)
 				{
@@ -1383,6 +1579,19 @@ private:
 	double BestWalkDistance = TNumericLimits<double>::Max();
 	double LastWalkProgressAt = 0.0;
 	const double StartedAt;
+	const bool bCampProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirCampProbe"));
+	bool bCampProbeDone = false;
+	bool bReleasedCamp = false;
+	bool bSawCampNod = false;
+	bool bSawCampLook = false;
+	bool bReleasedStory = false;
+	bool bCapturedStoryPrompt = false;
+	bool bCapturedStory = false;
+	double StoryReady = -1.0;
+	double StoryPressed = -1.0;
+	double CampProbeStart = -1.0;
+	double CampReady = -1.0;
+	double CampPressed = -1.0;
 	const bool bDiscoverySmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
 	const bool bCheckDiscoveryInterruption = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoveryInterrupt"));
 	bool bInterruptionDone = false;
@@ -1394,6 +1603,7 @@ private:
 	bool bReleasedInspect = false;
 	bool bCapturedPrompt = false;
 	bool bCapturedFinding = false;
+	bool bCapturedReaction = false;
 	const bool bGestureSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirGestureSmoke"));
 	const bool bPresenceSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirPresenceSmoke"));
 	bool bChatStarted = false;
@@ -1446,10 +1656,16 @@ private:
 	bool bPracticeCaptured = false;
 	bool bRehearsePressed = false;
 	bool bSkipPressed = false;
+	const bool bGuardProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuardProbe"));
+	double GuardQueuedAt = -1.0, GuardHitAt = -1.0, NextSwing = 0.0;
+	float GuardStartingHP = -1.f, HeroStartingHP = -1.f;
+	int32 GuardSwings = 0;
+	bool bGuardReleased = false, bHitGuard = false, bCapturedApproach = false;
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
 	int32 IntroTicks = 0;
 	float TutorialHealthBeforeHit = 0.0f;
+	double LessonCompletedAt = -1.0;
 	bool bTutorialHitApplied = false;
 	bool bTutorialDamageApplied = false;
 	bool bJumpPressed = false;
@@ -1461,6 +1677,7 @@ FAutoConsoleCommandWithWorld RunCommand(
 	TEXT("Aesir.MainRoute.Smoke"),
 	TEXT("Verify Main tutorial and falling-only transfer. Add -AesirMainRouteWalk for the full walk, ")
 	TEXT("-AesirFollowWalk to check Alice through the tutorial entrance, ")
+	TEXT("-AesirCampProbe to check the optional campfire farewell, ")
 	TEXT("-AesirDiscoverySmoke for both optional investigations and the full walk, ")
 	TEXT("-AesirCheckpointSmoke for checkpoint retries and optionally -AesirCheckpointFromBeginning to finish via restart."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)

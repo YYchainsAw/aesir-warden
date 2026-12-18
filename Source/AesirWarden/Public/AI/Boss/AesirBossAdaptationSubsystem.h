@@ -16,6 +16,16 @@ class UAbilitySystemComponent;
 class UAesirCombatComponent;
 class UWorld;
 
+enum class EAesirBossPreset : uint8 { Standard, Relaxed, Challenge };
+
+struct FAesirBossPresetTuning
+{
+	const TCHAR* Name;
+	const TCHAR* Style;
+	float DamageMultiplier;
+	float ComboCooldown;
+};
+
 struct FAesirBossStyleSelection
 {
 	FString StyleId = TEXT("balanced");
@@ -31,6 +41,10 @@ class AESIRWARDEN_API UAesirBossAdaptationSubsystem : public UGameInstanceSubsys
 public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
+	EAesirBossPreset GetPreset() const { return Preset; }
+	FAesirBossPresetTuning GetTuning() const;
+	bool HasStyleOverride() const { return bStyleOverride; }
+	void CyclePreset();
 	static FAesirBossStyleSelection SelectStyle(const FAesirBossPlayerProfile& Profile);
 	FAesirBossStyleSelection BeginEncounter(AAesirBossAIController* Boss, APawn* Player, bool bUseRL);
 	TOptional<FAesirBossPlayerProfile> EndEncounter(
@@ -55,6 +69,8 @@ private:
 	UFUNCTION()
 	void OnAttackStateChanged(bool bIsAttacking);
 
+	EAesirBossPreset Preset = EAesirBossPreset::Standard;
+	bool bStyleOverride = false;
 	EStyleSelectionMode StyleSelectionMode = EStyleSelectionMode::RuleAdaptive;
 	FRandomStream StyleRandom;
 	FAesirBossStyleSelection EncounterStyle;

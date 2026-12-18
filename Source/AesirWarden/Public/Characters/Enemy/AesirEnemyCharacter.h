@@ -7,6 +7,8 @@
 #include "GameFramework/Character.h"
 #include "AesirEnemyCharacter.generated.h"
 
+class UAnimMontage;
+class UAnimSequence;
 class UAesirHealthComponent;
 class UAesirCombatComponent;
 class UAesirCombatStateComponent;
@@ -54,6 +56,10 @@ public:
 	bool IsDead() const;
 	bool IsStunned() const;
 
+	/** Cosmetic reaction for the already defeated objective. Never applies damage. */
+	bool BeginExecutionReaction(ACharacter* Player, int32 Variant, float PlayerDuration);
+	void FinishExecutionReaction();
+
 	UFUNCTION(BlueprintImplementableEvent, Category="Aesir|Targeting")
 	void SetLockOnIndicatorVisible(bool bVisible);
 	
@@ -86,6 +92,24 @@ protected:
 	FTimerHandle StunTimerHandle;
 	
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAesirExecutionReactionTest;
+#endif
+	static float ExecutionRecoilTime(int32 Variant, float PlayerDuration);
+	static float ExecutionApproach(float Gap, float CapsuleRadii);
+	void AlignForExecution(ACharacter& Player, int32 PairedVariant = 0);
+	void PlayExecutionFall();
+	static float ExecutionContactTime(int32 Variant, float Duration);
+	void UpdateExecutionContact(TWeakObjectPtr<UAnimInstance> HeroAnim, TWeakObjectPtr<UAnimMontage> HeroShot, int32 Variant);
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimSequence> ExecutionDeath;
+	TWeakObjectPtr<UAnimMontage> ExecutionFall;
+	FTimerHandle ExecutionFallTimer;
+	float ExecutionFallTime = 0.f;
+	TWeakObjectPtr<UAnimInstance> ExecutionPlayerAnim;
+	uint8 PreviousPlayerRootMode = 0;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly,
 		Category = "Aesir|Abilities",
 		meta = (AllowPrivateAccess = "true"))

@@ -5,6 +5,8 @@
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Characters/Player/AesirPlayerCharacter.h"
+#include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -12,6 +14,7 @@
 #include "GameFramework/Actor.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
 #include "Tags/AesirGameplayTags.h"
 
@@ -20,6 +23,10 @@
 namespace
 {
 	constexpr int32 MaxCachedFlashLights = 4;
+
+	TAutoConsoleVariable<float> CVarAesirImpactShake(
+		TEXT("aesir.Combat.ImpactShake"), 1.0f,
+		TEXT("Combat camera shake multiplier (0 disables, 1 default, 2 maximum)."));
 
 	void ConfigureCombatShakePattern(
 		UAesirCombatCameraShakePattern* Pattern,
@@ -79,6 +86,8 @@ void UAesirCombatCameraShakePattern::UpdateShakePatternImpl(
 	const float WaveB = FMath::Cos(ElapsedTime * Omega * 1.37f);
 	const float WaveC = FMath::Sin(ElapsedTime * Omega * 0.73f);
 
+	// Push in on contact and ease back without changing the gameplay camera or lock-on.
+	OutResult.FOV = -FOVPull * Decay;
 	OutResult.Rotation = FRotator(
 		PitchAmplitude * WaveA * Decay,
 		YawAmplitude * WaveB * Decay,
@@ -102,20 +111,21 @@ void UAesirCombatCameraShakePattern::StopShakePatternImpl(const FCameraShakePatt
 UAesirLightHitCameraShake::UAesirLightHitCameraShake(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	bSingleInstance = false;
+	bSingleInstance = true;
 	UAesirCombatCameraShakePattern* Pattern =
 		CreateDefaultSubobject<UAesirCombatCameraShakePattern>(TEXT("LightHitShakePattern"));
-	ConfigureCombatShakePattern(Pattern, 0.14f, 0.9f, 0.6f, 0.4f, 2.5f, 34.0f);
+	ConfigureCombatShakePattern(Pattern, 0.12f, 0.85f, 0.42f, 0.16f, 2.2f, 38.0f);
 	SetRootShakePattern(Pattern);
 }
 
 UAesirHeavyHitCameraShake::UAesirHeavyHitCameraShake(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
-	bSingleInstance = false;
+	bSingleInstance = true;
 	UAesirCombatCameraShakePattern* Pattern =
 		CreateDefaultSubobject<UAesirCombatCameraShakePattern>(TEXT("HeavyHitShakePattern"));
-	ConfigureCombatShakePattern(Pattern, 0.26f, 2.4f, 1.6f, 1.2f, 6.5f, 26.0f);
+	ConfigureCombatShakePattern(Pattern, 0.22f, 2.4f, 1.1f, 0.45f, 6.5f, 29.0f);
+	Pattern->FOVPull = 1.65f;
 	SetRootShakePattern(Pattern);
 }
 
@@ -199,15 +209,32 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		const FVector GuardNormal = FacingAttack.IsNearlyZero() ? Event.ImpactNormal : FacingAttack;
 		VFX->SpawnGuardImpact(GuardLocation, GuardNormal, bPerfectGuard);
 	}
-	const bool bHeavyHit = Event.ImpactType == EAesirCombatImpactType::HeavyHit;
+	const bool bHeavyHit = Event.ImpactType == EAesirCombatImpactType::HeavyHit ||
+		Event.ImpactType == EAesirCombatImpactType::Execution;
 	if (VFX && bPlayerAttacked && Event.Damage > 0.0f &&
 		(bHeavyHit || Event.ImpactType == EAesirCombatImpactType::NormalHit))
 	{
 		VFX->SpawnPlayerWeaponHit(FlashLocation, Event.ImpactNormal, bHeavyHit);
 	}
 
+	if (Event.Damage > 0.0f && UAesirCombatComponent::IsExecutionTarget(Target))
+	{
+		OnCombatCallout.Broadcast(LOCTEXT("ExecutionReady", "重击命中 · 处决首领"),
+			FLinearColor(1.0f, 0.65f, 0.30f), 2.20f);
+	}
+
 	switch (Event.ImpactType)
 	{
+	case EAesirCombatImpactType::PerfectEvade:
+		// Do not freeze the player mid-dodge or cancel the enemy's swing.
+		SpawnImpactFlash(FlashLocation, FLinearColor(0.28f, 0.83f, 1.0f), 6200.0f, 300.0f, 0.10f);
+		break;
+
+	case EAesirCombatImpactType::Execution:
+		ApplyActorHitStop(Attacker, 0.10f, 0.10f);
+		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.52f, 0.18f), 18000.0f, 420.0f, 0.13f);
+		break;
+
 	case EAesirCombatImpactType::CompanionBasicHit:
 		SpawnImpactFlash(FlashLocation, FLinearColor(0.30f, 0.66f, 1.0f), 5200.0f, 240.0f, 0.085f);
 		return;
@@ -260,7 +287,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		break;
 
 	case EAesirCombatImpactType::HeavyHit:
-		ApplyActorHitStop(Attacker, 0.14f, 0.065f);
+		ApplyActorHitStop(Attacker, 0.14f, bPlayerAttacked ? 0.072f : 0.065f);
 		ApplyActorHitStop(Target, 0.14f, 0.065f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.72f, 0.38f), 10000.0f, 320.0f, 0.09f);
 		break;
@@ -276,7 +303,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 
 	case EAesirCombatImpactType::NormalHit:
 	default:
-		ApplyActorHitStop(Attacker, 0.22f, 0.04f);
+		ApplyActorHitStop(Attacker, 0.22f, bPlayerAttacked ? 0.033f : 0.04f);
 		ApplyActorHitStop(Target, 0.22f, 0.04f);
 		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.82f, 0.55f), 6500.0f, 240.0f, 0.07f);
 		break;
@@ -284,6 +311,27 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 
 	PlayPlayerImpactShake(Event);
 	BroadcastRelevantCallout(Event);
+}
+
+void UAesirCombatFeedbackSubsystem::TriggerExecutionContact(AActor* Player, AActor* Target, const FVector& Location)
+{
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || !IsPlayerActor(Player) || !IsValid(Target))
+		return;
+
+	// The lethal hit is already resolved. Never apply hit stop to just one
+	// participant here, or repeat combat callouts during the paired animation.
+	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayPlayerHit(Location, true);
+	if (auto* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		VFX->SpawnPlayerWeaponHit(Location, (Player->GetActorLocation() - Location).GetSafeNormal(), true);
+	SpawnImpactFlash(Location, FLinearColor(1.f, 0.56f, 0.24f), 14000.f, 340.f, 0.09f);
+
+	FAesirCombatImpactEvent Contact;
+	Contact.Attacker = Player;
+	Contact.Target = Target;
+	Contact.ImpactType = EAesirCombatImpactType::Execution;
+	PlayPlayerImpactShake(Contact);
 }
 
 void UAesirCombatFeedbackSubsystem::TriggerPoiseBreakFeedback(AActor* BrokenActor, AActor* Instigator)
@@ -396,6 +444,16 @@ void UAesirCombatFeedbackSubsystem::PlayPlayerImpactShake(const FAesirCombatImpa
 
 	switch (Event.ImpactType)
 	{
+	case EAesirCombatImpactType::PerfectEvade:
+		ShakeClass = UAesirLightHitCameraShake::StaticClass();
+		Scale = 0.50f;
+		break;
+
+	case EAesirCombatImpactType::Execution:
+		ShakeClass = UAesirHeavyHitCameraShake::StaticClass();
+		Scale = 1.35f;
+		break;
+
 	case EAesirCombatImpactType::PerfectGuard:
 		ShakeClass = UAesirPerfectGuardCameraShake::StaticClass();
 		Scale = 1.0f;
@@ -429,7 +487,11 @@ void UAesirCombatFeedbackSubsystem::PlayPlayerImpactShake(const FAesirCombatImpa
 		break;
 	}
 
-	PC->ClientStartCameraShake(ShakeClass, Scale);
+	Scale *= FMath::Clamp(CVarAesirImpactShake.GetValueOnGameThread(), 0.0f, 2.0f);
+	if (Scale > 0.0f)
+	{
+		PC->ClientStartCameraShake(ShakeClass, Scale);
+	}
 }
 
 void UAesirCombatFeedbackSubsystem::SpawnImpactFlash(
@@ -516,13 +578,27 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 {
 	switch (Event.ImpactType)
 	{
+	case EAesirCombatImpactType::PerfectEvade:
+		if (IsPlayerActor(Event.Target.Get()))
+		{
+			OnCombatCallout.Broadcast(LOCTEXT("EvadeCounter", "完美闪避 · 轻击反击"),
+				FLinearColor(0.40f, 0.86f, 1.0f), 1.0f);
+		}
+		break;
+
+	case EAesirCombatImpactType::Execution:
+		OnCombatCallout.Broadcast(LOCTEXT("Execution", "处决"), FLinearColor(1.0f, 0.65f, 0.30f), 1.0f);
+		break;
+
 	case EAesirCombatImpactType::PerfectGuard:
 		if (IsPlayerActor(Event.Target.Get()) || IsPlayerActor(Event.Attacker.Get()))
 		{
+			const AAesirPlayerCharacter* Player = Cast<AAesirPlayerCharacter>(Event.Target.Get());
+			const bool bCanCounter = Player && Player->HasGuardCounterWindow();
 			OnCombatCallout.Broadcast(
-				LOCTEXT("PerfectGuardCallout", "精准格挡"),
+				bCanCounter ? LOCTEXT("GuardCounterHint", "精准格挡 · 轻击反击") : LOCTEXT("PerfectGuardCallout", "精准格挡"),
 				FLinearColor(1.0f, 0.84f, 0.28f, 1.0f),
-				0.85f);
+				bCanCounter ? 0.75f : 0.85f);
 		}
 		break;
 

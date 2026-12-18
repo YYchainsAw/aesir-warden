@@ -332,6 +332,40 @@ void UAesirCombatVFXSubsystem::TrackNiagara(UNiagaraComponent& Component, float 
 	TrackedNiagara.Add({&Component, SwingOwner, Lifetime});
 }
 
+void UAesirCombatVFXSubsystem::SpawnBossPhaseShift(AActor* Boss)
+{
+	if (!IsLiveVisualOwner(Boss))
+		return;
+
+	// Two arcs converge on the shoulders. Keep the ground clear of red warning rings.
+	const FVector Base = GroundMarkPosition(*Boss);
+	const FVector Center = Boss->GetActorLocation();
+	if (UNiagaraComponent* Dust = CreateNiagaraBurst(DirtImpactSystem, Base, FRotator::ZeroRotator, 0.78f))
+	{
+		Dust->SetEmitterEnable(TEXT("NE_PostProcess"), false);
+		SetExposedColor(*Dust, TEXT("User.Dust Color"), FLinearColor(0.26f, 0.32f, 0.46f));
+		ActivateNiagara(*Dust, TEXT("BossPhaseDust"));
+	}
+	for (const float Side : {-1.f, 1.f})
+	{
+		const FVector Offset = Boss->GetActorRightVector() * Side;
+		const FVector Shoulder = Center + Offset * 40.0 + FVector(0, 0, 45);
+		const FVector Origin = Shoulder + Offset * 115.0 + FVector(0, 0, 180);
+		if (UNiagaraComponent* Arc = CreateNiagaraBurst(LightningSystem, Origin, FRotator::ZeroRotator, 1.f))
+		{
+			Arc->SetVariablePosition(TEXT("User.PositionTarget"), Shoulder);
+			TrackNiagara(*Arc, 0.48f);
+			ActivateNiagara(*Arc, TEXT("BossPhaseArc"));
+		}
+		if (UNiagaraComponent* Sparks = CreateNiagaraBurst(SparkBurstSystem, Shoulder, Offset.Rotation(), 0.68f))
+		{
+			SetExposedColor(*Sparks, TEXT("User.Spark Color Gain"), FLinearColor(0.47f, 0.75f, 1.f));
+			Sparks->SetVariableFloat(TEXT("User.Speed"), 0.65f);
+			ActivateNiagara(*Sparks, TEXT("BossPhaseSparks"));
+		}
+	}
+}
+
 void UAesirCombatVFXSubsystem::SpawnBossAttackImpact(AActor* Boss, EAesirAttackType AttackType,
 	const FVector& GroundLocation)
 {

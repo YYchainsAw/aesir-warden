@@ -13,6 +13,8 @@
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Engine/World.h"
 #include "Tags/AesirGameplayTags.h"
 
 AAesirCompanionCharacter::AAesirCompanionCharacter()
@@ -167,8 +169,14 @@ bool AAesirCompanionCharacter::PlayExplorationClip(const FString& Id, float Rate
 	UAnimSequence* Clip = Entry ? Entry->Get() : nullptr;
 	UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
 	if (!Clip || !Anim || !LinkedHealth.IsValid() || LinkedHealth->IsDead() ||
-		!GetCharacterMovement()->IsMovingOnGround() || CompanionCombat->IsExecutingCombatAbility() ||
-		CompanionCombat->HasPendingCombatDirective()) return false;
+		CompanionCombat->IsExecutingCombatAbility() || CompanionCombat->HasPendingCombatDirective()) return false;
+	if (!GetCharacterMovement()->IsMovingOnGround())
+	{
+		// Match resolution disables movement. Allow the reply nod without unlocking the pawn.
+		if (GetCharacterMovement()->MovementMode != MOVE_None || Id != TEXT("gesture.nod")) return false;
+		const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+		if (!Mode || Mode->GetMatchResult() != EAesirMatchResult::Victory) return false;
+	}
 
 	UAnimMontage* Active = Anim->GetCurrentActiveMontage();
 	if (Active && Active != ExplorationMontage.Get()) return false;

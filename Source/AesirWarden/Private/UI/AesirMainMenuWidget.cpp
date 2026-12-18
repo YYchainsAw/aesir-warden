@@ -3,7 +3,10 @@
 #include "UI/AesirMainMenuWidget.h"
 #include "UI/AesirSettingsMenuWidget.h"
 
+#include "AI/Boss/AesirBossAdaptationSubsystem.h"
 #include "Blueprint/WidgetTree.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Engine/GameInstance.h"
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
@@ -166,6 +169,34 @@ void UAesirMainMenuWidget::BuildDefaultMenuTree(UWidgetTree* InWidgetTree)
 TSharedRef<SWidget> UAesirMainMenuWidget::RebuildWidget()
 {
 	BuildDefaultMenuTree(WidgetTree);
+	// The cooked Designer tree and native fallback share this root canvas.
+	// Keep the extra action independent of the existing four-button layout.
+	auto* Canvas = WidgetTree ? Cast<UCanvasPanel>(WidgetTree->RootWidget) : nullptr;
+	if (!IsDesignTime() && Canvas && !WidgetTree->FindWidget(TEXT("Btn_BossPreset")))
+	{
+		auto* Button = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("Btn_BossPreset"));
+		const FLinearColor Gold(0.78f, 0.57f, 0.29f);
+		FButtonStyle Style;
+		Style.Normal = FSlateRoundedBoxBrush(FLinearColor(0.009f, 0.015f, 0.023f, 0.83f), 2.f, Gold, 1.f);
+		Style.Hovered = FSlateRoundedBoxBrush(FLinearColor(0.12f, 0.075f, 0.03f), 2.f, Gold, 2.f);
+		Style.Pressed = FSlateRoundedBoxBrush(FLinearColor(0.06f, 0.035f, 0.01f), 2.f, Gold, 2.f);
+		Button->SetStyle(Style);
+		Button->SetBackgroundColor(FLinearColor::White);
+		auto* Label = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("Txt_BossPreset"));
+		const auto* StartLabel = Cast<UTextBlock>(WidgetTree->FindWidget(TEXT("Txt_Start")));
+		FSlateFontInfo Font = StartLabel ? StartLabel->GetFont() : Label->GetFont();
+		Font.Size = 23;
+		Label->SetFont(Font);
+		Label->SetJustification(ETextJustify::Center);
+		Label->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.90f, 0.73f)));
+		Label->SetVisibility(ESlateVisibility::HitTestInvisible);
+		Button->SetContent(Label);
+		auto* Placement = Canvas->AddChildToCanvas(Button);
+		Placement->SetAnchors(FAnchors(0.f, 1.f));
+		Placement->SetAlignment(FVector2D(0.f, 1.f));
+		Placement->SetPosition(FVector2D(48.f, -48.f));
+		Placement->SetSize(FVector2D(450.f, 100.f));
+	}
 	return Super::RebuildWidget();
 }
 
@@ -238,6 +269,12 @@ void UAesirMainMenuWidget::NativeConstruct()
 	{
 		Btn_Back->OnClicked.AddUniqueDynamic(this, &UAesirMainMenuWidget::HandleBackClicked);
 	}
+	BossPresetButton = Cast<UButton>(GetWidgetFromName(TEXT("Btn_BossPreset")));
+	if (BossPresetButton.IsValid())
+	{
+		BossPresetButton->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleBossPresetClicked);
+		RefreshBossPreset();
+	}
 	RefreshAvailability();
 	ReturnToMainMenu();
 }
@@ -270,6 +307,8 @@ void UAesirMainMenuWidget::NativeDestruct()
 	{
 		Btn_Back->OnClicked.RemoveDynamic(this, &UAesirMainMenuWidget::HandleBackClicked);
 	}
+	if (BossPresetButton.IsValid())
+		BossPresetButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleBossPresetClicked);
 	Super::NativeDestruct();
 }
 
@@ -330,6 +369,7 @@ void UAesirMainMenuWidget::ReturnToMainMenu()
 		return;
 	}
 	bShowingDetails = false;
+	if (BossPresetButton.IsValid()) BossPresetButton->SetVisibility(ESlateVisibility::Visible);
 	if (MenuDetails)
 	{
 		MenuDetails->SetVisibility(ESlateVisibility::Collapsed);
@@ -361,7 +401,46 @@ void UAesirMainMenuWidget::ShowDetails(FText Title, FText Body)
 	}
 	MenuDetails->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 	bShowingDetails = true;
+	if (BossPresetButton.IsValid()) BossPresetButton->SetVisibility(ESlateVisibility::Collapsed);
 	FocusDefaultAction();
+}
+
+void UAesirMainMenuWidget::HandleBossPresetClicked()
+{
+	if (bShowingDetails || ActiveSettingsMenu) return;
+	if (auto* Adaptation = UGameInstance::GetSubsystem<UAesirBossAdaptationSubsystem>(GetGameInstance()))
+	{
+		Adaptation->CyclePreset();
+		RefreshBossPreset();
+	}
+}
+
+void UAesirMainMenuWidget::RefreshBossPreset()
+{
+	const auto* Adaptation = UGameInstance::GetSubsystem<UAesirBossAdaptationSubsystem>(GetGameInstance());
+	auto* Label = BossPresetButton.IsValid() ? Cast<UTextBlock>(BossPresetButton->GetContent()) : nullptr;
+	if (!Adaptation || !Label) return;
+	FText Level, Policy;
+	switch (Adaptation->GetPreset())
+	{
+	case EAesirBossPreset::Relaxed:
+		Level = LOCTEXT("Relaxed", "轻松");
+		Policy = LOCTEXT("Defensive", "守势");
+		break;
+	case EAesirBossPreset::Challenge:
+		Level = LOCTEXT("Challenge", "挑战");
+		Policy = LOCTEXT("Aggressive", "强攻");
+		break;
+	default:
+		Level = LOCTEXT("Standard", "标准");
+		Policy = LOCTEXT("Adaptive", "自适应");
+		break;
+	}
+	if (Adaptation->HasStyleOverride()) Policy = LOCTEXT("Override", "外部策略");
+	const auto Tuning = Adaptation->GetTuning();
+	Label->SetText(FText::Format(LOCTEXT("BossPreset", "切换首领难度　{0} · {1}\n伤害 {2}%　追击间隔 {3} 秒"),
+		Level, Policy, FText::AsNumber(FMath::RoundToInt(100.f * Tuning.DamageMultiplier)),
+		FText::AsNumber(FMath::RoundToInt(Tuning.ComboCooldown))));
 }
 
 void UAesirMainMenuWidget::HandleStartClicked()

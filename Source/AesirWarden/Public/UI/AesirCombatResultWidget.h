@@ -7,6 +7,7 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "AesirCombatResultWidget.generated.h"
 
+class AAesirCompanionAIController;
 class UButton;
 class UTextBlock;
 
@@ -59,6 +60,11 @@ private:
 	// Owned by the runtime widget tree. Keep the serialized Blueprint layout unchanged.
 	TWeakObjectPtr<UButton> BTN_RestartFromBeginning;
 	TWeakObjectPtr<UButton> LastFocusedAction;
+	TWeakObjectPtr<UButton> AliceReplyButton;
+	TWeakObjectPtr<AAesirCompanionAIController> VictorySpeaker;
+	bool bReplied = false;
+	UFUNCTION()
+	void HandleAliceReply();
 	void StyleActions(UButton* FocusedButton);
 	void RefreshResult();
 	UFUNCTION()

@@ -1,13 +1,21 @@
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 
 #include "Misc/AutomationTest.h"
+#include "Abilities/AesirAbilitySystemComponent.h"
+#include "Abilities/AesirAttributeSet.h"
+#include "Abilities/GameplayAbilityTypes.h"
+#include "GameplayEffect.h"
+#include "Tags/AesirGameplayTags.h"
 
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimNotifies/AnimNotify.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
+#include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirCombatStateComponent.h"
+#include "Combat/AesirHealthComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
@@ -307,6 +315,303 @@ bool FAesirRecoveryCancelGatingTest::RunTest(const FString& Parameters)
 	Combat->HandleMontageNotifyEnd(DamageNotifyName, OverlapNotify);
 	TestFalse(TEXT("The open combo window accepts buffered defense as soon as damage ends"), Combat->IsAttacking());
 	Combat->OnRecoveryCancelWindowOpened.Remove(RecoveryHandle);
+
+	UAnimMontage* FollowUp = Fixture.MakeAttackMontage();
+	Combat->LightAttackMontages.Add(Fixture.MakeAttackMontage());
+	Combat->HeavyAttackMontages = {nullptr, FollowUp};
+	Combat->TryLightAttack();
+	const FBranchingPointNotifyPayload ChainNotify = Fixture.MakeNotify(Montage);
+	Combat->HandleMontageNotifyBegin(DamageNotifyName, ChainNotify);
+	Combat->TryLightAttack();
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, ChainNotify);
+	Combat->TryHeavyAttack();
+	TestTrue(TEXT("Even a direct follow-up preserves the active trace"), Combat->IsDamageWindowActive());
+	TestEqual(TEXT("No premature montage change"), Combat->GetCurrentComboIndex(), 0);
+	Combat->HandleMontageNotifyEnd(ComboNotifyName, ChainNotify);
+	Combat->TryLightAttack();
+	Combat->HandleMontageNotifyEnd(DamageNotifyName, ChainNotify);
+	TestEqual(TEXT("Last in-window input wins after the trace"), Combat->GetCurrentAttackType(), EAesirAttackType::Heavy);
+	TestEqual(TEXT("Only a single follow-up starts"), Combat->GetCurrentComboIndex(), 1);
+	Combat->CancelAttack();
+
+	Combat->TryLightAttack();
+	const FBranchingPointNotifyPayload ReplacedNotify = Fixture.MakeNotify(Montage);
+	Combat->HandleMontageNotifyBegin(DamageNotifyName, ReplacedNotify);
+	Combat->HandleMontageNotifyBegin(ComboNotifyName, ReplacedNotify);
+	Combat->TryHeavyAttack();
+	Combat->ClearBufferedAttack(); // Guard and evade replace a pending attack.
+	Combat->HandleMontageNotifyEnd(DamageNotifyName, ReplacedNotify);
+	TestEqual(TEXT("Defense can supersede a deferred follow-up"), Combat->GetCurrentComboIndex(), 0);
+	Combat->CancelAttack();
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBufferedEvadeDirectionTest,
+	"Aesir.Player.CombatFeel.BufferedEvadeDirection",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirBufferedEvadeDirectionTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	if (!TestNotNull(TEXT("Animation fixture"), Fixture.SpawnCombatComponent()) ||
+		!TestNotNull(TEXT("Animation instance"), Fixture.AnimInstance))
+		return false;
+
+	AAesirPlayerCharacter* Player = Fixture.World->SpawnActor<AAesirPlayerCharacter>(
+		FVector(500.0, 0.0, 0.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Player"), Player))
+		return false;
+
+	Player->GetMesh()->SetSkeletalMesh(Fixture.AnimInstance->GetSkelMeshComponent()->GetSkeletalMeshAsset());
+	Player->GetMesh()->SetAnimInstanceClass(UAnimInstance::StaticClass());
+	Player->GetMesh()->InitAnim(true);
+	Player->DashMontages.Add(EAesirEvadeDirection::Right, Fixture.MakeAttackMontage());
+	Player->HealthComponent->SynchronizeHealthFromGAS(Player->GetGASHealth(), Player->GetGASMaxHealth());
+	Player->GetCharacterMovement()->SetMovementMode(MOVE_None);
+	Player->bIsHitStunned = true;
+	Player->HandleEvadeInput();
+	TestTrue(TEXT("Hitstun queues the dodge"),
+		Player->BufferedPlayerAction == AAesirPlayerCharacter::EAesirBufferedPlayerAction::Evade);
+	Fixture.AdvanceWorldTime(Player->ActionInputBufferDuration + 0.05f);
+	TestFalse(TEXT("An old dodge cannot fire after hitstun"), Player->TryConsumeBufferedPlayerAction());
+
+	Player->AddMovementInput(Player->GetActorRightVector(), 1.0f, true);
+	Player->HandleEvadeInput();
+	Player->ConsumeMovementInputVector();
+	Player->ConsumeMovementInputVector();
+	Player->bIsHitStunned = false;
+	TestEqual(TEXT("Released stick is neutral"), Player->DetermineEvadeDirection(), EAesirEvadeDirection::Backward);
+	TestTrue(TEXT("The buffered tap is consumed"), Player->TryConsumeBufferedPlayerAction());
+	TestTrue(TEXT("The dash starts"), Player->IsEvading());
+	TestEqual(TEXT("The dash retains the original input"), Player->ActiveEvadeDirection, EAesirEvadeDirection::Right);
+	TestFalse(TEXT("One tap causes one dash"), Player->TryConsumeBufferedPlayerAction());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirGuardCounterTest,
+	"Aesir.Player.CombatFeel.GuardCounter",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirGuardCounterTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	if (!TestNotNull(TEXT("Animation fixture"), Fixture.SpawnCombatComponent()) ||
+		!TestNotNull(TEXT("Animation instance"), Fixture.AnimInstance))
+		return false;
+
+	auto SpawnFighter = [&Fixture](double X)
+	{
+		AAesirPlayerCharacter* Fighter = Fixture.World->SpawnActor<AAesirPlayerCharacter>(
+			FVector(X, 0.0, 0.0), FRotator::ZeroRotator);
+		if (Fighter)
+		{
+			Fighter->AbilitySystemComponent->InitAbilityActorInfo(Fighter, Fighter);
+			Fighter->AbilitySystemComponent->AddAttributeSetSubobject(Fighter->CoreAttributeSet.Get());
+			Fighter->HealthComponent->SynchronizeHealthFromGAS(Fighter->GetGASHealth(), Fighter->GetGASMaxHealth());
+		}
+		return Fighter;
+	};
+	AAesirPlayerCharacter* Player = SpawnFighter(500.0);
+	AAesirPlayerCharacter* Opponent = SpawnFighter(1000.0);
+	if (!TestNotNull(TEXT("Player"), Player) || !TestNotNull(TEXT("Opponent"), Opponent))
+		return false;
+	Player->GetMesh()->SetSkeletalMesh(Fixture.AnimInstance->GetSkelMeshComponent()->GetSkeletalMeshAsset());
+	Player->GetMesh()->SetAnimInstanceClass(UAnimInstance::StaticClass());
+	Player->GetMesh()->InitAnim(true);
+	Player->BindGuardCounterEvents();
+	UAesirCombatComponent* Combat = Player->CombatComponent;
+	Combat->LightAttackMontages = {Fixture.MakeAttackMontage()};
+	Combat->GameplayDamageEffect = LoadClass<UGameplayEffect>(nullptr,
+		TEXT("/Game/Aesir/Abilities/Effects/Damage/GE_Damage_NormalAttack.GE_Damage_NormalAttack_C"));
+	if (!TestNotNull(TEXT("Damage effect"), Combat->GameplayDamageEffect.Get()))
+		return false;
+
+	auto Parry = [Player, Opponent]()
+	{
+		FGameplayEventData Event;
+		Event.EventTag = AesirGameplayTags::Event_Player_Guard_Perfect;
+		Event.Instigator = Opponent;
+		Event.Target = Player;
+		Player->AbilitySystemComponent->HandleGameplayEvent(Event.EventTag, &Event);
+	};
+	Parry();
+	TestTrue(TEXT("Perfect guard opens the counter window"), Player->HasGuardCounterWindow());
+	Player->HandleGuardReleased();
+	TestTrue(TEXT("Releasing guard does not discard the opportunity"), Player->HasGuardCounterWindow());
+	// WorldSettings clamps long frame deltas. Cross the deadline in small ticks.
+	const double Deadline = Fixture.World->GetTimeSeconds() + Player->GuardCounterWindowDuration;
+	for (int32 Frame = 0; Frame < 120 && Fixture.World->GetTimeSeconds() <= Deadline; ++Frame)
+		Fixture.AdvanceWorldTime(1.0f / 60.0f);
+	TestTrue(TEXT("The fixture progressed beyond the counter deadline"), Fixture.World->GetTimeSeconds() > Deadline);
+	AActor* ExpiredTarget = nullptr;
+	TestFalse(TEXT("An expired counter cannot be consumed"), Player->TryConsumeGuardCounter(ExpiredTarget));
+	Parry();
+	Player->AbilitySystemComponent->AddLooseGameplayTag(AesirGameplayTags::State_Invulnerable);
+	Player->AbilitySystemComponent->RemoveLooseGameplayTag(AesirGameplayTags::State_Invulnerable);
+	TestFalse(TEXT("Lesson reset clears the old window"), Player->HasGuardCounterWindow());
+
+	Parry();
+	Player->DoLightAttack();
+	TestFalse(TEXT("A light opener consumes the window"), Player->HasGuardCounterWindow());
+	TestTrue(TEXT("Only the parried actor is marked"), Combat->PendingCounterTarget.Get() == Opponent);
+	Combat->CancelAttack(0.0f);
+	TestFalse(TEXT("Interrupted counter cannot spill into the next swing"), Combat->PendingCounterTarget.IsValid());
+
+	Parry();
+	Player->DoLightAttack();
+	auto Strike = [Combat, Opponent]()
+	{
+		bool bNegated = false;
+		Combat->TryApplyGameplayDamage(Opponent, Combat->LightAttackDamage, 0.0f,
+			EAesirGuardInteraction::Blockable, Opponent->GetActorLocation(), FVector::UpVector, bNegated);
+	};
+	const float Initial = Opponent->GetGASHealth();
+	Strike();
+	const float AfterCounter = Opponent->GetGASHealth();
+	TestEqual(TEXT("The counter replaces the normal hit"), Initial - AfterCounter,
+		FMath::Max(Combat->HeavyAttackDamage, Combat->LightAttackDamage * 2.0f));
+	Strike();
+	TestEqual(TEXT("Another contact only deals ordinary damage"), AfterCounter - Opponent->GetGASHealth(),
+		Combat->LightAttackDamage);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirPerfectEvadeTest,
+	"Aesir.Player.CombatFeel.PerfectEvade",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirPerfectEvadeTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	UAesirCombatComponent* Incoming = Fixture.SpawnCombatComponent();
+	if (!TestNotNull(TEXT("Attacking combat component"), Incoming) ||
+		!TestNotNull(TEXT("Animation instance"), Fixture.AnimInstance))
+		return false;
+
+	AAesirPlayerCharacter* Player = Fixture.World->SpawnActor<AAesirPlayerCharacter>(
+		FVector(500.0, 0.0, 0.0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Player"), Player))
+		return false;
+
+	Player->AbilitySystemComponent->InitAbilityActorInfo(Player, Player);
+	Player->AbilitySystemComponent->AddAttributeSetSubobject(Player->CoreAttributeSet.Get());
+	Player->HealthComponent->SynchronizeHealthFromGAS(Player->GetGASHealth(), Player->GetGASMaxHealth());
+	Player->GetMesh()->SetSkeletalMesh(Fixture.AnimInstance->GetSkelMeshComponent()->GetSkeletalMeshAsset());
+	Player->GetMesh()->SetAnimInstanceClass(UAnimInstance::StaticClass());
+	Player->GetMesh()->InitAnim(true);
+	Player->GetCharacterMovement()->SetMovementMode(MOVE_None);
+	UAesirCombatComponent* Combat = Player->CombatComponent;
+	Combat->LightAttackMontages = {Fixture.MakeAttackMontage()};
+	UAnimMontage* Dash = Fixture.MakeAttackMontage();
+	Player->DashMontages.Add(EAesirEvadeDirection::Backward, Dash);
+	const FName Window(TEXT("InvulnerabilityWindow"));
+	auto Strike = [Incoming, Player]()
+	{
+		bool bNegated = false;
+		Incoming->TryApplyGameplayDamage(Player, 25.0f, 0.0f, EAesirGuardInteraction::Unblockable,
+			Player->GetActorLocation(), FVector::UpVector, bNegated);
+		return bNegated;
+	};
+
+	Player->DoEvade();
+	if (!TestTrue(TEXT("Dash starts"), Player->IsEvading()))
+		return false;
+	Player->HandleEvadeNotifyBegin(Window, Fixture.MakeNotify(Dash));
+	TestFalse(TEXT("An empty dash cannot counter"), Player->HasEvadeCounterWindow());
+	for (int32 Frame = 0; Frame < 15; ++Frame)
+		Fixture.AdvanceWorldTime(1.0f / 60.0f);
+	TestTrue(TEXT("Late contact still avoids damage"), Strike());
+	TestFalse(TEXT("Late contact is not perfect"), Player->HasEvadeCounterWindow());
+	Player->HandleEvadeMontageEnded(Dash, true);
+
+	// The live Greystone dodge montages have no notify tracks. The same
+	// contact must be recognized without injecting a synthetic notify.
+	Dash = Fixture.MakeAttackMontage();
+	Dash->Notifies.Reset();
+	Player->DashMontages.Add(EAesirEvadeDirection::Backward, Dash);
+	Player->DoEvade();
+	TestTrue(TEXT("Unannotated dash starts protected"), Player->HealthComponent->IsInvulnerable());
+	const FName TutorialTag(TEXT("Aesir.TutorialOpponent"));
+	Incoming->GetOwner()->Tags.Add(TutorialTag);
+	TestTrue(TEXT("Tutorial damage remains negated"), Strike());
+	TestFalse(TEXT("No extra prompt during the lesson"), Player->HasEvadeCounterWindow());
+	Incoming->GetOwner()->Tags.Remove(TutorialTag);
+	TestTrue(TEXT("An early trace is negated"), Strike());
+	TestTrue(TEXT("An early trace unlocks a light counter"), Player->HasEvadeCounterWindow());
+	TestFalse(TEXT("No guard counter tag granted"), Player->HasGuardCounterWindow());
+	TestFalse(TEXT("Extra contacts cannot extend the offer"), Player->TryOpenEvadeCounter(Incoming->GetOwner()));
+	Player->DoLightAttack();
+	for (int32 Frame = 0; Frame < 24; ++Frame)
+		Fixture.AdvanceWorldTime(1.0f / 60.0f);
+	Player->HandleEvadeMontageEnded(Dash, false);
+	TestFalse(TEXT("Dodge cannot leave protection active"), Player->HealthComponent->IsInvulnerable());
+	TestFalse(TEXT("Buffered light consumes the offer"), Player->HasEvadeCounterWindow());
+	TestTrue(TEXT("The opener counters only the original attacker"),
+		Combat->bPendingEvadeCounter && Combat->PendingCounterTarget.Get() == Incoming->GetOwner());
+	Combat->CancelAttack(0.0f);
+	TestFalse(TEXT("Interrupted swing loses its counter"), Combat->PendingCounterTarget.IsValid());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirExecutionReactionTest,
+	"Aesir.Player.CombatFeel.ExecutionReaction",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirExecutionReactionTest::RunTest(const FString& Parameters)
+{
+	using FBoss = AAesirEnemyCharacter;
+	TestTrue(TEXT("Thrust lands as the boss starts recoiling"),
+		FMath::IsNearlyEqual(FBoss::ExecutionContactTime(1, 2.4f), 0.28f, 0.02f));
+	TestTrue(TEXT("Downstroke lands after the boss falls"),
+		FMath::IsNearlyEqual(FBoss::ExecutionContactTime(2, 1.817f), 0.757f, 0.02f));
+	TestEqual(TEXT("No adjustment through a nearby capsule"), FBoss::ExecutionApproach(132.f, 130.f), 0.f);
+	TestEqual(TEXT("Alignment preserves minimum separation"), FBoss::ExecutionApproach(145.f, 100.f), 9.f);
+	TestEqual(TEXT("Gap correction is capped"), FBoss::ExecutionApproach(200.f, 100.f), 36.f);
+	TestEqual(TEXT("No forced movement at long range"), FBoss::ExecutionApproach(260.f, 100.f), 0.f);
+	TestTrue(TEXT("Short player montage reserves more time for the longer death"),
+		FBoss::ExecutionRecoilTime(2, 1.817f) < FBoss::ExecutionRecoilTime(1, 2.4f));
+	TestTrue(TEXT("First clip reserves enough time for the death"),
+		2.4f - FBoss::ExecutionRecoilTime(1, 2.4f) - 0.08f >= 1.417f);
+	TestTrue(TEXT("Second death plays at less than 1.3x"),
+		1.667f / (1.817f - FBoss::ExecutionRecoilTime(2, 1.817f) - 0.08f) < 1.3f);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirExecutionTest,
+	"Aesir.Player.CombatFeel.Execution",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirExecutionTest::RunTest(const FString& Parameters)
+{
+	TestTrue(TEXT("A boss at fifteen percent is eligible"), UAesirCombatComponent::IsInExecutionRange(75.f, 500.f));
+	TestFalse(TEXT("A boss above the threshold is safe"), UAesirCombatComponent::IsInExecutionRange(76.f, 500.f));
+	TestFalse(TEXT("No second finisher on a dead target"), UAesirCombatComponent::IsInExecutionRange(0.f, 500.f));
+	TestFalse(TEXT("No finisher before objective registration"), UAesirCombatComponent::IsExecutionTarget(nullptr));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirImpactShakeTest,
+	"Aesir.Player.CombatFeel.ImpactShake",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirImpactShakeTest::RunTest(const FString& Parameters)
+{
+	const auto* Light = GetDefault<UAesirLightHitCameraShake>();
+	const auto* Heavy = GetDefault<UAesirHeavyHitCameraShake>();
+	TestTrue(TEXT("Rapid contacts cannot stack shakes of the same weight"),
+		Light->bSingleInstance && Heavy->bSingleInstance);
+	const auto* LightPattern = Cast<UAesirCombatCameraShakePattern>(Light->GetRootShakePattern());
+	const auto* HeavyPattern = Cast<UAesirCombatCameraShakePattern>(Heavy->GetRootShakePattern());
+	if (!TestNotNull(TEXT("Light pattern"), LightPattern) || !TestNotNull(TEXT("Heavy pattern"), HeavyPattern))
+		return false;
+	TestTrue(TEXT("Only heavy impacts add the camera push-in"),
+		LightPattern->FOVPull == 0.0f && HeavyPattern->FOVPull > 0.0f);
+	TestTrue(TEXT("Light recoil resolves faster"), LightPattern->Duration < HeavyPattern->Duration);
+	TestTrue(TEXT("Heavy recoil has the larger displacement"),
+		LightPattern->LocationAmplitude < HeavyPattern->LocationAmplitude);
 	return true;
 }
 

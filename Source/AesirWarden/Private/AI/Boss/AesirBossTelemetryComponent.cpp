@@ -125,6 +125,29 @@ TSharedPtr<FJsonObject> BuildDecisionJson(
 	Json->SetStringField(
 		TEXT("action"),
 		GetActionName(Record.Outcome.Action));
+	Json->SetBoolField(TEXT("phase_two_at_decision"), Record.bPhaseTwoAtDecision);
+	if (Record.PolicySource == EAesirBossPolicySource::ReinforcementLearning)
+	{
+		const auto Requested = Record.PolicyRequestedAction.Get(Record.Outcome.Action);
+		Json->SetStringField(TEXT("model_action"), GetActionName(Requested));
+		Json->SetNumberField(TEXT("model_action_id"), static_cast<uint8>(Requested));
+	}
+	if (Record.PhaseCombo.IsSet())
+	{
+		const FAesirBossComboSample& Sample = Record.PhaseCombo.GetValue();
+		auto Combo = MakeShared<FJsonObject>();
+		Combo->SetStringField(TEXT("source"), TEXT("phase_two_rule"));
+		Combo->SetStringField(TEXT("candidate"), GetActionName(Sample.Candidate));
+		Combo->SetNumberField(TEXT("candidate_id"), static_cast<uint8>(Sample.Candidate));
+		Combo->SetNumberField(TEXT("world_time_seconds"), Sample.WorldTimeSeconds);
+		Combo->SetNumberField(TEXT("distance_cm"), Sample.DistanceCm);
+		Combo->SetNumberField(TEXT("facing_alignment"), Sample.Facing);
+		Combo->SetNumberField(TEXT("cooldown_remaining"), Sample.CooldownRemaining);
+		Combo->SetStringField(TEXT("result"), Sample.Result);
+		if (!Sample.Variant.IsEmpty())
+			Combo->SetStringField(TEXT("variant"), Sample.Variant);
+		Json->SetObjectField(TEXT("phase_combo"), Combo);
+	}
 	if (Record.PolicyRequestedAction.IsSet())
 	{
 		Json->SetNumberField(TEXT("policy_requested_action_id"), static_cast<uint8>(Record.PolicyRequestedAction.GetValue()));
@@ -204,6 +227,28 @@ void UAesirBossTelemetryComponent::RecordDecision(
 		++EpisodeSummary.RejectedActionCount;
 
 	EpisodeSummary.TotalReward += Record.Reward;
+}
+
+void UAesirBossTelemetryComponent::RecordPhaseCombo(
+	EAesirBossAction Opener, float StartedAt, const FAesirBossComboSample& Sample)
+{
+	if (!bEpisodeActive)
+		return;
+
+	// Activation and its outcome are synchronous. A later rejected BT request must not
+	// steal the sample or create another model decision. Never cross episode resets.
+	for (int32 Index = DecisionRecords.Num() - 1; Index >= 0; --Index)
+	{
+		auto& Record = DecisionRecords[Index];
+		if (Record.Outcome.WorldTimeSeconds < StartedAt)
+			break;
+		if (Record.Outcome.WorldTimeSeconds == StartedAt && Record.Outcome.Action == Opener &&
+			Record.Outcome.WasAccepted() && !Record.PhaseCombo.IsSet())
+		{
+			Record.PhaseCombo = Sample;
+			return;
+		}
+	}
 }
 
 void UAesirBossTelemetryComponent::SetPolicyIdentifier(

@@ -772,6 +772,19 @@ bool FAesirMenuWidgetActionsTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("Fallback construction preserves an existing Designer tree"), Tree->RootWidget.Get(), AuthoredRoot);
 		}
 
+		UButton* Preset = Cast<UButton>(Menu->GetWidgetFromName(TEXT("Btn_BossPreset")));
+		auto* PresetLabel = Cast<UTextBlock>(Menu->GetWidgetFromName(TEXT("Txt_BossPreset")));
+		if (!TestNotNull(TEXT("Boss preset action exists"), Preset) ||
+			!TestNotNull(TEXT("Boss tuning label exists"), PresetLabel))
+			continue;
+		const FText InitialPreset = PresetLabel->GetText();
+		TestFalse(TEXT("Boss preset is described before starting"), InitialPreset.IsEmpty());
+		Preset->OnClicked.Broadcast();
+		TestFalse(TEXT("Changing difficulty updates the label"), InitialPreset.EqualTo(PresetLabel->GetText()));
+		Preset->OnClicked.Broadcast();
+		Preset->OnClicked.Broadcast();
+		TestTrue(TEXT("Three selections return to the original difficulty"), InitialPreset.EqualTo(PresetLabel->GetText()));
+
 		UCanvasPanel* ObserverParent = NewObject<UCanvasPanel>(Menu);
 		UTextBlock* StartObserver = NewObject<UTextBlock>(Menu);
 		UTextBlock* QuitObserver = NewObject<UTextBlock>(Menu);
@@ -811,6 +824,7 @@ bool FAesirMenuWidgetActionsTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Returning from settings preserves readiness"), Start->GetIsEnabled());
 		Credits->OnClicked.Broadcast();
 		TestNull(TEXT("Credits automatically broadcasts its action"), CreditsObserver->GetParent());
+		TestFalse(TEXT("Credits hides the preset action"), Preset->IsVisible());
 		TestTrue(TEXT("Credits displays its own title"), DetailsTitle->GetText().EqualTo(FText::FromString(TEXT("制作人员"))));
 		TestTrue(TEXT("Credits displays the details page"), Details->IsVisible());
 		Menu->SetStartAvailability(false, FText::GetEmpty());

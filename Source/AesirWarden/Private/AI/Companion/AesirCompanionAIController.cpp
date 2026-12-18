@@ -14,6 +14,7 @@
 #include "BehaviorTree/Blackboard/BlackboardKeyType_Object.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
@@ -561,10 +562,7 @@ void AAesirCompanionAIController::UpdateAttention(AAesirCompanionCharacter& Alic
 {
 	auto* Controller = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
 	ACharacter* Player = Controller ? Controller->GetCharacter() : nullptr;
-	const auto* Orders = Alice.FindComponentByClass<UTacticalOrderComponent>();
-	if (!Player || (Orders && Orders->IsEncounterActive()) ||
-		(ScopedCombatComponent.IsValid() && (ScopedCombatComponent->IsExecutingCombatAbility() ||
-			ScopedCombatComponent->HasPendingCombatDirective())))
+	if (!Player)
 	{
 		ResetAttention();
 		return;
@@ -643,6 +641,15 @@ void AAesirCompanionAIController::ClearGestures()
 {
 	ResetAttention();
 	GetWorldTimerManager().ClearTimer(GestureTimer);
+	if (CalloutHandle.IsValid())
+	{
+		if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+			Feedback->OnCombatCallout.Remove(CalloutHandle);
+		CalloutHandle.Reset();
+	}
+	if (CombatLesson.IsValid())
+		CombatLesson->OnTutorialCompleted.RemoveDynamic(this, &ThisClass::HandleLessonCompleted);
+	LessonEndedAt = -1.0;
 	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()))
 		Alice->StopExplorationGesture();
 	CombatLesson.Reset();
@@ -658,6 +665,18 @@ void AAesirCompanionAIController::RefreshGestureTimer()
 	if (!LevelFlowDirector.IsValid() || !Alice || Alice->GetCompanionId() != TEXT("companion.alice") ||
 		GetNetMode() == NM_DedicatedServer) return;
 	const auto Phase = LevelFlowDirector->GetFlowState();
+	if (Phase == EAesirLevelFlowState::BossCombat)
+	{
+		bWarningArmed = true;
+		bWarnedThisEncounter = false;
+		NextWarningAt = CalloutUntil = 0.0;
+		if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+		{
+			CalloutHandle = Feedback->OnCombatCallout.AddUObject(this, &ThisClass::ObserveCallout);
+			GetWorldTimerManager().SetTimer(GestureTimer, this, &ThisClass::UpdateCombatSupport, 0.15f, true);
+		}
+		return;
+	}
 	if (Phase == EAesirLevelFlowState::OpeningCinematic)
 	{
 		GetWorldTimerManager().SetTimer(GestureTimer, this, &ThisClass::UpdateGestures, 0.05f, true);
@@ -665,11 +684,97 @@ void AAesirCompanionAIController::RefreshGestureTimer()
 	}
 	if (Phase != EAesirLevelFlowState::MainMenu && Phase != EAesirLevelFlowState::Exploration) return;
 	CombatLesson = Cast<AAesirCombatTutorial>(UGameplayStatics::GetActorOfClass(this, AAesirCombatTutorial::StaticClass()));
+	if (Phase == EAesirLevelFlowState::Exploration && CombatLesson.IsValid())
+		CombatLesson->OnTutorialCompleted.AddUniqueDynamic(this, &ThisClass::HandleLessonCompleted);
 	for (TActorIterator<AAesirBossEntrance> It(GetWorld()); It; ++It)
 		RouteMarkers.Add(*It);
 	RelaxAt = GetWorld()->GetTimeSeconds() + 0.2;
 	NextGestureTime = RelaxAt + 3.0;
 	GetWorldTimerManager().SetTimer(GestureTimer, this, &ThisClass::UpdateGestures, 0.05f, true);
+}
+
+void AAesirCompanionAIController::ObserveCallout(const FText&, FLinearColor, float Duration)
+{
+	CalloutUntil = FMath::Max(CalloutUntil, double(GetWorld()->GetTimeSeconds()) + Duration);
+}
+
+bool AAesirCompanionAIController::TryWarnPlayer(float Health, float Maximum, double Now, bool bListening)
+{
+	if (!FMath::IsFinite(Health) || !FMath::IsFinite(Maximum) || Health <= 0.f || Maximum <= 0.f) return false;
+	// A small heal at the threshold must not retrigger the line.
+	const float Ratio = Health / Maximum;
+	if (Ratio >= 0.50f) bWarningArmed = true;
+	if (!bWarningArmed || Ratio > 0.30f || bListening || Now < CalloutUntil || Now < NextWarningAt) return false;
+	bWarningArmed = false;
+	bWarnedThisEncounter = true;
+	NextWarningAt = Now + 18.0;
+	return true;
+}
+
+void AAesirCompanionAIController::UpdateCombatSupport()
+{
+	if (!LevelFlowDirector.IsValid() || LevelFlowDirector->GetFlowState() != EAesirLevelFlowState::BossCombat ||
+		!CompanionHealth.IsValid() || CompanionHealth->IsDead()) return;
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+	const auto* Player = PC ? Cast<AAesirPlayerCharacter>(PC->GetPawn()) : nullptr;
+	auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>();
+	if (!Player || !Feedback) return;
+	const float Health = Player->GetGASHealth();
+	const float Maximum = Player->GetGASMaxHealth();
+	if (!TryWarnPlayer(Health, Maximum, GetWorld()->GetTimeSeconds(), PC->IsCompanionChatOpen())) return;
+	// No montage, directive, facing or ability change. Combat feedback can immediately supersede this line.
+	Feedback->OnCombatCallout.Broadcast(NSLOCTEXT("AliceSupport", "Wounded", "艾莉　你受伤了，先拉开距离！"),
+		FLinearColor(1.0f, 0.80f, 0.51f), 2.2f);
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_LOW_HEALTH: health=%.1f max=%.1f"), Health, Maximum);
+}
+
+FAesirVictoryExchange AAesirCompanionAIController::GetVictoryExchange() const
+{
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice") ||
+		!CompanionHealth.IsValid() || CompanionHealth->IsDead()) return {};
+	if (bWarnedThisEncounter)
+		return { NSLOCTEXT("AliceSupport", "Relief", "艾莉　赢了。让我看看你的伤。"),
+			NSLOCTEXT("AliceSupport", "ReliefReply", "我还能走。你呢？"),
+			NSLOCTEXT("AliceSupport", "ReliefAnswer", "艾莉　我没事。来，扶着我。") };
+	if (bHeardCampStory && Discovered.Num() == 2)
+		return { NSLOCTEXT("AliceSupport", "RavenFare", "艾莉　走吧，过桥的钱我带着呢。"),
+			NSLOCTEXT("AliceSupport", "RavenFareReply", "渡鸦给你的那两枚？"),
+			NSLOCTEXT("AliceSupport", "RavenFareAnswer", "艾莉　嗯。留了这么多年，正好一人一枚。") };
+	if (Discovered.Num() == 2)
+		return { NSLOCTEXT("AliceSupport", "Coins", "艾莉　过桥的钱，这次我替你付。"),
+			NSLOCTEXT("AliceSupport", "CoinsReply", "那晚饭我请。"),
+			NSLOCTEXT("AliceSupport", "CoinsAnswer", "艾莉　说好了。我要两份。") };
+	return { NSLOCTEXT("AliceSupport", "Together", "艾莉　我们做到了。一起回去吧。"),
+		NSLOCTEXT("AliceSupport", "TogetherReply", "谢谢你一直守着我的背后。"),
+		NSLOCTEXT("AliceSupport", "TogetherAnswer", "艾莉　下次也一样。你只管往前。") };
+}
+
+void AAesirCompanionAIController::HandleLessonCompleted()
+{
+	LessonEndedAt = GetWorld()->GetTimeSeconds();
+}
+
+void AAesirCompanionAIController::UpdateLessonReaction(AAesirCompanionCharacter& Alice, double Now)
+{
+	if (LessonEndedAt < 0.0) return;
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+	const APawn* Player = PC ? PC->GetPawn() : nullptr;
+	if (!Player || PC->IsCompanionChatOpen() || Now < AttendUntil || bWaitingForPlayerCommand ||
+		bFollowingPlayerCommand || Discovery != EDiscovery::None || Now - LessonEndedAt > 6.0)
+	{
+		LessonEndedAt = -1.0;
+		return;
+	}
+	if (Now - LessonEndedAt < 0.5 || StationarySince < 0.0 || Now - StationarySince < 0.5 ||
+		ApproachId.IsValid() || !LineOfSightTo(Player)) return;
+	const double Bearing = RelativeBearing(Alice, Player);
+	const TCHAR* Gesture = FMath::Abs(Bearing) <= 22.0 ? TEXT("gesture.enthusiastic_nod") :
+		(Bearing < 0.0 ? TEXT("gesture.nod_left") : TEXT("gesture.nod_right"));
+	if (!Alice.PlayExplorationGesture(Gesture)) return;
+	LessonEndedAt = -1.0;
+	NextGestureTime = Now + 6.0;
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_LESSON_REACTION: gesture=%s played=1"), Gesture);
 }
 
 void AAesirCompanionAIController::UpdateGestures()
@@ -685,7 +790,13 @@ void AAesirCompanionAIController::UpdateGestures()
 		return;
 	}
 	const bool bCamp = Phase == EAesirLevelFlowState::MainMenu;
-	if ((!bCamp && !IsExplorationAllowed()) || (CombatLesson.IsValid() && CombatLesson->IsActive()) ||
+	const bool bLesson = CombatLesson.IsValid() && CombatLesson->IsActive();
+	// A combat handoff must also suppress the ambient gesture pass after UpdateAttention.
+	const auto* Orders = Alice->FindComponentByClass<UTacticalOrderComponent>();
+	const bool bCombat = (Orders && Orders->IsEncounterActive()) ||
+		(ScopedCombatComponent.IsValid() && (ScopedCombatComponent->IsExecutingCombatAbility() ||
+			ScopedCombatComponent->HasPendingCombatDirective()));
+	if ((!bCamp && (!IsExplorationAllowed() || bCombat)) || bLesson ||
 		!Alice->GetCharacterMovement()->IsMovingOnGround())
 	{
 		ResetAttention();
@@ -704,7 +815,11 @@ void AAesirCompanionAIController::UpdateGestures()
 		}
 		if (Alice->UpdateCampPose()) return;
 	}
-	if (!bCamp) UpdateAttention(*Alice, Now);
+	if (!bCamp)
+	{
+		UpdateAttention(*Alice, Now);
+		UpdateLessonReaction(*Alice, Now);
+	}
 	if (!bCamp && Alice->UpdateExplorationGait())
 	{
 		RelaxAt = Now;
@@ -802,7 +917,12 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 			Mesh->GetSocketLocation(TEXT("pelvis"))).Z;
 		RisePhase = FMath::GetMappedRangeValueClamped(FVector2D(18, 105), FVector2D(0.30, 0.92), Height);
 	}
-	if (NewState == EAesirLevelFlowState::MainMenu) Discovered.Reset();
+	if (NewState == EAesirLevelFlowState::MainMenu)
+	{
+		Discovered.Reset();
+		bSuggestedMissingClue = false;
+		bCampFarewell = bCampPromptExpired = bHeardCampStory = false;
+	}
 	RefreshGestureTimer();
 	if (bRise) Alice->BeginCampRise(Camp->StandUpPlayRate, RisePhase);
 	if (Alice && NewState == EAesirLevelFlowState::Exploration)
@@ -859,6 +979,8 @@ void AAesirCompanionAIController::ReleaseBindings()
 {
 	ClearGestures();
 	Discovered.Reset();
+	bSuggestedMissingClue = false;
+	bCampFarewell = bCampPromptExpired = bHeardCampStory = false;
 	StopFollowTrail();
 	if (UAesirCompanionCombatComponent* Combat = ScopedCombatComponent.Get())
 	{

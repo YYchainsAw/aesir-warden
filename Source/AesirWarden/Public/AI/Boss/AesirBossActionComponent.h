@@ -8,6 +8,8 @@
 class UAbilitySystemComponent;
 class UGameplayAbility;
 class APawn;
+struct FOnAttributeChangeData;
+struct FAesirBossComboSample;
 
 UCLASS(ClassGroup = (Aesir), meta = (BlueprintSpawnableComponent))
 class AESIRWARDEN_API UAesirBossActionComponent
@@ -19,6 +21,16 @@ public:
 	UAesirBossActionComponent();
 
 	void InitializeForAvatar(APawn* InAvatar);
+	void BeginEncounter();
+	void EndEncounter();
+	bool IsPhaseTwo() const { return bPhaseTwo; }
+	bool IsStartingFollowThrough() const { return bStartingFollowThrough; }
+	void SetFollowThroughVariant(const FString& Name)
+	{
+		if (bStartingFollowThrough) FollowThroughVariant = Name;
+	}
+	bool PrepareFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample) const;
+	bool StartFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample);
 
 	UFUNCTION(BlueprintCallable, Category = "Aesir|AI|Boss")
 	FAesirBossActionOutcome TryExecuteAction(
@@ -46,6 +58,13 @@ public:
 	FOnAesirBossActionResolved OnActionResolved;
 
 private:
+	void HandlePhaseHealth(const FOnAttributeChangeData& Change);
+	void RefreshPhase();
+	FDelegateHandle PhaseHealthHandle;
+	bool bPhaseTwo = false;
+	bool bStartingFollowThrough = false;
+	FString FollowThroughVariant;
+	double ComboReadyAt = 0.0;
 	UAbilitySystemComponent* ResolveAbilitySystem() const;
 	bool ActionRequiresTarget(EAesirBossAction Action) const;
 	EAesirBossActionResult ValidateAction(

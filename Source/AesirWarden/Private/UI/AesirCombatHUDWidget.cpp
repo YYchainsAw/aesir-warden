@@ -7,6 +7,7 @@
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "AI/Boss/AesirBossAIController.h"
+#include "AI/Boss/AesirBossActionComponent.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
@@ -727,8 +728,21 @@ void UAesirCombatHUDWidget::RefreshBossVitals()
 			BossASC->GetNumericAttribute(UAesirAttributeSet::GetMaxHealthAttribute()));
 		if (BossHealthBar->GetPercent() != Ratio) BossHealthBar->SetPercent(Ratio);
 	}
-	const FText Name = bBossPinned && !PinnedBossName.IsEmpty() ? PinnedBossName : LOCTEXT("Boss", "首领");
-	if (BossNameText && !BossNameText->GetText().IdenticalTo(Name)) BossNameText->SetText(Name);
+	if (BossNameText)
+	{
+		const auto* Pawn = Cast<APawn>(DisplayedBoss.Get());
+		const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
+		const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
+		FText Name = bBossPinned && !PinnedBossName.IsEmpty() ? PinnedBossName : LOCTEXT("Boss", "首领");
+		if (Actions && Actions->IsPhaseTwo())
+		{
+			const auto* Poise = Pawn->FindComponentByClass<UAesirPoiseComponent>();
+			Name = Poise && Poise->IsCounterWindowOpen()
+				? LOCTEXT("BossCounterOpening", "破绽 · 首击双倍削韧")
+				: FText::Format(LOCTEXT("BossPhaseTwo", "{0}  ·  第二阶段"), Name);
+		}
+		if (!BossNameText->GetText().EqualTo(Name)) BossNameText->SetText(Name);
+	}
 	RefreshBossPoise();
 }
 
@@ -808,6 +822,10 @@ void UAesirCombatHUDWidget::HandleBossTelegraphStarted(
 		return;
 	}
 
+	const auto* Pawn = Cast<APawn>(DisplayedBoss.Get());
+	const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
+	const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
+	const bool bFollow = Actions && Actions->IsStartingFollowThrough();
 	FText Instruction;
 	FLinearColor Color;
 	switch (GuardInteraction)
@@ -819,11 +837,12 @@ void UAesirCombatHUDWidget::HandleBossTelegraphStarted(
 	case EAesirGuardInteraction::PerfectGuardRequired:
 		Instruction = AttackType == EAesirAttackType::GapCloser
 			? LOCTEXT("GapCloserTelegraph", "突进 · 精准格挡或闪避")
+			: bFollow ? LOCTEXT("CleaveTelegraph", "劈斩 · 精准格挡或闪避")
 			: LOCTEXT("HeavyTelegraph", "强攻 · 精准格挡或闪避");
 		Color = AesirHUD::Amber;
 		break;
 	default:
-		Instruction = LOCTEXT("BlockableTelegraph", "可格挡");
+		Instruction = bFollow ? LOCTEXT("ReversalTelegraph", "回斩 · 可格挡") : LOCTEXT("BlockableTelegraph", "可格挡");
 		Color = AesirHUD::Steel;
 		break;
 	}

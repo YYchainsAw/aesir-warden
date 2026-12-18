@@ -16,6 +16,13 @@ class AAesirLevelFlowDirector;
 class UAesirHealthComponent;
 class UAesirCompanionCombatComponent;
 
+struct FAesirVictoryExchange
+{
+	FText Opening;
+	FText PlayerReply;
+	FText Response;
+};
+
 UCLASS()
 class AESIRWARDEN_API AAesirCompanionAIController : public AAIController
 {
@@ -25,7 +32,12 @@ public:
 	const FText& GetDiscoveryHint() const { return DiscoveryHint; }
 	bool CanInspectDiscovery() const;
 	bool InspectDiscovery();
+	void AppendDiscoveryCheckpoint(FString& Options) const;
+	void RestoreDiscoveryCheckpoint(const FString& Options);
+	bool HeardCampStory() const { return bHeardCampStory; }
 	int32 GetDiscoveryCount() const { return Discovered.Num(); }
+	FAesirVictoryExchange GetVictoryExchange() const;
+	FText GetVictoryLine() const { return GetVictoryExchange().Opening; }
 
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
@@ -64,16 +76,37 @@ private:
 	void RefreshGestureTimer();
 	void UpdateGestures();
 	void ClearGestures();
+	void ObserveCallout(const FText& Text, FLinearColor Color, float Duration);
+	void UpdateCombatSupport();
+	bool TryWarnPlayer(float Health, float Maximum, double Now, bool bListening);
+	void UpdateLessonReaction(AAesirCompanionCharacter& Alice, double Now);
+	FDelegateHandle CalloutHandle;
+	double CalloutUntil = 0.0;
+	double NextWarningAt = 0.0;
+	bool bWarningArmed = true;
+	bool bWarnedThisEncounter = false;
+	UFUNCTION()
+	void HandleLessonCompleted();
+	double LessonEndedAt = -1.0;
 	void UpdateAttention(AAesirCompanionCharacter& Alice, double Now);
 	void TryApproach(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now);
 	void CancelApproach();
 	bool UpdateDiscovery(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now, bool bStill);
 	void EndDiscovery();
-	enum class EDiscovery : uint8 { None, Noticed, Walking, Studying, Waiting, Read };
+	enum class EDiscovery : uint8
+	{
+		None, Noticed, Walking, Studying, Waiting, Read, Reacting, Suggesting,
+		CampReady, CampDepart, CampLook, CampStoryReady, CampStory
+	};
 	EDiscovery Discovery = EDiscovery::None;
 	TWeakObjectPtr<AActor> DiscoveryTarget;
 	TWeakObjectPtr<UPointLightComponent> DiscoveryLight;
 	TSet<int32> Discovered;
+	bool bSuggestedMissingClue = false;
+	bool bCampFarewell = false;
+	bool bCampPromptExpired = false;
+	bool bHeardCampStory = false;
+	bool UpdateCampFarewell(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now, bool bStill);
 	int32 DiscoveryIndex = INDEX_NONE;
 	FAIRequestID DiscoveryMove;
 	double DiscoverySince = 0.0;

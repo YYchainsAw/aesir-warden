@@ -11,6 +11,8 @@
 #include "CompanionCombatSubsystem.generated.h"
 
 class AAesirCompanionCharacter;
+class UAbilitySystemComponent;
+struct FOnAttributeChangeData;
 class UAesirCompanionCombatComponent;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnCompanionEncounterBindingChanged, const CompanionScoped::FBinding&);
@@ -69,6 +71,7 @@ public:
 
 private:
 	friend class FCompanionCombatTransportTest;
+	friend class FCompanionTeamworkTest;
 	friend class FCompanionChatInputTest;
 	friend class UCompanionChatSubsystem;
 
@@ -144,6 +147,14 @@ private:
 	FText PoiseBurstStatus;
 	bool bPoiseBurstArmed = false;
 	double NextAutonomousAttackAt = 0.0;
+	void ObserveBossDamage(const FOnAttributeChangeData& Data);
+	bool HasTeamStrikeWindow(double Now) const;
+	bool CanRescue(float Health, float MaxHealth) const;
+	TWeakObjectPtr<UAbilitySystemComponent> TeamTarget;
+	FDelegateHandle BossDamageHandle;
+	double TeamStrikeUntil = -1.0;
+	double NextTeamStrikeAt = 0.0;
+	bool bRescueSpent = false;
 
 	CompanionScoped::FBinding Binding;
 	FString ServiceBaseUrl;

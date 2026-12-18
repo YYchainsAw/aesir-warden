@@ -2,6 +2,9 @@
 
 #include "UI/AesirCombatResultWidget.h"
 
+#include "AI/Companion/AesirCompanionAIController.h"
+#include "AesirWarden.h"
+#include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Components/Border.h"
@@ -12,6 +15,7 @@
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 
 TSharedRef<SWidget> UAesirCombatResultWidget::RebuildWidget()
@@ -65,6 +69,31 @@ TSharedRef<SWidget> UAesirCombatResultWidget::RebuildWidget()
 			Actions->InsertChildAt(Actions->GetChildIndex(BTN_Restart) + 1, BTN_RestartFromBeginning.Get(), BTN_Restart->Slot);
 		}
 	}
+	if (!IsDesignTime() && WidgetTree && BTN_Restart && !WidgetTree->FindWidget(TEXT("TXT_AliceVictory")))
+	{
+		if (auto* Actions = Cast<UVerticalBox>(BTN_Restart->GetParent()))
+		{
+			auto* Caption = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TXT_AliceVictory"));
+			FSlateFontInfo Font = Caption->GetFont();
+			Font.Size = 18;
+			Caption->SetFont(Font);
+			Caption->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.85f, 0.62f)));
+			Caption->SetShadowOffset(FVector2D(0, 2));
+			Caption->SetShadowColorAndOpacity(FLinearColor::Black);
+			Caption->SetJustification(ETextJustify::Center);
+			Caption->SetVisibility(ESlateVisibility::Collapsed);
+			Actions->AddChildToVerticalBox(Caption)->SetPadding(FMargin(0.f, 14.f, 0.f, 0.f));
+
+			auto* Reply = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("BTN_AliceReply"));
+			auto* Label = WidgetTree->ConstructWidget<UTextBlock>();
+			Label->SetFont(Font);
+			Label->SetJustification(ETextJustify::Center);
+			Reply->SetContent(Label);
+			Reply->SetVisibility(ESlateVisibility::Collapsed);
+			Actions->AddChildToVerticalBox(Reply)->SetPadding(FMargin(12.f, 8.f));
+			AliceReplyButton = Reply;
+		}
+	}
 	return Super::RebuildWidget();
 }
 
@@ -99,6 +128,8 @@ void UAesirCombatResultWidget::NativeConstruct()
 	{
 		BTN_Quit->OnClicked.AddUniqueDynamic(this, &UAesirCombatResultWidget::HandleQuit);
 	}
+	if (AliceReplyButton.IsValid())
+		AliceReplyButton->OnClicked.AddUniqueDynamic(this, &UAesirCombatResultWidget::HandleAliceReply);
 	RefreshResult();
 	StyleActions(nullptr);
 }
@@ -108,7 +139,7 @@ void UAesirCombatResultWidget::StyleActions(UButton* FocusedButton)
 	const FLinearColor Gold(0.91f, 0.65f, 0.28f);
 	const FLinearColor Ink(0.008f, 0.014f, 0.021f, 0.93f);
 	const FLinearColor Bronze(0.37f, 0.25f, 0.11f);
-	for (UButton* Button : {BTN_Restart.Get(), BTN_RestartFromBeginning.Get(), BTN_ReturnToMenu.Get(), BTN_Quit.Get()})
+	for (UButton* Button : {BTN_Restart.Get(), BTN_RestartFromBeginning.Get(), BTN_ReturnToMenu.Get(), BTN_Quit.Get(), AliceReplyButton.Get()})
 	{
 		if (!Button) continue;
 		const bool bFocused = Button == FocusedButton;
@@ -136,7 +167,7 @@ void UAesirCombatResultWidget::NativeTick(const FGeometry& MyGeometry, float InD
 	Super::NativeTick(MyGeometry, InDeltaTime);
 	// Slate's button hover style alone does not identify a keyboard or gamepad selection.
 	UButton* Focused = nullptr;
-	for (UButton* Button : {BTN_Restart.Get(), BTN_RestartFromBeginning.Get(), BTN_ReturnToMenu.Get(), BTN_Quit.Get()})
+	for (UButton* Button : {BTN_Restart.Get(), BTN_RestartFromBeginning.Get(), BTN_ReturnToMenu.Get(), BTN_Quit.Get(), AliceReplyButton.Get()})
 	{
 		if (Button && Button->HasAnyUserFocus())
 		{
@@ -156,6 +187,8 @@ void UAesirCombatResultWidget::NativeDestruct()
 	}
 	if (BTN_ReturnToMenu) { BTN_ReturnToMenu->OnClicked.RemoveDynamic(this, &UAesirCombatResultWidget::HandleReturnToMenu); }
 	if (BTN_Quit) { BTN_Quit->OnClicked.RemoveDynamic(this, &UAesirCombatResultWidget::HandleQuit); }
+	if (AliceReplyButton.IsValid())
+		AliceReplyButton->OnClicked.RemoveDynamic(this, &UAesirCombatResultWidget::HandleAliceReply);
 	Super::NativeDestruct();
 }
 
@@ -191,6 +224,35 @@ void UAesirCombatResultWidget::RefreshResult()
 	const auto* Mode = bTerminal && World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
 	const bool bRetryBoss = Mode && Mode->CanRetryBoss();
 	const bool bRetryTutorial = Mode && Mode->CanRetryTutorial();
+	bool bShowAlice = false;
+	VictorySpeaker.Reset();
+	if (AliceReplyButton.IsValid()) AliceReplyButton->SetVisibility(ESlateVisibility::Collapsed);
+	if (auto* Caption = Cast<UTextBlock>(GetWidgetFromName(TEXT("TXT_AliceVictory"))))
+	{
+		Caption->SetVisibility(ESlateVisibility::Collapsed);
+		if (DisplayedResult == EAesirMatchResult::Victory && World)
+		{
+			for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
+			{
+				const auto Exchange = It->GetVictoryExchange();
+				const FText& Line = bReplied ? Exchange.Response : Exchange.Opening;
+				if (Line.IsEmpty()) continue;
+				VictorySpeaker = *It;
+				if (AliceReplyButton.IsValid())
+				{
+					auto* Label = CastChecked<UTextBlock>(AliceReplyButton->GetContent());
+					Label->SetText(Exchange.PlayerReply);
+					AliceReplyButton->SetIsEnabled(!bReplied);
+					AliceReplyButton->SetVisibility(ESlateVisibility::Visible);
+				}
+				Caption->SetText(Line);
+				Caption->SetVisibility(ESlateVisibility::HitTestInvisible);
+				bShowAlice = true;
+				UE_LOG(LogAesirWarden, Display, TEXT("ALICE_VICTORY_LINE: %s"), *Line.ToString());
+				break;
+			}
+		}
+	}
 	if (BTN_Restart)
 	{
 		if (auto* Actions = Cast<UVerticalBox>(BTN_Restart->GetParent()))
@@ -201,7 +263,8 @@ void UAesirCombatResultWidget::RefreshResult()
 				Panel->SetAnchors(FAnchors(0.5f));
 				Panel->SetAlignment(FVector2D(0.5, 0.5));
 				Panel->SetPosition(FVector2D(0.0, -30.0));
-				Panel->SetSize(FVector2D(480.0, (bRetryBoss || bRetryTutorial) ? 454.0 : 364.0));
+				const double Height = (bRetryBoss || bRetryTutorial) ? 454.0 : 364.0;
+				Panel->SetSize(FVector2D(480.0, Height + (bShowAlice ? 106.0 : 0.0)));
 			}
 		}
 		BTN_Restart->SetIsEnabled(bTerminal);
@@ -220,6 +283,24 @@ void UAesirCombatResultWidget::RefreshResult()
 	}
 	if (BTN_ReturnToMenu) { BTN_ReturnToMenu->SetIsEnabled(bTerminal); }
 	if (BTN_Quit) { BTN_Quit->SetIsEnabled(bTerminal); }
+}
+
+void UAesirCombatResultWidget::HandleAliceReply()
+{
+	if (bReplied || DisplayedResult != EAesirMatchResult::Victory || !VictorySpeaker.IsValid() ||
+		!AliceReplyButton.IsValid() || !AliceReplyButton->GetIsEnabled()) return;
+	auto* Caption = Cast<UTextBlock>(GetWidgetFromName(TEXT("TXT_AliceVictory")));
+	const auto Exchange = VictorySpeaker->GetVictoryExchange();
+	if (!Caption || Exchange.Response.IsEmpty()) return;
+
+	bReplied = true;
+	Caption->SetText(Exchange.Response);
+	AliceReplyButton->SetIsEnabled(false);
+	FocusDefaultAction();
+
+	auto* Alice = Cast<AAesirCompanionCharacter>(VictorySpeaker->GetPawn());
+	const bool bPlayed = Alice && Alice->PlayExplorationGesture(TEXT("gesture.nod"), true);
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_VICTORY_REPLY: played=%d line=%s"), bPlayed, *Exchange.Response.ToString());
 }
 
 void UAesirCombatResultWidget::FocusDefaultAction()
