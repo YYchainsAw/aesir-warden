@@ -2,6 +2,7 @@
 
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Combat/AesirHealthComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -12,6 +13,35 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
+#include "Services/Companion/CompanionCombatSubsystem.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionTeamworkTest,
+	"Aesir.Companion.Combat.Teamwork",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FCompanionTeamworkTest::RunTest(const FString&)
+{
+	auto* Combat = NewObject<UCompanionCombatSubsystem>(NewObject<UGameInstance>());
+	TestFalse(TEXT("No automatic opening strike"), Combat->HasTeamStrikeWindow(0.0));
+	Combat->TeamStrikeUntil = 9.0;
+	Combat->NextTeamStrikeAt = 8.0;
+	TestFalse(TEXT("Cooldown suppresses repeated attacks"), Combat->HasTeamStrikeWindow(7.9));
+	TestTrue(TEXT("Hit window usable at cooldown boundary"), Combat->HasTeamStrikeWindow(8.0));
+	TestFalse(TEXT("Late attacks do not consume a stale window"), Combat->HasTeamStrikeWindow(9.1));
+	Combat->DeferAutonomousBasicAttack();
+	TestFalse(TEXT("A player order supersedes queued assistance"), Combat->HasTeamStrikeWindow(8.5));
+	TestFalse(TEXT("No resurrection"), Combat->CanRescue(0.f, 150.f));
+	TestFalse(TEXT("No early rescue"), Combat->CanRescue(46.f, 150.f));
+	TestTrue(TEXT("Rescue at 30 percent"), Combat->CanRescue(45.f, 150.f));
+	Combat->bRescueSpent = true;
+	TestFalse(TEXT("A second attack cannot be interrupted"), Combat->CanRescue(1.f, 150.f));
+	Combat->TeamStrikeUntil = 20.0;
+	Combat->EndLocalBossEncounter();
+	TestTrue(TEXT("Retry restores the rescue"), Combat->CanRescue(1.f, 150.f));
+	TestFalse(TEXT("Retry drops all old hit windows"), Combat->HasTeamStrikeWindow(10.0));
+	TestEqual(TEXT("Retry clears the teamwork cooldown"), Combat->NextTeamStrikeAt, 0.0);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionExplorationExecutionTest,
 	"Aesir.Companion.ExplorationExecution",
@@ -69,6 +99,54 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("AI possesses the companion"), Controller->GetPawn() == Companion);
 		TestTrue(TEXT("Synthetic binding passes the production scope/freshness gate"), Chat->IsDirectiveCurrent(Directive));
 		TestTrue(TEXT("Fixture is an exploration sandbox"), Controller->IsExplorationAllowed());
+		// No loaded gestures or streamed level. The shared reaction must still be
+		// one-shot, obey the original deadline and leave the clue count untouched.
+		using EDiscovery = AAesirCompanionAIController::EDiscovery;
+		Controller->Discovery = EDiscovery::CampStoryReady;
+		Controller->DiscoveryHint = FText::FromString(TEXT("Story invitation"));
+		Controller->EndDiscovery();
+		TestTrue(TEXT("Leaving camp clears the story prompt"), Controller->GetDiscoveryHint().IsEmpty());
+		TestFalse(TEXT("Ignoring the invitation leaves the story unheard"), Controller->HeardCampStory());
+		TestEqual(TEXT("Skipping camp cannot inspect a clue"), Controller->GetDiscoveryCount(), 0);
+		const FVector OriginalPlayer = PlayerPawn->GetActorLocation();
+		const FVector OriginalCompanion = Companion->GetActorLocation();
+		PlayerPawn->SetActorLocation(FVector(4450, -555, 2700));
+		Companion->SetActorLocation(FVector(4270, -555, 2700));
+		Controller->Discovered.Add(0);
+		Controller->DiscoveryIndex = 0;
+		Controller->Discovery = EDiscovery::Read;
+		Controller->DiscoveryTarget = PlayerPawn;
+		Controller->DiscoverySince = 2.0;
+		auto UpdateClue = [&](double Now, bool bStill = true)
+		{
+			return Controller->UpdateDiscovery(*Companion, *PlayerPawn, Now, bStill);
+		};
+		TestTrue(TEXT("Reading gives the initial nod time to finish"), UpdateClue(2.8) && Controller->Discovery == EDiscovery::Read);
+		TestTrue(TEXT("A stationary player gets one shared reaction"), UpdateClue(3.5) && Controller->Discovery == EDiscovery::Reacting);
+		TestFalse(TEXT("The extra reaction cannot extend the reading deadline"), UpdateClue(6.6));
+		Controller->StationarySince = 7.0;
+		TestFalse(TEXT("A brief stop receives no hint"), UpdateClue(9.0));
+		TestTrue(TEXT("A long pause between clues gets a lead"), UpdateClue(13.5) &&
+			Controller->Discovery == EDiscovery::Suggesting && !Controller->GetDiscoveryHint().IsEmpty());
+		const FText CoinsLead = Controller->GetDiscoveryHint();
+		TestFalse(TEXT("The lead cannot be inspected"), Controller->InspectDiscovery());
+		TestFalse(TEXT("Walking away cancels the lead"), UpdateClue(13.6, false));
+		TestTrue(TEXT("Moving clears the lead text"), Controller->GetDiscoveryHint().IsEmpty());
+		TestFalse(TEXT("A second pause does not repeat the lead"), UpdateClue(25.0));
+		TestEqual(TEXT("Only a real inspection advances the clue count"), Controller->GetDiscoveryCount(), 1);
+		Controller->Discovered.Reset();
+		Controller->Discovered.Add(1);
+		Controller->bSuggestedMissingClue = false;
+		TestTrue(TEXT("Inspecting the chest first gives the other lead"), UpdateClue(26.0) &&
+			!Controller->GetDiscoveryHint().IsEmpty() && !Controller->GetDiscoveryHint().EqualTo(CoinsLead));
+		TestFalse(TEXT("Even without movement the lead expires"), UpdateClue(30.1));
+		TestTrue(TEXT("Expired lead releases the HUD"), Controller->GetDiscoveryHint().IsEmpty());
+		Controller->Discovered.Add(0);
+		Controller->bSuggestedMissingClue = false;
+		TestFalse(TEXT("No missing clue remains after both finds"), UpdateClue(40.0));
+		PlayerPawn->SetActorLocation(OriginalPlayer);
+		Companion->SetActorLocation(OriginalCompanion);
+
 		Companion->GetCharacterMovement()->Velocity = FVector(300.0f, 0.0f, 0.0f);
 		Controller->Discovery = AAesirCompanionAIController::EDiscovery::Walking;
 		Controller->DiscoveryMove = FAIRequestID(50);
@@ -125,6 +203,71 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("Context reset clears directive identity"), Controller->GetActiveExplorationDirectiveId().IsEmpty());
 		Chat->OnDirectiveReceived.Broadcast(Directive);
 		TestFalse(TEXT("A late old-generation callback cannot revive wait"), Controller->IsWaitingForPlayerCommand());
+
+		// Simulate the Blueprint health component in this native, asset-free world.
+		auto* AliceHealth = NewObject<UAesirHealthComponent>(Companion);
+		Controller->CompanionHealth = AliceHealth;
+		AliceHealth->SynchronizeHealthFromGAS(100.f, 100.f);
+		const FText ClueLine = Controller->GetVictoryLine();
+		TestFalse(TEXT("Surviving Alice remembers both clues on victory"), ClueLine.IsEmpty());
+		const auto ClueExchange = Controller->GetVictoryExchange();
+		TestFalse(TEXT("Bridge conversation has a reply"), ClueExchange.PlayerReply.IsEmpty());
+		Controller->Discovery = EDiscovery::CampStory;
+		Controller->bHeardCampStory = true;
+		Controller->EndDiscovery();
+		TestTrue(TEXT("The story outlasts its gesture"), Controller->HeardCampStory());
+		const auto RavenExchange = Controller->GetVictoryExchange();
+		TestFalse(TEXT("Hearing the story changes the bridge reply"),
+			RavenExchange.PlayerReply.EqualTo(ClueExchange.PlayerReply));
+		TestFalse(TEXT("Alice answers the story reply"), RavenExchange.Response.IsEmpty());
+		FString RetryOptions(TEXT("?AesirRetry=1?AesirRetryGate=TestGate"));
+		Controller->AppendDiscoveryCheckpoint(RetryOptions);
+		Controller->RestoreDiscoveryCheckpoint(TEXT("?AesirRetry=1"));
+		TestFalse(TEXT("Fresh start has no story"), Controller->HeardCampStory());
+		TestEqual(TEXT("Fresh start has no clues"), Controller->GetDiscoveryCount(), 0);
+		Controller->RestoreDiscoveryCheckpoint(RetryOptions);
+		TestTrue(TEXT("Retry remembers the bridge ending"),
+			Controller->GetVictoryExchange().Response.EqualTo(RavenExchange.Response));
+		Controller->Discovered.Remove(0);
+		FString LessonOptions(TEXT("?AesirRetry=1?AesirRetryLesson=TestLesson"));
+		Controller->AppendDiscoveryCheckpoint(LessonOptions);
+		Controller->RestoreDiscoveryCheckpoint(FString());
+		Controller->RestoreDiscoveryCheckpoint(LessonOptions);
+		TestTrue(TEXT("Retry preserves the exact clue"), Controller->GetDiscoveryCount() == 1 && Controller->Discovered.Contains(1));
+		Controller->Discovered.Reset();
+		TestFalse(TEXT("Alice answers differently after finding both clues"),
+			Controller->GetVictoryExchange().Response.EqualTo(ClueExchange.Response));
+		const FText NormalLine = Controller->GetVictoryLine();
+		TestFalse(TEXT("The story alone cannot qualify for the bridge ending"),
+			NormalLine.EqualTo(RavenExchange.Opening));
+		TestFalse(TEXT("Without both clues Alice avoids the bridge callback"), NormalLine.EqualTo(ClueLine));
+		Controller->ObserveCallout(FText::GetEmpty(), FLinearColor::White, 1.2f);
+		auto Warn = [Controller](float HP, double Now, bool bChat = false)
+		{
+			return Controller->TryWarnPlayer(HP, 200.f, Now, bChat);
+		};
+		TestFalse(TEXT("A combat callout keeps priority"), Warn(40.f, 0.5));
+		TestFalse(TEXT("An open chat delays the warning"), Warn(40.f, 2.0, true));
+		TestFalse(TEXT("Zero health is too late to warn"), Warn(0.f, 2.1));
+		TestFalse(TEXT("Above 30 percent stays quiet"), Warn(61.f, 2.2));
+		TestTrue(TEXT("30 percent triggers one warning"), Warn(60.f, 3.0));
+		TestFalse(TEXT("A near miss changes the victory response"), Controller->GetVictoryLine().EqualTo(NormalLine));
+		TestFalse(TEXT("Healing to 50 percent only re-arms"), Warn(100.f, 4.0));
+		TestFalse(TEXT("A second injury still respects cooldown"), Warn(35.f, 20.9));
+		TestTrue(TEXT("A new low-health episode can warn after cooldown"), Warn(35.f, 21.1));
+		TestFalse(TEXT("A small heal does not re-arm"), Warn(99.f, 25.0));
+		TestFalse(TEXT("Continuous low health never repeats"), Warn(24.f, 60.0));
+		Controller->Discovered.Add(0);
+		Controller->Discovered.Add(1);
+		const auto WoundedExchange = Controller->GetVictoryExchange();
+		TestFalse(TEXT("Checking for wounds takes priority over the story"),
+			WoundedExchange.PlayerReply.EqualTo(RavenExchange.PlayerReply));
+		TestFalse(TEXT("Wounded player can answer"), WoundedExchange.PlayerReply.IsEmpty());
+		TestFalse(TEXT("Alice's reply advances the dialogue"), WoundedExchange.Response.EqualTo(WoundedExchange.Opening));
+		AliceHealth->SynchronizeHealthFromGAS(0.f, 100.f);
+		TestTrue(TEXT("No reply for fallen Alice"), Controller->GetVictoryExchange().PlayerReply.IsEmpty());
+		TestTrue(TEXT("Fallen Alice cannot speak on victory"), Controller->GetVictoryLine().IsEmpty());
+		Controller->CompanionHealth.Reset();
 
 		// Prevent shutdown from making HTTP calls for this synthetic binding.
 		Chat->bBindingReady = false;

@@ -11,6 +11,7 @@
 #include "EngineUtils.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
+#include "Framework/Flow/AesirCampfireStart.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -26,17 +27,20 @@ namespace
 		FVector Anchor;
 		FVector Stand;
 		FVector LightOffset;
+		float LightRadius;
+		float LightCandelas;
 		const TCHAR* ActorClass;
 		FText Notice;
 		FText Prompt;
 		FText Finding;
 	};
 	const FClue Clues[] = {
-		{ {3377, 24, 2719}, {3490, 123, 2535}, {0, 115, 12}, TEXT("DecalActor"),
+		{ {3377, 24, 2719}, {3490, 123, 2535}, {0, 115, 12}, 210.f, 4800.f, TEXT("DecalActor"),
 			LOCTEXT("WallNotice", "艾莉　等等，墙上有字。"),
 			LOCTEXT("WallPrompt", "[F]　和艾莉辨认墙上的符文"),
 			LOCTEXT("WallRead", "艾莉　“过桥的人，留下一枚银币。”  下面还刻着一只渡鸦。") },
-		{ {5515, -1426, 2636}, {5390, -1180, 2630}, {0, 40, 85}, TEXT("BPP_Treasure_Chest_00_N1_C"),
+		// Share the chest's warm light with Alice as she turns back to the player.
+		{ {5515, -1426, 2636}, {5390, -1180, 2630}, {-55, 85, 125}, 390.f, 5900.f, TEXT("BPP_Treasure_Chest_00_N1_C"),
 			LOCTEXT("ChestNotice", "艾莉　这边，石堆上有只旧箱子。"),
 			LOCTEXT("ChestPrompt", "[F]　和艾莉查看旧箱子"),
 			LOCTEXT("ChestRead", "艾莉　箱扣上有只渡鸦。谁把这些钱留在这儿了？") }
@@ -58,9 +62,42 @@ namespace
 	}
 }
 
+void AAesirCompanionAIController::AppendDiscoveryCheckpoint(FString& Options) const
+{
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice")) return;
+
+	// Preserve the identity of a lone clue, not just the count.
+	if (Discovered.Contains(0)) Options += TEXT("?AesirRavenWall=1");
+	if (Discovered.Contains(1)) Options += TEXT("?AesirRavenChest=1");
+	if (bHeardCampStory) Options += TEXT("?AesirCampStory=1");
+}
+
+void AAesirCompanionAIController::RestoreDiscoveryCheckpoint(const FString& Options)
+{
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice")) return;
+
+	Discovered.Reset();
+	if (UGameplayStatics::ParseOption(Options, TEXT("AesirRavenWall")) == TEXT("1")) Discovered.Add(0);
+	if (UGameplayStatics::ParseOption(Options, TEXT("AesirRavenChest")) == TEXT("1")) Discovered.Add(1);
+	bHeardCampStory = UGameplayStatics::ParseOption(Options, TEXT("AesirCampStory")) == TEXT("1");
+	bCampFarewell = bHeardCampStory;
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CHECKPOINT_RESTORED story=%d clues=%d"), bHeardCampStory, Discovered.Num());
+}
+
 void AAesirCompanionAIController::EndDiscovery()
 {
 	if (Discovery == EDiscovery::None) return;
+	// Release only the clue gesture, never a locomotion or combat montage.
+	if (Discovery == EDiscovery::CampDepart || Discovery == EDiscovery::CampLook ||
+		Discovery == EDiscovery::CampStoryReady || Discovery == EDiscovery::CampStory ||
+		Discovery == EDiscovery::Read || Discovery == EDiscovery::Reacting ||
+		Discovery == EDiscovery::Suggesting || Discovery == EDiscovery::Waiting)
+	{
+		if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()); Alice && Alice->IsPlayingExplorationGesture(false))
+			Alice->StopExplorationGesture();
+	}
 	UE_LOG(LogAesirWarden, Verbose, TEXT("ALICE_DISCOVERY_END: clue=%d inspected=%d"),
 		DiscoveryIndex, Discovered.Contains(DiscoveryIndex));
 	auto* Path = GetPathFollowingComponent();
@@ -87,19 +124,46 @@ bool AAesirCompanionAIController::CanInspectDiscovery() const
 	const ACharacter* Player = PC ? PC->GetCharacter() : nullptr;
 	const AActor* Target = DiscoveryTarget.Get();
 	const auto* Orders = GetPawn() ? GetPawn()->FindComponentByClass<UTacticalOrderComponent>() : nullptr;
-	return Discovery == EDiscovery::Waiting && Target && Player && !PC->IsCompanionChatOpen() &&
+	const bool bCamp = (Discovery == EDiscovery::CampReady && !bCampFarewell) ||
+		(Discovery == EDiscovery::CampStoryReady && bCampFarewell && !bHeardCampStory);
+	return (bCamp || Discovery == EDiscovery::Waiting) && Target && Player && !PC->IsCompanionChatOpen() &&
 		!bWaitingForPlayerCommand && !bFollowingPlayerCommand && IsExplorationAllowed() &&
 		(!CombatLesson.IsValid() || !CombatLesson->IsActive()) && (!Orders || !Orders->IsEncounterActive()) &&
 		(!ScopedCombatComponent.IsValid() || (!ScopedCombatComponent->IsExecutingCombatAbility() &&
 			!ScopedCombatComponent->HasPendingCombatDirective())) &&
-		Player->GetCharacterMovement()->IsMovingOnGround() && InReach(*Player, *Target, 380.0) &&
-		FVector::DistSquared2D(GetPawn()->GetActorLocation(), Target->GetActorLocation()) < FMath::Square(340.0) &&
+		Player->GetCharacterMovement()->IsMovingOnGround() &&
+		(bCamp ? (Player->GetVelocity().SizeSquared2D() < 100.0 && InReach(*Player, *Target, 620.0) &&
+			FVector::DistSquared(GetPawn()->GetActorLocation(), Player->GetActorLocation()) < FMath::Square(520.0))
+		: (InReach(*Player, *Target, 380.0) &&
+			FVector::DistSquared2D(GetPawn()->GetActorLocation(), Target->GetActorLocation()) < FMath::Square(340.0))) &&
 		LineOfSightTo(Player);
 }
 
 bool AAesirCompanionAIController::InspectDiscovery()
 {
 	if (!CanInspectDiscovery()) return false;
+	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampStoryReady)
+	{
+		auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+		if (!Alice) return false;
+		if (Discovery == EDiscovery::CampStoryReady)
+		{
+			bHeardCampStory = true;
+			Discovery = EDiscovery::CampStory;
+			DiscoverySince = GetWorld()->GetTimeSeconds();
+			DiscoveryHint = LOCTEXT("CampStory", "艾莉　小时候，我在桥头丢了一枚银币。\n第二天，一只渡鸦叼回来两枚。");
+			const bool bPlayed = Alice->PlayExplorationGesture(TEXT("gesture.think"), true);
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_STORY: played=%d"), bPlayed);
+			return true;
+		}
+		bCampFarewell = true;
+		Discovery = EDiscovery::CampDepart;
+		DiscoverySince = GetWorld()->GetTimeSeconds();
+		DiscoveryHint = LOCTEXT("CampDepart", "艾莉　让火再烧一会儿。回来的时候，远远就能看见。");
+		const bool bPlayed = Alice->PlayExplorationGesture(TEXT("gesture.enthusiastic_nod"), true);
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_DEPART: nodded=%d"), bPlayed);
+		return true;
+	}
 	Discovered.Add(DiscoveryIndex);
 	Discovery = EDiscovery::Read;
 	DiscoverySince = GetWorld()->GetTimeSeconds();
@@ -116,10 +180,90 @@ bool AAesirCompanionAIController::InspectDiscovery()
 	return true;
 }
 
+bool AAesirCompanionAIController::UpdateCampFarewell(AAesirCompanionCharacter& Alice, ACharacter& Player,
+	double Now, bool bStill)
+{
+	const bool bStarting = Discovery == EDiscovery::None;
+	if (bStarting && bCampPromptExpired)
+	{
+		if (LevelFlowDirector.IsValid() && !InReach(Player, *LevelFlowDirector.Get(), 620.0)) bCampPromptExpired = false;
+		return false;
+	}
+	if (bStarting && (bCampFarewell || StationarySince < 0.0 || Now - StationarySince < 3.0 ||
+		!Discovered.IsEmpty() || (CombatLesson.IsValid() && CombatLesson->IsComplete()))) return false;
+	auto* Camp = Cast<AAesirCampfireStart>(LevelFlowDirector.Get());
+	if (!Camp || !bStill || GetMoveStatus() != EPathFollowingStatus::Idle ||
+		Alice.GetVelocity().SizeSquared2D() >= 100.0 || !InReach(Player, *Camp, 620.0) ||
+		FVector::DistSquared(Alice.GetActorLocation(), Player.GetActorLocation()) >= FMath::Square(520.0) ||
+		!LineOfSightTo(&Player))
+	{
+		if (!bStarting) EndDiscovery();
+		return false;
+	}
+	if (bStarting)
+	{
+		Discovery = EDiscovery::CampReady;
+		DiscoveryTarget = Camp;
+		DiscoverySince = Now;
+		DiscoveryHint = LOCTEXT("CampReady", "[F]　和艾莉商量出发");
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_READY"));
+	}
+	// A player walking out after the farewell never needs another input.
+	// The invitation is timed independently of the optional glance montage.
+	if ((Discovery == EDiscovery::CampLook || Discovery == EDiscovery::CampDepart) &&
+		Now - DiscoverySince >= 4.0)
+	{
+		Discovery = EDiscovery::CampStoryReady;
+		DiscoverySince = Now;
+		DiscoveryHint = LOCTEXT("CampStoryReady", "艾莉　你听过渡鸦桥的故事吗？\n[F]　再听一会儿");
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_STORY_READY"));
+	}
+	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampStoryReady)
+	{
+		if (Now - DiscoverySince > 9.0)
+		{
+			EndDiscovery();
+			// Avoid repeating the prompt until the player leaves camp.
+			bCampPromptExpired = true;
+			return false;
+		}
+		if (!Alice.IsPlayingExplorationGesture(false)) TurnTo(Alice, Player.GetActorLocation());
+	}
+	else if (Now - DiscoverySince >= 5.5)
+	{
+		EndDiscovery();
+		return false;
+	}
+	else if (Discovery == EDiscovery::CampDepart && Now - DiscoverySince >= 1.2 &&
+		!Alice.IsPlayingExplorationGesture(false))
+	{
+		const FVector Fire = Camp->GetActorLocation() - Alice.GetActorLocation();
+		const double Angle = FMath::FindDeltaAngleDegrees(Alice.GetActorRotation().Yaw, Fire.Rotation().Yaw);
+		const TCHAR* Gesture = FMath::Abs(Angle) < 18.0 ? TEXT("gesture.think") :
+			(Angle < 0.0 ? TEXT("gesture.glance_left") : TEXT("gesture.glance_right"));
+		const bool bPlayed = Alice.PlayExplorationGesture(Gesture);
+		Discovery = EDiscovery::CampLook;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_LOOK: gesture=%s played=%d"), Gesture, bPlayed);
+	}
+	return true;
+}
+
 bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alice, ACharacter& Player,
 	double Now, bool bStill)
 {
+	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampDepart || Discovery == EDiscovery::CampLook ||
+		Discovery == EDiscovery::CampStoryReady || Discovery == EDiscovery::CampStory)
+		return UpdateCampFarewell(Alice, Player, Now, bStill);
+	if (Discovery == EDiscovery::None && UpdateCampFarewell(Alice, Player, Now, bStill)) return true;
 	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	if (Discovery == EDiscovery::Suggesting)
+	{
+		if (bStill && Now - DiscoverySince < 4.0 && GetMoveStatus() == EPathFollowingStatus::Idle &&
+			FVector::DistSquared(Alice.GetActorLocation(), Player.GetActorLocation()) < FMath::Square(520.0))
+			return true;
+		EndDiscovery();
+		return false;
+	}
 	if (Discovery == EDiscovery::None)
 	{
 		if (Now < NextDiscoveryAt || Discovered.Num() == UE_ARRAY_COUNT(Clues)) return false;
@@ -147,32 +291,76 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 			DiscoveryIndex = Index;
 			Discovery = EDiscovery::Noticed;
 			DiscoverySince = Now;
-			DiscoveryHint = Clue.Notice;
+			if (bHeardCampStory)
+			{
+				DiscoveryHint = Index == 0
+					? LOCTEXT("RavenWallNotice", "艾莉　看，墙上那只渡鸦！跟桥头的一模一样。")
+					: LOCTEXT("RavenChestNotice", "艾莉　那只箱子上也有渡鸦。我的银币不会是从这儿来的吧？");
+				UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STORY_RECALL: clue=%d"), Index);
+			}
+			else DiscoveryHint = Clue.Notice;
 			auto* Light = NewObject<UPointLightComponent>(&Alice);
 			Light->SetMobility(EComponentMobility::Movable);
 			Light->SetCastShadows(false);
 			Light->SetLightColor(FLinearColor(1.f, 0.56f, 0.2f));
-			Light->SetAttenuationRadius(210.f);
+			Light->SetAttenuationRadius(Clue.LightRadius);
 			Light->SetIntensityUnits(ELightUnits::Candelas);
-			Light->SetIntensity(Index == 0 ? 4800.f : 2400.f);
+			Light->SetIntensity(Clue.LightCandelas);
 			Light->SetWorldLocation(DiscoveryTarget->GetActorLocation() + Clue.LightOffset);
 			Light->RegisterComponent();
 			DiscoveryLight = Light;
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_NOTICE: clue=%d target=%s"), Index, *DiscoveryTarget->GetName());
 			break;
 		}
-		if (Discovery == EDiscovery::None) return false;
+		if (Discovery == EDiscovery::None)
+		{
+			// One optional lead, in either visit order. Never take over navigation or
+			// count the second discovery just because the player stopped nearby.
+			if (!bStill || bSuggestedMissingClue || Discovered.Num() != 1 || StationarySince < 0.0 ||
+				Now - StationarySince < 6.0 || GetMoveStatus() != EPathFollowingStatus::Idle ||
+				Alice.GetVelocity().SizeSquared2D() >= 100.0 || Alice.IsPlayingExplorationGesture(false) ||
+				FVector::DistSquared(Alice.GetActorLocation(), Player.GetActorLocation()) >= FMath::Square(520.0))
+				return false;
+			const int32 Missing = Discovered.Contains(0) ? 1 : 0;
+			const double Distance = FVector::Dist(Feet, Clues[Missing].Stand);
+			if (Distance < 500.0 || Distance > 1650.0 || !LineOfSightTo(&Player)) return false;
+			Discovery = EDiscovery::Suggesting;
+			DiscoverySince = Now;
+			bSuggestedMissingClue = true;
+			DiscoveryHint = Missing == 1
+				? LOCTEXT("LookForCoins", "艾莉　那么多银币，总得有个地方收着。看看石堆那边？")
+				: LOCTEXT("LookForRunes", "艾莉　箱扣上的渡鸦……我们找找石壁上有没有一样的记号。");
+			const bool bPlayed = Alice.PlayExplorationGesture(TEXT("gesture.look_around"));
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_LEAD: clue=%d gesture=%d"), Missing, bPlayed);
+			return true;
+		}
 	}
 
 	const double Age = Now - DiscoverySince;
 	const AActor* Target = DiscoveryTarget.Get();
+	const bool bInspected = Discovery == EDiscovery::Read || Discovery == EDiscovery::Reacting;
 	if (!Target || !InReach(Player, *Target, 690.0) || FVector::DistSquared(Alice.GetActorLocation(), Feet) > FMath::Square(750.0) ||
-		(Discovery == EDiscovery::Read && (Age > 4.5 || !bStill)))
+		(bInspected && (Age > 4.5 || !bStill || GetMoveStatus() != EPathFollowingStatus::Idle)))
 	{
 		EndDiscovery();
 		return false;
 	}
-	if (Discovery == EDiscovery::Read) return true;
+	if (bInspected)
+	{
+		// Keep the original reading deadline. A missing animation or an interruption
+		// must never delay follow, repeat the finding or queue a future reaction.
+		if (Discovery == EDiscovery::Read && Age >= 1.2 && !Alice.IsPlayingExplorationGesture(false) &&
+			LineOfSightTo(&Player) && TurnTo(Alice, Player.GetActorLocation()))
+		{
+			Discovery = EDiscovery::Reacting;
+			const TCHAR* Gesture = Discovered.Num() == UE_ARRAY_COUNT(Clues)
+				? TEXT("gesture.enthusiastic_nod") : TEXT("gesture.think");
+			const bool bPlayed = Alice.PlayExplorationGesture(Gesture);
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_REACTION: clue=%d gesture=%s played=%d"),
+				DiscoveryIndex, Gesture, bPlayed);
+		}
+		return true;
+	}
 	if ((Discovery == EDiscovery::Waiting && Age > 14.0) ||
 		(Discovery == EDiscovery::Studying && Age > 3.0))
 	{

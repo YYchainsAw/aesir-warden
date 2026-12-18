@@ -102,6 +102,8 @@ protected:
 
 private:
 	friend class FCompanionCombatApproachTest;
+	friend class UCompanionCombatSubsystem;
+	bool TryInterruptForRescue(AActor* Target);
 	friend class FCompanionCombatBehaviorTreeTest;
 	struct FRecord
 	{
