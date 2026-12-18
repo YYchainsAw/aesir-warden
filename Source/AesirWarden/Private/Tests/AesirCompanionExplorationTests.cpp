@@ -220,6 +220,20 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestFalse(TEXT("Hearing the story changes the bridge reply"),
 			RavenExchange.PlayerReply.EqualTo(ClueExchange.PlayerReply));
 		TestFalse(TEXT("Alice answers the story reply"), RavenExchange.Response.IsEmpty());
+		FString RetryOptions(TEXT("?AesirRetry=1?AesirRetryGate=TestGate"));
+		Controller->AppendDiscoveryCheckpoint(RetryOptions);
+		Controller->RestoreDiscoveryCheckpoint(TEXT("?AesirRetry=1"));
+		TestFalse(TEXT("Fresh start has no story"), Controller->HeardCampStory());
+		TestEqual(TEXT("Fresh start has no clues"), Controller->GetDiscoveryCount(), 0);
+		Controller->RestoreDiscoveryCheckpoint(RetryOptions);
+		TestTrue(TEXT("Retry remembers the bridge ending"),
+			Controller->GetVictoryExchange().Response.EqualTo(RavenExchange.Response));
+		Controller->Discovered.Remove(0);
+		FString LessonOptions(TEXT("?AesirRetry=1?AesirRetryLesson=TestLesson"));
+		Controller->AppendDiscoveryCheckpoint(LessonOptions);
+		Controller->RestoreDiscoveryCheckpoint(FString());
+		Controller->RestoreDiscoveryCheckpoint(LessonOptions);
+		TestTrue(TEXT("Retry preserves the exact clue"), Controller->GetDiscoveryCount() == 1 && Controller->Discovered.Contains(1));
 		Controller->Discovered.Reset();
 		TestFalse(TEXT("Alice answers differently after finding both clues"),
 			Controller->GetVictoryExchange().Response.EqualTo(ClueExchange.Response));

@@ -32,6 +32,8 @@ public:
 	const FText& GetDiscoveryHint() const { return DiscoveryHint; }
 	bool CanInspectDiscovery() const;
 	bool InspectDiscovery();
+	void AppendDiscoveryCheckpoint(FString& Options) const;
+	void RestoreDiscoveryCheckpoint(const FString& Options);
 	bool HeardCampStory() const { return bHeardCampStory; }
 	int32 GetDiscoveryCount() const { return Discovered.Num(); }
 	FAesirVictoryExchange GetVictoryExchange() const;

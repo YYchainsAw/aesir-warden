@@ -12,6 +12,7 @@
 #include "Combat/AesirHealthComponent.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
+#include "AI/Companion/AesirCompanionAIController.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirBossDropGate.h"
@@ -295,6 +296,11 @@ bool AAesirCombatPrototypeGameMode::RequestRetryMatch()
 	FString Options(TEXT("AesirRetry=1"));
 	if (CanRetryBoss()) Options += TEXT("?AesirRetryGate=") + RetryGate.ToString();
 	else if (CanRetryTutorial()) Options += TEXT("?AesirRetryLesson=") + RetryTutorial.ToString();
+	if (CanRetryBoss() || CanRetryTutorial())
+	{
+		for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
+			It->AppendDiscoveryCheckpoint(Options);
+	}
 	return RequestReload(Options);
 }
 

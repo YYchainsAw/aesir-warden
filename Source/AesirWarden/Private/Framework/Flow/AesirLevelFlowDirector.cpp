@@ -22,6 +22,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "AI/Companion/AesirCompanionAIController.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -214,7 +215,15 @@ void AAesirLevelFlowDirector::TryCompleteRetry()
 			UE_LOG(LogAesirWarden, Display, TEXT("Level flow: retry restored gameplay at the tutorial."));
 		}
 		ReleaseRetryCheckpoint();
-		if (!bRestored)
+		if (bRestored)
+		{
+			if (const auto* Mode = GetWorld()->GetAuthGameMode<AGameModeBase>())
+			{
+				for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
+					It->RestoreDiscoveryCheckpoint(Mode->OptionsString);
+			}
+		}
+		else
 		{
 			UE_LOG(LogAesirWarden, Display, TEXT("Level flow: retry restored gameplay at the level start."));
 		}

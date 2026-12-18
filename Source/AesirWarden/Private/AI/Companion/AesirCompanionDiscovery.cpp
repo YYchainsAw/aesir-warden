@@ -62,6 +62,30 @@ namespace
 	}
 }
 
+void AAesirCompanionAIController::AppendDiscoveryCheckpoint(FString& Options) const
+{
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice")) return;
+
+	// Preserve the identity of a lone clue, not just the count.
+	if (Discovered.Contains(0)) Options += TEXT("?AesirRavenWall=1");
+	if (Discovered.Contains(1)) Options += TEXT("?AesirRavenChest=1");
+	if (bHeardCampStory) Options += TEXT("?AesirCampStory=1");
+}
+
+void AAesirCompanionAIController::RestoreDiscoveryCheckpoint(const FString& Options)
+{
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice")) return;
+
+	Discovered.Reset();
+	if (UGameplayStatics::ParseOption(Options, TEXT("AesirRavenWall")) == TEXT("1")) Discovered.Add(0);
+	if (UGameplayStatics::ParseOption(Options, TEXT("AesirRavenChest")) == TEXT("1")) Discovered.Add(1);
+	bHeardCampStory = UGameplayStatics::ParseOption(Options, TEXT("AesirCampStory")) == TEXT("1");
+	bCampFarewell = bHeardCampStory;
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CHECKPOINT_RESTORED story=%d clues=%d"), bHeardCampStory, Discovered.Num());
+}
+
 void AAesirCompanionAIController::EndDiscovery()
 {
 	if (Discovery == EDiscovery::None) return;
