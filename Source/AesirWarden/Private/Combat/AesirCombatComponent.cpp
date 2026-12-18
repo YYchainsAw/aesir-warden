@@ -94,6 +94,7 @@ void UAesirCombatComponent::BeginPlay()
 	}
 	
 	CacheWeaponMesh();
+	if (Cast<AAesirPlayerCharacter>(GetOwner())) BuildPlayerMoves();
 }
 
 void UAesirCombatComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -230,6 +231,10 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 		break;
 	}
 	
+	AttackDamage *= StrikeScale;
+	AttackGuardPressure *= StrikeScale;
+	AttackPoiseDamage *= StrikeScale;
+
 	// Motion sweeps per blade sample, plus one sweep along the current blade
 	// so zero-motion or single-frame windows still test the active weapon.
 	TArray<TPair<FVector, FVector>, TInlineAllocator<16>> Segments;
@@ -1125,6 +1130,11 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 
 	EndAttackTrace();
 
+	if (!PlayerMoves.IsEmpty())
+	{
+		if (!Variant) Variant = SelectPlayerMove(AttackType, ComboIndex);
+		ConfigurePlayerMove(Variant);
+	}
 	CurrentAttackType = AttackType;
 	CurrentComboIndex = ComboIndex;
 	if (!bWasAttacking)
@@ -1306,6 +1316,12 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 		if (!IsAttacking())
 			return;
 
+		// Only the final contact enters recovery. Each window has its own hit set.
+		if (bSecondStrikePending)
+		{
+			bSecondStrikePending = false;
+			return;
+		}
 		UWorld* World = GetWorld();
 		bHasCompletedAttackWindowThisStep = true;
 		AttackWindowEndedTime = World ? World->GetTimeSeconds() : -1.0;
@@ -1372,6 +1388,9 @@ void UAesirCombatComponent::ResetCombo()
 	AttackWindowEndedTime = -1.0;
 	ClearBufferedAttack();
 	ActiveAttackVariant = nullptr;
+	bSecondStrikePending = false;
+	bFireStrike = false;
+	StrikeScale = 1.f;
 	CurrentAttackType = EAesirAttackType::None;
 	CurrentComboIndex = INDEX_NONE;
 	CurrentAttackWindowIndex = INDEX_NONE;
@@ -1560,7 +1579,7 @@ void UAesirCombatComponent::BeginAttackTrace()
 			const bool bHeavy = CurrentAttackType == EAesirAttackType::Heavy;
 			if (VFX)
 			{
-				VFX->StartPlayerSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart, bHeavy);
+				VFX->StartPlayerSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart, bHeavy, bFireStrike, PendingCounterTarget.IsValid());
 			}
 			if (UAesirEncounterAudioSubsystem* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
 			{

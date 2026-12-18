@@ -59,6 +59,9 @@ class AESIRWARDEN_API AAesirPlayerCharacter : public AAesirCombatPrototypeCharac
 	GENERATED_BODY()
 	
 public:
+	virtual void DoJumpStart() override;
+	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
+	bool CanUseRunningAttack() const;
 	AAesirPlayerCharacter();
 	
 	virtual UAbilitySystemComponent*
@@ -167,6 +170,38 @@ private:
 	void UpdateFacingMode();
 	void HandleLightAttackInput();
 	void HandleHeavyAttackInput();
+	bool CanAcceptBladeInput() const;
+	bool CanContinueBladeWindup() const;
+	void PressHeavy();
+	void ReleaseHeavy();
+	void CancelBladeWindup();
+	void TickBladeWindup(float Seconds);
+	void CommitHeavy(UAnimMontage* Variant);
+	void TickAirAnimation(float DeltaSeconds);
+	void PlayAirPhase(FName Phase);
+	FString AirDirection;
+	float TimeInAir = 0.f;
+	bool bAirDescending = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> AirMontage;
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UAnimMontage>> AirAnimations;
+
+	void TickBladeCamera(float DeltaSeconds);
+	UFUNCTION()
+	void OnBladeContactWindow();
+	void KickBladeCamera(float Strength);
+	bool bPowerWindowPlayed = false;
+	float ChargeFocus = 0.f;
+	float ReleasePull = 0.f;
+	float StrikePulse = 0.f;
+	FRotator FocusRotation = FRotator::ZeroRotator;
+	enum class EBladeHold : uint8 { None, Pending, Charging, Ready, Plunging };
+	EBladeHold BladeHold = EBladeHold::None;
+	float HoldSeconds = 0.f;
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> WindupMontage;
 	void ReleaseActiveGuard();
 	bool TryActivateGuardAbility();
 	void BufferPlayerAction(EAesirBufferedPlayerAction Action);
@@ -179,8 +214,9 @@ private:
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
 	void HandleEvadeInput();
-	void RequestEvade(EAesirEvadeDirection Direction);
-	EAesirEvadeDirection DetermineEvadeDirection() const;
+	void RequestEvade(EAesirEvadeDirection Direction, bool bDirectRoll = false);
+	bool bBufferedRoll = false;
+	EAesirEvadeDirection DetermineEvadeDirection(bool bDirectRoll = false) const;
 	bool TryPlayEvadeMontage(
 		const TMap<EAesirEvadeDirection, TObjectPtr<UAnimMontage>>& MontageMap,
 		EAesirEvadeDirection Direction,

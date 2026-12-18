@@ -34,7 +34,9 @@ public:
 	void SpawnAliceExplosion(const FVector& Location);
 	void SpawnBossAttackImpact(AActor* Boss, EAesirAttackType AttackType, const FVector& GroundLocation);
 	void SpawnGuardImpact(const FVector& Location, const FVector& OutgoingNormal, bool bPerfect);
-	void StartPlayerSwing(AActor* Player, UMeshComponent* WeaponMesh, FName Socket, const FVector& BladeStart, bool bHeavy);
+	void StartPlayerSwing(AActor* Player, UMeshComponent* WeaponMesh, FName Socket, const FVector& BladeStart,
+		bool bHeavy, bool bFire, bool bCounter);
+	void StartPlayerCharge(AActor* Player, UMeshComponent* WeaponMesh, FName Socket);
 	void SamplePlayerSwing(const AActor* Player, const FVector& PreviousStart, const FVector& PreviousEnd,
 		const FVector& CurrentStart, const FVector& CurrentEnd);
 	void StopPlayerSwing(AActor* Player);
@@ -141,6 +143,24 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraSystem> WeaponTrailSystem;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> BladeTrail;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> BladeHit;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> ChargeFire;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> FireTrail;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> CounterTrail;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> PerfectHit;
 
 	TWeakObjectPtr<AActor> VisualHost;
 	TArray<FTrackedNiagara> TrackedNiagara;

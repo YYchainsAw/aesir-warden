@@ -54,6 +54,7 @@ FText TutorialKeyLabel(const FKey& Key)
 	if (Key == EKeys::LeftMouseButton) return LOCTEXT("MouseLeft", "鼠标左键");
 	if (Key == EKeys::RightMouseButton) return LOCTEXT("MouseRight", "鼠标右键");
 	if (Key == EKeys::MiddleMouseButton) return LOCTEXT("MouseMiddle", "鼠标中键");
+	if (Key == EKeys::LeftShift || Key == EKeys::RightShift) return LOCTEXT("Shift", "Shift");
 	if (Key == EKeys::SpaceBar) return LOCTEXT("Space", "空格");
 	return Key.GetDisplayName();
 }

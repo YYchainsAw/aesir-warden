@@ -18,6 +18,8 @@
 #include "Materials/MaterialInterface.h"
 #include "Math/RotationMatrix.h"
 #include "Misc/App.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/PackageName.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
@@ -40,6 +42,30 @@ namespace
 	const FName TintParameter(TEXT("Tint"));
 	const FName GlowParameter(TEXT("Glow"));
 	const FName RightHand(TEXT("hand_r"));
+
+	TAutoConsoleVariable<float> CVarBladeGlow(TEXT("Aesir.Player.BladeGlow"), 1.f,
+		TEXT("Player sword trail intensity for the Main map. Range 0 to 3."));
+
+	FLinearColor BladeGlow(FLinearColor Color)
+	{
+		// Main uses daylight exposure around EV 9. The source systems were
+		// authored at preview-room exposure. Preserve opacity and tint.
+		const float Gain = 360.f * FMath::Clamp(CVarBladeGlow.GetValueOnGameThread(), 0.f, 3.f);
+		return FLinearColor(Color.R * Gain, Color.G * Gain, Color.B * Gain, Color.A);
+	}
+
+	// SoftTofu's ribbon facing and fire cylinder use local Z. TraceStart and
+	// TraceEnd are on the rigid blade, so the attachment follows it without polling.
+	UNiagaraComponent* AttachBladeEffect(UNiagaraSystem* System, UMeshComponent& Weapon, FName EndSocket,
+		const FVector& BladeStart, float& OutLength)
+	{
+		const FVector LocalStart = Weapon.GetSocketTransform(EndSocket).InverseTransformPosition(BladeStart);
+		OutLength = static_cast<float>(LocalStart.Size());
+		if (OutLength < 1.f) return nullptr;
+		return UNiagaraFunctionLibrary::SpawnSystemAttached(System, &Weapon, EndSocket, LocalStart * .5,
+			FRotationMatrix::MakeFromZ(-LocalStart).Rotator(), FVector::OneVector,
+			EAttachLocation::KeepRelativeOffset, true, ENCPoolMethod::None, false, false);
+	}
 
 	void SetExposedColor(UNiagaraComponent& Component, const FName Parameter, const FLinearColor& Color)
 	{
@@ -82,10 +108,23 @@ void UAesirCombatVFXSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		TEXT("/Game/NiagaraExamples/FX_Misc/NS_FireworkBurst.NS_FireworkBurst"));
 	WeaponTrailSystem = LoadObject<UNiagaraSystem>(nullptr,
 		TEXT("/Game/NiagaraExamples/FX_Weapons/Trails/NS_SimpleRibbonTrail.NS_SimpleRibbonTrail"));
+	auto LoadBladeFX = [](const TCHAR* Relative)
+	{
+		const FString Package = FString(TEXT("/Game/SlashTrail_SoftTofu/Niagara/")) + Relative;
+		return FPackageName::DoesPackageExist(Package) ?
+			LoadObject<UNiagaraSystem>(nullptr, *(Package + TEXT(".") + FPackageName::GetShortName(Package))) : nullptr;
+	};
+	BladeTrail = LoadBladeFX(TEXT("Basic/NS_SlashTrail_Basic_Loop"));
+	BladeHit = LoadBladeFX(TEXT("Basic/NS_Hit_Basic_Once"));
+	ChargeFire = LoadBladeFX(TEXT("Fire/NS_Sword_Fire"));
+	FireTrail = LoadBladeFX(TEXT("Fire/NS_SlashTrail_Fire_Loop"));
+	CounterTrail = LoadBladeFX(TEXT("Lightning/NS_SlashTrail_Lightning_Loop"));
+	PerfectHit = LoadBladeFX(TEXT("Lightning/NS_Hit_Lightning_once"));
 #if WITH_EDITORONLY_DATA
 	// Queue deferred Niagara compilation while the opening is still running in PIE.
 	for (UNiagaraSystem* System : {DirtImpactSystem.Get(), LightningSystem.Get(), MetalImpactSystem.Get(),
-		SparkBurstSystem.Get(), ArcaneBurstSystem.Get(), WeaponTrailSystem.Get()})
+		SparkBurstSystem.Get(), ArcaneBurstSystem.Get(), WeaponTrailSystem.Get(),
+		BladeTrail.Get(), BladeHit.Get(), ChargeFire.Get(), FireTrail.Get(), CounterTrail.Get(), PerfectHit.Get()})
 	{
 		if (System && System->NeedsRequestCompile())
 		{
@@ -323,11 +362,17 @@ void UAesirCombatVFXSubsystem::TrackNiagara(UNiagaraComponent& Component, float 
 {
 	if (TrackedNiagara.Num() >= MaxTrackedNiagara)
 	{
-		if (UNiagaraComponent* Oldest = TrackedNiagara[0].Component.Get())
+		// A cluster of impacts should not evict a held charge or an active trail.
+		const int32 Candidate = TrackedNiagara.IndexOfByPredicate([](const FTrackedNiagara& Entry)
+		{
+			return !Entry.SwingOwner.IsValid();
+		});
+		const int32 Index = Candidate == INDEX_NONE ? 0 : Candidate;
+		if (UNiagaraComponent* Oldest = TrackedNiagara[Index].Component.Get())
 		{
 			Oldest->DestroyComponent();
 		}
-		TrackedNiagara.RemoveAt(0, EAllowShrinking::No);
+		TrackedNiagara.RemoveAt(Index, EAllowShrinking::No);
 	}
 	TrackedNiagara.Add({&Component, SwingOwner, Lifetime});
 }
@@ -431,6 +476,21 @@ void UAesirCombatVFXSubsystem::SpawnMetalImpact(const FVector& Location, const F
 
 void UAesirCombatVFXSubsystem::SpawnGuardImpact(const FVector& Location, const FVector& OutgoingNormal, bool bPerfect)
 {
+	if (bPerfect)
+	{
+		if (auto* Flash = CreateNiagaraBurst(PerfectHit, Location, OutgoingNormal.Rotation(), .58f))
+		{
+			Flash->SetVariableFloat(TEXT("User.Brightness"), 560.f);
+			Flash->SetVariableFloat(TEXT("User.Camera Offset Amount"), 12.f);
+			Flash->SetVariableVec2(TEXT("User.Size_Flare"), FVector2D(8.f, 300.f));
+			Flash->SetVariableInt(TEXT("User.Spawn Count_Spark"), 36);
+			Flash->SetVariableFloat(TEXT("User.Lifetime Spark"), .48f);
+			Flash->SetVariableFloat(TEXT("User.Lifetime_Lightning"), .30f);
+			TrackNiagara(*Flash, 1.f);
+			ActivateNiagara(*Flash, TEXT("PerfectGuard"));
+			return;
+		}
+	}
 	SpawnMetalImpact(Location, OutgoingNormal,
 		bPerfect ? FLinearColor(1.0f, 0.67f, 0.18f) : FLinearColor(0.68f, 0.83f, 1.0f),
 		bPerfect ? 0.89f : 0.62f, bPerfect ? TEXT("PerfectGuard") : TEXT("ShieldBlock"));
@@ -447,14 +507,65 @@ void UAesirCombatVFXSubsystem::SpawnGuardImpact(const FVector& Location, const F
 	}
 }
 
+void UAesirCombatVFXSubsystem::StartPlayerCharge(AActor* Player, UMeshComponent* WeaponMesh, FName Socket)
+{
+	if (!CanSpawnNiagara() || !ChargeFire || !IsLiveVisualOwner(Player) || !IsValid(WeaponMesh)) return;
+	StopPlayerSwing(Player);
+	const FName BaseSocket = WeaponMesh->DoesSocketExist(TEXT("TraceStart")) ?
+		TEXT("TraceStart") : TEXT("FX_Sword_Bottom");
+	if (!WeaponMesh->DoesSocketExist(Socket) || !WeaponMesh->DoesSocketExist(BaseSocket)) return;
+	float Length = 0.f;
+	if (auto* Fire = AttachBladeEffect(ChargeFire, *WeaponMesh, Socket, WeaponMesh->GetSocketLocation(BaseSocket), Length))
+	{
+		Fire->SetVariableFloat(TEXT("User.SwordLength"), Length);
+		Fire->SetVariableFloat(TEXT("User.Camera Offset"), 0.f);
+		Fire->SetVariableFloat(TEXT("User.Lifetime_Ember"), .45f);
+		Fire->SetVariableFloat(TEXT("User.SpawnRate_Ember"), 55.f);
+		SetExposedColor(*Fire, TEXT("User.Color"), BladeGlow(FLinearColor(92.f, 15.f, 1.f)));
+		TrackNiagara(*Fire, 2.6f, Player);
+		ActivateNiagara(*Fire, TEXT("PlayerCharge"));
+	}
+}
+
 void UAesirCombatVFXSubsystem::StartPlayerSwing(AActor* Player, UMeshComponent* WeaponMesh, FName Socket,
-	const FVector& BladeStart, bool bHeavy)
+	const FVector& BladeStart, bool bHeavy, bool bFire, bool bCounter)
 {
 	if (!CanSpawnNiagara() || !IsLiveVisualOwner(Player) || !IsValid(WeaponMesh))
 	{
 		return;
 	}
 	StopPlayerSwing(Player);
+	UNiagaraSystem* System = bCounter && CounterTrail ? CounterTrail.Get() :
+		bFire && FireTrail ? FireTrail.Get() : BladeTrail.Get();
+	if (System)
+	{
+		float Length = 0.f;
+		if (auto* Trail = AttachBladeEffect(System, *WeaponMesh, Socket, BladeStart, Length))
+		{
+			Trail->SetVariableFloat(TEXT("User.Lifetime_SlashTrail"), bHeavy ? .165f : .115f);
+			Trail->SetVariableFloat(TEXT("User.Trail Width"), Length * (bHeavy ? .81f : .58f));
+			Trail->SetVariableFloat(TEXT("User.SpawnRate_SlashTrail"), 92.f);
+			if (System == BladeTrail)
+			{
+				SetExposedColor(*Trail, TEXT("User.Color_"), bHeavy ?
+					BladeGlow(FLinearColor(110, 49, 10)) : BladeGlow(FLinearColor(16, 45, 72)));
+			}
+			else
+			{
+				Trail->SetVariableVec3(TEXT("User.EndParticle_Position"), FVector(0, 0, Length * .5f));
+				if (System == FireTrail)
+				{
+					Trail->SetVariableFloat(TEXT("User.SwordLength"), Length);
+					Trail->SetVariableFloat(TEXT("User.SpawnRate_Ember"), 240.f);
+					Trail->SetVariableFloat(TEXT("User.Lifetime_Ember"), .35f);
+					SetExposedColor(*Trail, TEXT("User.Color_"), BladeGlow(FLinearColor(130.f, 18.f, 1.f)));
+				}
+			}
+			TrackNiagara(*Trail, 1.5f, Player);
+			ActivateNiagara(*Trail, bHeavy ? TEXT("PlayerHeavySwing") : TEXT("PlayerLightSwing"));
+			return;
+		}
+	}
 	const FVector Tip = WeaponMesh->GetSocketLocation(Socket);
 	const FVector Blade = Tip - BladeStart;
 	const FLinearColor Color = bHeavy ? FLinearColor(1.0f, 0.59f, 0.22f) : FLinearColor(0.72f, 0.88f, 1.0f);
@@ -541,7 +652,11 @@ void UAesirCombatVFXSubsystem::StopPlayerSwing(AActor* Player)
 		{
 			if (UNiagaraComponent* Trail = Tracked.Component.Get())
 			{
-				Trail->Deactivate();
+				// A cancelled charge must not ride the sword into the next action.
+				if (Trail->GetAsset() == ChargeFire)
+					Trail->DeactivateImmediate();
+				else
+					Trail->Deactivate();
 			}
 			Tracked.SwingOwner.Reset();
 			Tracked.SecondsRemaining = FMath::Min(Tracked.SecondsRemaining, 0.45f);
@@ -551,6 +666,19 @@ void UAesirCombatVFXSubsystem::StopPlayerSwing(AActor* Player)
 
 void UAesirCombatVFXSubsystem::SpawnPlayerWeaponHit(const FVector& Location, const FVector& OutgoingNormal, bool bHeavy)
 {
+	if (auto* Burst = CreateNiagaraBurst(BladeHit, Location, OutgoingNormal.Rotation(), bHeavy ? .8f : .52f))
+	{
+		SetExposedColor(*Burst, TEXT("User.Color"), bHeavy ?
+			FLinearColor(4.f, 1.45f, .35f) : FLinearColor(.55f, 1.9f, 3.2f));
+		Burst->SetVariableFloat(TEXT("User.Brightness"), bHeavy ? 640.f : 320.f);
+		Burst->SetVariableFloat(TEXT("User.Camera Offset Amount"), 12.f);
+		Burst->SetVariableVec2(TEXT("User.Size_Flare"), bHeavy ? FVector2D(7.f, 260.f) : FVector2D(5.f, 180.f));
+		Burst->SetVariableInt(TEXT("User.Spawn Count_Spark"), bHeavy ? 46 : 24);
+		Burst->SetVariableFloat(TEXT("User.Lifetime Spark"), bHeavy ? .48f : .32f);
+		TrackNiagara(*Burst, .85f);
+		ActivateNiagara(*Burst, bHeavy ? TEXT("PlayerHeavyHit") : TEXT("PlayerLightHit"));
+		return;
+	}
 	SpawnMetalImpact(Location, OutgoingNormal, FLinearColor(1.0f, 0.80f, 0.61f),
 		bHeavy ? 0.82f : 0.56f, bHeavy ? TEXT("PlayerHeavyHit") : TEXT("PlayerLightHit"));
 }
