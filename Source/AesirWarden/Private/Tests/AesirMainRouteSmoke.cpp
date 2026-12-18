@@ -563,6 +563,17 @@ private:
 		return true;
 	}
 
+	bool CheckExplorationProgress(bool bNewRun) const
+	{
+		if (!FParse::Param(FCommandLine::Get(), TEXT("AesirStoryRetryProbe"))) return true;
+		const auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+		if (!AI) return false;
+		const int32 ExpectedClues = !bNewRun && bDiscoverySmoke ? UE_ARRAY_COUNT(DiscoveryStops) : 0;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_PROGRESS_PROBE: fresh=%d heard=%d clues=%d"),
+			bNewRun, AI->HeardCampStory(), AI->GetDiscoveryCount());
+		return AI->HeardCampStory() == !bNewRun && AI->GetDiscoveryCount() == ExpectedClues;
+	}
+
 	bool CheckArena()
 	{
 		const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
@@ -577,6 +588,7 @@ private:
 		{
 			return Finish(TEXT("Arena handoff left stale health, pressure, input, Alice or Boss state."));
 		}
+		if (!CheckExplorationProgress(false)) return Finish(TEXT("Alice lost exploration progress at the arena."));
 		int32 ActiveEpisodes = 0;
 		for (TActorIterator<AAesirBossAIController> It(World.Get()); It; ++It)
 		{
@@ -701,6 +713,40 @@ private:
 			bReleasedCamp = true;
 		}
 		if (Now - CampPressed < 0.25) return true;
+		if (bSawCampLook)
+		{
+			if (StoryPressed < 0.0)
+			{
+				if (!AI->CanInspectDiscovery()) return true;
+				if (StoryReady < 0.0) StoryReady = Now;
+				if (!bCapturedStoryPrompt && Now - StoryReady >= 0.5)
+				{
+					FScreenshotRequest::RequestScreenshot(TEXT("CampStoryPrompt"), true, false);
+					bCapturedStoryPrompt = true;
+				}
+				if (Now - StoryReady < 1.0) return true;
+				PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Pressed, 0));
+				StoryPressed = Now;
+				return true;
+			}
+			if (!bReleasedStory)
+			{
+				PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Released, 0));
+				bReleasedStory = true;
+			}
+			if (Now - StoryPressed < 1.2) return true;
+			if (!AI->HeardCampStory() || AI->CanInspectDiscovery() || AI->GetDiscoveryCount() != 0 || AI->GetDiscoveryHint().IsEmpty())
+				return Finish(TEXT("The camp story did not play independently of the clues."));
+			if (!bCapturedStory)
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("CampStory"), true, false);
+				bCapturedStory = true;
+			}
+			if (Now - StoryPressed < 3.1) return true;
+			bCampProbeDone = true;
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STORY_PROBE_PASS: heard=1 clues=0"));
+			return true;
+		}
 		if (AI->GetDiscoveryCount() != 0 || AI->CanInspectDiscovery()) return Finish(TEXT("Camp dialogue advanced a clue or repeated."));
 		if (!bSawCampNod)
 		{
@@ -711,7 +757,8 @@ private:
 		}
 		if (Now - CampPressed < 1.2 || !Alice->IsPlayingExplorationGesture(false) ||
 			Alice->IsPlayingExplorationClip(TEXT("gesture.enthusiastic_nod"))) return true;
-		bCampProbeDone = true;
+		bSawCampLook = FParse::Param(FCommandLine::Get(), TEXT("AesirCampStoryProbe"));
+		bCampProbeDone = !bSawCampLook;
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_PROBE_PASS: nodded=1 looked=1 clues=0"));
 		return true;
 	}
@@ -1016,6 +1063,7 @@ private:
 				{
 					return Finish(TEXT("The lesson retry did not restore the real player at the tutorial."));
 				}
+				if (!CheckExplorationProgress(false)) return Finish(TEXT("Alice lost exploration progress during lesson retry."));
 				bRetriedLesson = true;
 				Stage = EStage::Tutorial;
 				UE_LOG(LogAesirWarden, Display, TEXT("CHECKPOINT_SMOKE_READY: target=lesson retry=1 click_to_control_s=%.3f player=%s"),
@@ -1086,6 +1134,7 @@ private:
 			if (bCheckpoints && Episodes.Num() == 4)
 			{
 				if (!ResolveActors()) { return true; }
+				if (!CheckExplorationProgress(true)) return Finish(TEXT("New run inherited exploration progress."));
 				const auto* Telemetry = GetTelemetry();
 				if (!bRetriedLesson || !CanPlay() || !HasRecovered() || !Telemetry || Telemetry->IsEpisodeActive() ||
 					IsBossBrainRunning() || Flow->GetActiveEncounterBoss() || Tutorial->IsActive() || Tutorial->IsComplete())
@@ -1439,6 +1488,12 @@ private:
 	bool bCampProbeDone = false;
 	bool bReleasedCamp = false;
 	bool bSawCampNod = false;
+	bool bSawCampLook = false;
+	bool bReleasedStory = false;
+	bool bCapturedStoryPrompt = false;
+	bool bCapturedStory = false;
+	double StoryReady = -1.0;
+	double StoryPressed = -1.0;
 	double CampProbeStart = -1.0;
 	double CampReady = -1.0;
 	double CampPressed = -1.0;
