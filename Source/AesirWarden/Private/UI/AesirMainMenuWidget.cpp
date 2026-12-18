@@ -270,7 +270,7 @@ void UAesirMainMenuWidget::NativeConstruct()
 		Btn_Back->OnClicked.AddUniqueDynamic(this, &UAesirMainMenuWidget::HandleBackClicked);
 	}
 	BossPresetButton = Cast<UButton>(GetWidgetFromName(TEXT("Btn_BossPreset")));
-	if (BossPresetButton)
+	if (BossPresetButton.IsValid())
 	{
 		BossPresetButton->OnClicked.AddUniqueDynamic(this, &ThisClass::HandleBossPresetClicked);
 		RefreshBossPreset();
@@ -307,7 +307,7 @@ void UAesirMainMenuWidget::NativeDestruct()
 	{
 		Btn_Back->OnClicked.RemoveDynamic(this, &UAesirMainMenuWidget::HandleBackClicked);
 	}
-	if (BossPresetButton)
+	if (BossPresetButton.IsValid())
 		BossPresetButton->OnClicked.RemoveDynamic(this, &ThisClass::HandleBossPresetClicked);
 	Super::NativeDestruct();
 }
@@ -369,7 +369,7 @@ void UAesirMainMenuWidget::ReturnToMainMenu()
 		return;
 	}
 	bShowingDetails = false;
-	if (BossPresetButton) BossPresetButton->SetVisibility(ESlateVisibility::Visible);
+	if (BossPresetButton.IsValid()) BossPresetButton->SetVisibility(ESlateVisibility::Visible);
 	if (MenuDetails)
 	{
 		MenuDetails->SetVisibility(ESlateVisibility::Collapsed);
@@ -401,7 +401,7 @@ void UAesirMainMenuWidget::ShowDetails(FText Title, FText Body)
 	}
 	MenuDetails->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 	bShowingDetails = true;
-	if (BossPresetButton) BossPresetButton->SetVisibility(ESlateVisibility::Collapsed);
+	if (BossPresetButton.IsValid()) BossPresetButton->SetVisibility(ESlateVisibility::Collapsed);
 	FocusDefaultAction();
 }
 
@@ -418,7 +418,7 @@ void UAesirMainMenuWidget::HandleBossPresetClicked()
 void UAesirMainMenuWidget::RefreshBossPreset()
 {
 	const auto* Adaptation = UGameInstance::GetSubsystem<UAesirBossAdaptationSubsystem>(GetGameInstance());
-	auto* Label = BossPresetButton ? Cast<UTextBlock>(BossPresetButton->GetContent()) : nullptr;
+	auto* Label = BossPresetButton.IsValid() ? Cast<UTextBlock>(BossPresetButton->GetContent()) : nullptr;
 	if (!Adaptation || !Label) return;
 	FText Level, Policy;
 	switch (Adaptation->GetPreset())

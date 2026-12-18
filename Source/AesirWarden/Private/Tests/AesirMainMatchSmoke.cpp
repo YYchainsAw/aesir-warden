@@ -208,7 +208,9 @@ private:
 		AActor* Boss = Mode.IsValid() ? Mode->GetMatchBoss() : nullptr;
 		const float LostHealth = Data.OldValue - Data.NewValue;
 		const bool bFromBoss = Boss && PendingDamageContext.GetInstigator() == Boss && PendingDamageContext.GetEffectCauser() == Boss;
-		const bool bAttributed = bFromBoss && PendingDamage > 0.0f && FMath::IsNearlyEqual(LostHealth, FMath::Min(PendingDamage, Data.OldValue));
+		// Fractional preset damage rounds when subtracted from the float health attribute.
+		const bool bAttributed = bFromBoss && PendingDamage > 0.0f &&
+			FMath::IsNearlyEqual(LostHealth, FMath::Min(PendingDamage, Data.OldValue), 1.e-4f);
 		bDamageSourceFailed |= !bAttributed;
 		if (bAttributed) VerifiedBossDamage += LostHealth;
 		UE_LOG(LogAesirWarden, Display,
@@ -809,6 +811,26 @@ private:
 			{
 				return true;
 			}
+			int32 Clicks = 0;
+			if (FParse::Value(FCommandLine::Get(), TEXT("AesirPresetClicks="), Clicks))
+			{
+				auto* Preset = Cast<UButton>(Menus[0]->GetWidgetFromName(TEXT("Btn_BossPreset")));
+				if (!Preset || !Preset->IsVisible() || !Preset->GetIsEnabled() || Clicks < 0 || Clicks > 3)
+					return Finish(TEXT("Boss preset is not available on the main menu."));
+				if (PresetShownAt < 0.0)
+				{
+					for (int32 Index = 0; Index < Clicks; ++Index) Preset->OnClicked.Broadcast();
+					PresetShownAt = FPlatformTime::Seconds();
+					return true;
+				}
+				if (FPlatformTime::Seconds() - PresetShownAt < 1.0) return true;
+				if (!bCapturedPreset)
+				{
+					FScreenshotRequest::RequestScreenshot(TEXT("BossPreset"), true, false);
+					bCapturedPreset = true;
+				}
+				if (FPlatformTime::Seconds() - PresetShownAt < 1.5) return true;
+			}
 			Mode = GameMode;
 			MatchFinishedHandle = GameMode->OnMatchFinished.AddSP(AsShared(), &FRun::OnMatchFinished);
 			if (RunCase == TEXT("MenuQuit"))
@@ -860,6 +882,8 @@ private:
 	FGameplayEffectContextHandle PendingDamageContext;
 	FString PendingEffect;
 	float PendingDamage = 0.0f;
+	double PresetShownAt = -1.0;
+	bool bCapturedPreset = false;
 	double PunishPressedAt = -1.0;
 	float PunishHealth = 0.0f;
 	bool bPunishLanded = false;
