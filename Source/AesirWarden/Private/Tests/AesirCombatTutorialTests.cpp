@@ -9,6 +9,7 @@
 #include "Abilities/GameplayAbilityTypes.h"
 #include "AbilitySystemComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/BoxComponent.h"
@@ -16,6 +17,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Combat/AesirCombatComponent.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
 #include "Misc/ScopeExit.h"
 #include "Tags/AesirGameplayTags.h"
@@ -182,9 +184,15 @@ bool FAesirCombatTutorialDefenseTest::RunTest(const FString& Parameters)
 	Challenge->UnbindLesson();
 	Challenge->Challenge = AAesirCombatTutorial::EChallenge::Fighting;
 	GuardEnemy->Tags.Remove(FName(TEXT("Aesir.TutorialOpponent")));
+	GuardEnemy->GetCharacterMovement()->DisableMovement();
 	if (!TestTrue(TEXT("Configure fresh guard"), Challenge->ConfigureOpponent(GuardEnemy))) return false;
+	TestTrue(TEXT("An unpossessed guard can move"), GuardEnemy->GetCharacterMovement()->MovementMode != MOVE_None);
 	Challenge->StartLesson(*Player);
 	TestTrue(TEXT("Guard exposed during duel"), Challenge->GetChallengeOpponent() == GuardEnemy);
+	const auto* DuelCombat = GuardEnemy->FindComponentByClass<UAesirCombatComponent>();
+	if (!TestNotNull(TEXT("Duel combat component"), DuelCombat)) return false;
+	TestTrue(TEXT("The guard can hit the player"), DuelCombat->CanTraceDuelTarget(Player));
+	TestFalse(TEXT("Bystanders cannot be hit during the duel"), DuelCombat->CanTraceDuelTarget(Trainer));
 	TestFalse(TEXT("Live guard is vulnerable"), GuardEnemy->GetAbilitySystemComponent()->HasMatchingGameplayTag(
 		AesirGameplayTags::State_Invulnerable));
 	GuardEnemy->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 40.f);
@@ -192,6 +200,7 @@ bool FAesirCombatTutorialDefenseTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Retry restores guard health"), GuardEnemy->GetGASHealth(), 100.f);
 	GuardEnemy->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.f);
 	TestTrue(TEXT("Guard defeat completes the lesson"), Challenge->IsComplete());
+	TestTrue(TEXT("Defeat clears the restriction"), DuelCombat->CanTraceDuelTarget(Trainer));
 	TestFalse(TEXT("Guard defeat opens bridge"), Challenge->ExitBlocker->IsCollisionEnabled());
 	TestNull(TEXT("Duel no longer active"), Challenge->GetChallengeOpponent());
 	return true;

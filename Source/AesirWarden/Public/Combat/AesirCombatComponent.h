@@ -65,6 +65,10 @@ class AESIRWARDEN_API UAesirCombatComponent : public UActorComponent
 public:
 	UAesirCombatComponent();
 
+	/** Restrict weapon sweeps to the participant during a training duel. */
+	void SetDuelTarget(AActor* Target) { DuelTarget = Target; }
+	bool CanTraceDuelTarget(const AActor* Target) const { return DuelTarget.IsExplicitlyNull() || DuelTarget.Get() == Target; }
+
 	/** Shared by the heavy contact and the low-health HUD hint. */
 	static bool IsExecutionTarget(const AActor* Target);
 	/** Consumed by the match after same-frame deaths and attack cancellation. */
@@ -328,6 +332,7 @@ private:
 	bool bDrawDebugWeaponTrace = false;
 
 	TSet<TWeakObjectPtr<AActor>> HitActorsThisAttack;
+	TWeakObjectPtr<AActor> DuelTarget;
 	TWeakObjectPtr<AActor> PendingCounterTarget;
 	bool bPendingEvadeCounter = false;
 	int32 ConfirmedExecution = 0;

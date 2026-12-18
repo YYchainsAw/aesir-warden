@@ -20,6 +20,8 @@
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
@@ -908,6 +910,60 @@ private:
 		return true;
 	}
 
+	bool FightGuard(APlayerController* PC)
+	{
+		const double Now = World->GetTimeSeconds();
+		if (Now - GuardQueuedAt > 32.0) return Finish(TEXT("Timed out fighting the second guard."));
+		const auto* Enemy = Tutorial->GetChallengeOpponent();
+		if (!IsValid(Enemy)) return true;
+		const auto* HP = Enemy->FindComponentByClass<UAesirHealthComponent>();
+		const auto* HeroHP = Player->FindComponentByClass<UAesirHealthComponent>();
+		auto* Hero = Cast<AAesirPlayerCharacter>(Player.Get());
+		if (!Hero || !HP || !HeroHP || Enemy == Boss.Get()) return Finish(TEXT("Invalid challenge participants."));
+		if (HP->IsDead()) return true;
+		const FVector Offset = Enemy->GetActorLocation() - Hero->GetActorLocation();
+		PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(), FRotator(-8.0, Offset.Rotation().Yaw, 0.0), World->GetDeltaSeconds(), 8.f));
+		if (GuardStartingHP < 0.f)
+		{
+			GuardStartingHP = HP->GetCurrentHealth();
+			HeroStartingHP = HeroHP->GetCurrentHealth();
+			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_START enemy=%.1f player=%.1f"), GuardStartingHP, HeroStartingHP);
+		}
+		// Wait for a real incoming hit. Attack only through normal player inputs.
+		if (HeroHP->GetCurrentHealth() >= HeroStartingHP)
+		{
+			if (Now - GuardQueuedAt > 6.0 && !bCapturedApproach)
+			{
+				bCapturedApproach = true;
+				FScreenshotRequest::RequestScreenshot(TEXT("GuardApproach"), true, false);
+				UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_APPROACH offset=%s mode=%d attacking=%d stunned=%d"),
+					*Offset.ToCompactString(), int32(Enemy->GetCharacterMovement()->MovementMode),
+					Enemy->IsAttacking(), Enemy->IsStunned());
+			}
+			return true;
+		}
+		if (GuardHitAt < 0.0)
+		{
+			GuardHitAt = Now;
+			FScreenshotRequest::RequestScreenshot(TEXT("GuardAttack"), true, false);
+		}
+		if (Offset.Size2D() > 140.0) Hero->AddMovementInput(Offset.GetSafeNormal2D());
+		if (!bHitGuard && HP->GetCurrentHealth() < GuardStartingHP && GuardSwings > 0)
+		{
+			bHitGuard = true;
+			FScreenshotRequest::RequestScreenshot(TEXT("GuardFight"), true, false);
+			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_HIT enemy=%.1f player=%.1f"),
+				HP->GetCurrentHealth(), HeroHP->GetCurrentHealth());
+		}
+		if (Now - GuardHitAt >= 0.5 && Now >= NextSwing && Offset.Size2D() < 185.0)
+		{
+			Hero->DoLightAttack();
+			++GuardSwings;
+			NextSwing = Now + 0.38;
+		}
+		return true;
+	}
+
 	bool Tick(float)
 	{
 		const double Now = FPlatformTime::Seconds();
@@ -1232,6 +1288,8 @@ private:
 					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::K, IE_Released, 0));
 					if (!bSkipPressed) { return Finish(TEXT("The lesson ended without the skip shortcut.")); }
 				}
+				if (bGuardProbe && (!bHitGuard || !HasRecovered() || Tutorial->GetChallengeOpponent()))
+					return Finish(TEXT("Guard duel did not complete and restore the player."));
 				if (bCheckpoints && (!bRetriedLesson || !bTutorialDamageApplied || !HasRecovered()))
 				{
 					return Finish(TEXT("Defeating the practice opponent did not restore HP and guard pressure."));
@@ -1247,6 +1305,26 @@ private:
 				if (!SetCheckpoint(CliffFloor)) { return Finish(TEXT("Could not stream the cliff checkpoint.")); }
 				Stage = EStage::CliffStreaming;
 				return true;
+			}
+			if (bGuardProbe && bGuardReleased && !Tutorial->IsGuardChallengeQueued()) return FightGuard(Controller);
+			if (bGuardProbe && Tutorial->IsActive())
+			{
+				const FKey Key = Tutorial->GetGuardChallengeKey();
+				if (GuardQueuedAt < 0.0)
+				{
+					GuardQueuedAt = World->GetTimeSeconds();
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Pressed, 0));
+					return true;
+				}
+				if (!bGuardReleased)
+				{
+					if (!Tutorial->IsGuardChallengeQueued())
+						return World->GetTimeSeconds() - GuardQueuedAt < 1.0 ? true : Finish(TEXT("Guard key was ignored."));
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Released, 0));
+					bGuardReleased = true;
+					FScreenshotRequest::RequestScreenshot(TEXT("GuardQueued"), true, false);
+				}
+				if (World->GetTimeSeconds() - GuardQueuedAt < 0.75) return true;
 			}
 			if (bCheckpoints && bFromBeginning && bTutorialDamageApplied && !bSkipPressed)
 			{
@@ -1273,6 +1351,23 @@ private:
 					ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable))
 				{
 					return Finish(TEXT("The tutorial did not activate its own damageable opponent."));
+				}
+				if (bGuardProbe)
+				{
+					// Walk up to the trainer and defeat both rounds through player input.
+					const double PracticeTime = World->GetTimeSeconds();
+					if (PracticeTime - GuardQueuedAt > 16.0) return Finish(TEXT("Could not defeat the trainer with light attacks."));
+					auto* Hero = CastChecked<AAesirPlayerCharacter>(Player.Get());
+					const FVector Delta = Opponent->GetActorLocation() - Hero->GetActorLocation();
+					Controller->SetControlRotation(FMath::RInterpTo(Controller->GetControlRotation(),
+						FRotator(-8.0, Delta.Rotation().Yaw, 0.0), World->GetDeltaSeconds(), 6.f));
+					if (Delta.Size2D() > 145.0) Hero->AddMovementInput(Delta.GetSafeNormal2D());
+					if (Delta.Size2D() < 185.0 && PracticeTime >= NextSwing)
+					{
+						Hero->DoLightAttack();
+						NextSwing = PracticeTime + 0.38;
+					}
+					return true;
 				}
 				if (!bTutorialHitApplied)
 				{
@@ -1446,6 +1541,11 @@ private:
 	bool bPracticeCaptured = false;
 	bool bRehearsePressed = false;
 	bool bSkipPressed = false;
+	const bool bGuardProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuardProbe"));
+	double GuardQueuedAt = -1.0, GuardHitAt = -1.0, NextSwing = 0.0;
+	float GuardStartingHP = -1.f, HeroStartingHP = -1.f;
+	int32 GuardSwings = 0;
+	bool bGuardReleased = false, bHitGuard = false, bCapturedApproach = false;
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
 	int32 IntroTicks = 0;

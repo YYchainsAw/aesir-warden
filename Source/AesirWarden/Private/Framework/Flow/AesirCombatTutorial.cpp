@@ -170,6 +170,8 @@ void AAesirCombatTutorial::UnbindLesson()
 	}
 	if (AAesirEnemyCharacter* Enemy = Opponent.Get())
 	{
+		if (auto* Combat = Enemy->FindComponentByClass<UAesirCombatComponent>())
+			Combat->SetDuelTarget(nullptr);
 		if (UAesirHealthComponent* Health = Enemy->FindComponentByClass<UAesirHealthComponent>())
 		{
 			Health->OnHealthChanged.RemoveAll(this);
@@ -247,6 +249,11 @@ bool AAesirCombatTutorial::ConfigureOpponent(AAesirEnemyCharacter* Enemy)
 	UCharacterMovementComponent* Movement = Enemy->GetCharacterMovement();
 	Movement->StopMovementImmediately();
 	Movement->bRunPhysicsWithNoController = true;
+	// A pawn spawned without an AI controller may have skipped its initial movement mode.
+	if (Movement->MovementMode == MOVE_None)
+	{
+		Movement->SetDefaultMovementMode();
+	}
 	Movement->bUseControllerDesiredRotation = false;
 	Movement->bOrientRotationToMovement = false;
 	Movement->MaxWalkSpeed = Challenge == EChallenge::Fighting ? OpponentWalkSpeed * 1.4f : OpponentWalkSpeed;
@@ -320,6 +327,9 @@ void AAesirCombatTutorial::StartLesson(AAesirPlayerCharacter& Player)
 
 	ReleaseOpponentProtection();
 	LessonPlayer = &Player;
+	// Alice follows the player through this arena and must survive to open the drop gate.
+	if (auto* Combat = Opponent->FindComponentByClass<UAesirCombatComponent>())
+		Combat->SetDuelTarget(&Player);
 	if (UAbilitySystemComponent* ASC = Player.GetAbilitySystemComponent())
 	{
 		ASC->GenericGameplayEventCallbacks.FindOrAdd(AesirGameplayTags::Event_Player_Guard_Blocked)
@@ -475,7 +485,10 @@ void AAesirCombatTutorial::Tick(float DeltaSeconds)
 		return;
 	}
 
-	const bool bInArena = FVector::DistSquared(LessonPlayer->GetActorLocation(), OpponentHome) <= FMath::Square(OpponentLeashRadius);
+	// The entry trigger reaches beyond the opponent's leash. Accept the
+	// displayed shortcuts immediately, without extending its chase radius.
+	const bool bInArena = EntryTrigger->IsOverlappingComponent(LessonPlayer->GetCapsuleComponent()) ||
+		FVector::DistSquared(LessonPlayer->GetActorLocation(), OpponentHome) <= FMath::Square(OpponentLeashRadius);
 	if (UpdateShortcuts(bInArena)) return;
 	if (!bPracticedDefense && HealthAtSwingStart > 0.0f)
 	{
@@ -513,7 +526,13 @@ void AAesirCombatTutorial::UpdateOpponent(float DeltaSeconds)
 	const FRotator Facing = FMath::RInterpConstantTo(Enemy->GetActorRotation(), Direction.Rotation(), DeltaSeconds, 300.0f);
 	Enemy->SetActorRotation(Facing);
 
-	if (!bPlayerInArena || Distance > AttackRange)
+	// The placed fighter and the player can have differently scaled capsules.
+	// Measure height from their feet, and allow room for contact between capsules.
+	const UCapsuleComponent* Body = Enemy->GetCapsuleComponent();
+	const UCapsuleComponent* Hero = LessonPlayer->GetCapsuleComponent();
+	const double Reach = FMath::Max<double>(AttackRange, Body->GetScaledCapsuleRadius() + Hero->GetScaledCapsuleRadius() + 12.f);
+	const double FeetDelta = From.Z - Body->GetScaledCapsuleHalfHeight() - (PlayerLocation.Z - Hero->GetScaledCapsuleHalfHeight());
+	if (!bPlayerInArena || Distance > Reach)
 	{
 		Enemy->AddMovementInput(Direction);
 		return;
@@ -522,7 +541,7 @@ void AAesirCombatTutorial::UpdateOpponent(float DeltaSeconds)
 	const bool bGuard = Challenge == EChallenge::Fighting;
 	if ((bGuard || bLandedHit) && GetWorld()->GetTimeSeconds() >= NextAttackAt &&
 		FVector::DotProduct(Facing.Vector(), Direction) > 0.9 &&
-		FMath::Abs(PlayerLocation.Z - From.Z) < 100.0 && Enemy->TryAttack())
+		FMath::Abs(FeetDelta) < 100.0 && Enemy->TryAttack())
 	{
 		Enemy->GetCharacterMovement()->StopMovementImmediately();
 		NextAttackAt = GetWorld()->GetTimeSeconds() + (bGuard ? GuardInterval : AttackInterval);
@@ -715,7 +734,9 @@ void AAesirCombatTutorial::SpawnGuard()
 	const FTransform SpawnTransform(Facing, OpponentHome, First->GetActorScale3D());
 	// Reuse the class, not the dead actor's ASC, status tags or delegates.
 	auto* Guard = GetWorld()->SpawnActorDeferred<AAesirEnemyCharacter>(
-		First->GetClass(), SpawnTransform, this, nullptr, ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding);
+		First->GetClass(), SpawnTransform, this, nullptr,
+		ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButDontSpawnIfColliding,
+		ESpawnActorScaleMethod::OverrideRootScale);
 	if (Guard)
 	{
 		Guard->AutoPossessAI = EAutoPossessAI::Disabled;
@@ -734,8 +755,10 @@ void AAesirCombatTutorial::SpawnGuard()
 		return;
 	}
 	StartLesson(*Player);
-	UE_LOG(LogAesirWarden, Display, TEXT("GUARD_CHALLENGE_START hp=%.1f distance=%.1f"),
-		Guard->GetGASHealth(), Guard->GetDistanceTo(Player));
+	UE_LOG(LogAesirWarden, Display, TEXT("GUARD_CHALLENGE_START hp=%.1f distance=%.1f mode=%d scale=%.2f radius=%.1f halfHeight=%.1f"),
+		Guard->GetGASHealth(), Guard->GetDistanceTo(Player), int32(Guard->GetCharacterMovement()->MovementMode),
+		Guard->GetActorScale3D().Z, Guard->GetCapsuleComponent()->GetScaledCapsuleRadius(),
+		Guard->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
 }
 
 void AAesirCombatTutorial::FinishLesson(bool bSkipped)

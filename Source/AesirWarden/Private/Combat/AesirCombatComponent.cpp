@@ -275,7 +275,7 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 			AActor* HitActor = HitResult.GetActor();
 
 			// A nearby follower must not receive a player hit or trigger impact feedback.
-			if (!IsValid(HitActor) || (bPlayerAttack && HitActor->IsA<AAesirCompanionCharacter>()))
+			if (!IsValid(HitActor) || !CanTraceDuelTarget(HitActor) || (bPlayerAttack && HitActor->IsA<AAesirCompanionCharacter>()))
 			{
 				continue;
 			}
