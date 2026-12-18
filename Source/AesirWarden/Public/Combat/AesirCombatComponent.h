@@ -75,6 +75,10 @@ public:
 	UAnimMontage* PlayConfirmedExecution(int32& OutVariant);
 	void TryLightAttack();
 	void TryHeavyAttack();
+	UAnimMontage* GetPlayerMove(FName Name) const;
+	bool IsPlayerMove(FName Name) const { return ActiveAttackVariant && ActiveAttackVariant == GetPlayerMove(Name); }
+	bool GetBladeFocusPoint(FVector& OutPoint) const;
+	void SetPlayerChargeFX(bool bActive);
 	const UAnimMontage* GetAttackOpener(EAesirAttackType Type) const;
 	bool TryAttackVariant(EAesirAttackType Type, UAnimMontage* Montage);
 	void TryGapCloserSkill();
@@ -135,6 +139,16 @@ private:
 	static bool IsInExecutionRange(float Health, float MaxHealth);
 	UAnimInstance* GetOwnerAnimInstance() const;
 	UAnimMontage* GetCurrentMontage() const;
+	void BuildPlayerMoves();
+	UAnimMontage* SelectPlayerMove(EAesirAttackType Type, int32 Index) const;
+	void ConfigurePlayerMove(UAnimMontage* Montage);
+
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UAnimMontage>> PlayerMoves;
+	float StrikeScale = 1.f;
+	bool bSecondStrikePending = false;
+	bool bFireStrike = false;
+
 	void TryComboAttack(EAesirAttackType RequestedType);
 	void PlayAttack(EAesirAttackType AttackType, int32 ComboIndex, UAnimMontage* Variant = nullptr);
 
