@@ -65,6 +65,14 @@ class AESIRWARDEN_API UAesirCombatComponent : public UActorComponent
 public:
 	UAesirCombatComponent();
 
+	/** Restrict weapon sweeps to the participant during a training duel. */
+	void SetDuelTarget(AActor* Target) { DuelTarget = Target; }
+	bool CanTraceDuelTarget(const AActor* Target) const { return DuelTarget.IsExplicitlyNull() || DuelTarget.Get() == Target; }
+
+	/** Shared by the heavy contact and the low-health HUD hint. */
+	static bool IsExecutionTarget(const AActor* Target);
+	/** Consumed by the match after same-frame deaths and attack cancellation. */
+	UAnimMontage* PlayConfirmedExecution(int32& OutVariant);
 	void TryLightAttack();
 	void TryHeavyAttack();
 	void TryGapCloserSkill();
@@ -117,8 +125,12 @@ private:
 	friend class FAesirCrossComboAndBufferTTLTest;
 	friend class FAesirHeavyOpenerBufferTest;
 	friend class FAesirRecoveryCancelGatingTest;
+	friend class FAesirGuardCounterTest;
+	friend class FAesirPerfectEvadeTest;
+	friend class FAesirExecutionTest;
 #endif
 
+	static bool IsInExecutionRange(float Health, float MaxHealth);
 	UAnimInstance* GetOwnerAnimInstance() const;
 	UAnimMontage* GetCurrentMontage() const;
 	void TryComboAttack(EAesirAttackType RequestedType);
@@ -160,6 +172,11 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Combo",
 		meta = (ClampMin = "0.05", ClampMax = "0.60"))
 	float ComboInputBufferDuration = 0.25f;
+
+	/** Montage seconds, so a heavy hit stop does not consume the follow-up buffer. */
+	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Combo",
+		meta = (ClampMin = "0.05", ClampMax = "0.60"))
+	float HeavyOpenerBufferSeconds = 0.40f;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Combat|Combo",
 		meta = (ClampMin = "0.0", ClampMax = "0.30"))
@@ -315,6 +332,10 @@ private:
 	bool bDrawDebugWeaponTrace = false;
 
 	TSet<TWeakObjectPtr<AActor>> HitActorsThisAttack;
+	TWeakObjectPtr<AActor> DuelTarget;
+	TWeakObjectPtr<AActor> PendingCounterTarget;
+	bool bPendingEvadeCounter = false;
+	int32 ConfirmedExecution = 0;
 
 	FVector PreviousTraceStart = FVector::ZeroVector;
 	FVector PreviousTraceEnd = FVector::ZeroVector;
@@ -325,6 +346,7 @@ private:
 	double BufferedAttackExpireTime = -1.0;
 	float BufferedOpenerEndPosition = -1.0f;
 	bool bAttackInputBuffered = false;
+	bool bFollowUpPendingTraceEnd = false;
 	bool bComboWindowOpen = false;
 	bool bHasCompletedAttackWindowThisStep = false;
 	double AttackWindowEndedTime = -1.0;

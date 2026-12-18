@@ -69,6 +69,9 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aesir|Level Flow|Streaming")
 	TObjectPtr<UWorldPartitionStreamingSourceComponent> StartupStreamingSource;
 
+	/** Suppress combat prompts during a terminal execution before entering Results. */
+	void HideGameplayHUD();
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -162,7 +165,6 @@ private:
 	void ReleaseRetryCheckpoint();
 	bool IsStartupStreamingReady() const;
 	void PresentMainMenu();
-	void HideGameplayHUD();
 	void RestoreGameplayHUD();
 	bool RefreshPlayerReferences();
 	void SetFlowState(EAesirLevelFlowState NewState);

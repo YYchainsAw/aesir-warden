@@ -114,6 +114,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Input")
 	void DoLightAttack();
 
+	/** A weapon trace reached the player during the opening dodge frames. */
+	bool HasEvadeCounterWindow() const;
+	bool TryOpenEvadeCounter(AActor* Attacker);
+	AActor* ConsumeEvadeCounter();
+
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Input")
 	void DoHeavyAttack();
 
@@ -142,6 +147,9 @@ protected:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAesirHitReactDirectionalSelectionTest;
+	friend class FAesirBufferedEvadeDirectionTest;
+	friend class FAesirGuardCounterTest;
+	friend class FAesirPerfectEvadeTest;
 #endif
 
 	enum class EAesirBufferedPlayerAction : uint8
@@ -171,6 +179,7 @@ private:
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
 	void HandleEvadeInput();
+	void RequestEvade(EAesirEvadeDirection Direction);
 	EAesirEvadeDirection DetermineEvadeDirection() const;
 	bool TryPlayEvadeMontage(
 		const TMap<EAesirEvadeDirection, TObjectPtr<UAnimMontage>>& MontageMap,
@@ -195,6 +204,7 @@ private:
 	void HandleBlockingTagChanged(FGameplayTag Tag, int32 NewCount);
 	void EndPerfectGuardWindow();
 	void HandlePerfectGuardEvent(const FGameplayEventData* Payload);
+	void BindGuardCounterEvents();
 	void EndGuardCounterWindow();
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Abilities|Initialization")
@@ -211,7 +221,7 @@ private:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Abilities|Guard Counter",
 		meta = (AllowPrivateAccess = "true"))
-	bool bEnableGuardCounter = false;
+	bool bEnableGuardCounter = true;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Abilities|Guard Counter",
 		meta = (ClampMin = "0.1", ClampMax = "2.0"))
@@ -455,11 +465,13 @@ private:
 	FTimerHandle HitStunTimerHandle;
 	FTimerHandle PerfectGuardWindowTimerHandle;
 	FTimerHandle GuardCounterWindowTimerHandle;
+	double GuardCounterDeadline = -1.0;
 	TWeakObjectPtr<AActor> GuardCounterTarget;
 	bool bIsHitStunned = false;
 
 	EAesirBufferedPlayerAction BufferedPlayerAction = EAesirBufferedPlayerAction::None;
 	double BufferedPlayerActionExpireTime = -1.0;
+	EAesirEvadeDirection BufferedEvadeDirection = EAesirEvadeDirection::Backward;
 	bool bGuardInputHeld = false;
 
 	UPROPERTY(Transient)
@@ -472,6 +484,13 @@ private:
 
 	EAesirEvadeDirection ActiveEvadeDirection =
 		EAesirEvadeDirection::Backward;
+
+	static constexpr float PerfectEvadeDuration = 0.16f;
+	static constexpr float EvadeCounterDuration = 1.0f;
+	double FallbackEvadeDeadline = -1.0;
+	double PerfectEvadeDeadline = -1.0;
+	double EvadeCounterDeadline = -1.0;
+	TWeakObjectPtr<AActor> EvadeCounterTarget;
 
 	double LastEvadeInputTime = -1.0;
 

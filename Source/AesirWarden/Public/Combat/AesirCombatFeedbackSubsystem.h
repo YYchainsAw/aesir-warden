@@ -22,7 +22,9 @@ enum class EAesirCombatImpactType : uint8
 	GuardBroken,
 	PoiseBroken,
 	CompanionBasicHit,
-	CompanionExplosionHit
+	CompanionExplosionHit,
+	PerfectEvade,
+	Execution
 };
 
 USTRUCT(BlueprintType)
@@ -73,6 +75,9 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "CameraShake")
 	float Frequency = 34.0f;
+
+	UPROPERTY(EditAnywhere, Category = "CameraShake")
+	float FOVPull = 0.0f;
 
 protected:
 	virtual void GetShakePatternInfoImpl(FCameraShakeInfo& OutInfo) const override;
@@ -131,6 +136,7 @@ public:
 	virtual void Deinitialize() override;
 
 	void TriggerCombatImpact(const FAesirCombatImpactEvent& Event);
+	void TriggerExecutionContact(AActor* Player, AActor* Target, const FVector& Location);
 	void TriggerPoiseBreakFeedback(AActor* BrokenActor, AActor* Instigator);
 	void ClearActorHitStop(AActor* Actor);
 

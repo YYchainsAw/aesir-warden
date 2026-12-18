@@ -2,6 +2,7 @@
 
 #include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "AbilitySystemBlueprintLibrary.h"
@@ -15,6 +16,9 @@
 #include "Combat/AesirPoiseComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Animation/AnimSequence.h"
+#include "Engine/SkeletalMesh.h"
+#include "Misc/PackageName.h"
 #include "Combat/AesirCombatStateComponent.h"
 #include "Components/MeshComponent.h"
 #include "DrawDebugHelpers.h"
@@ -30,7 +34,6 @@
 namespace
 {
 	const FName ComboWindowName(TEXT("ComboWindow"));
-	constexpr float HeavyOpenerBufferSeconds = 0.40f;
 	const FName AttackWindowName(TEXT("AttackWindow"));
 	const FName AttackTelegraphName(TEXT("AttackTelegraph"));
 
@@ -272,7 +275,7 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 			AActor* HitActor = HitResult.GetActor();
 
 			// A nearby follower must not receive a player hit or trigger impact feedback.
-			if (!IsValid(HitActor) || (bPlayerAttack && HitActor->IsA<AAesirCompanionCharacter>()))
+			if (!IsValid(HitActor) || !CanTraceDuelTarget(HitActor) || (bPlayerAttack && HitActor->IsA<AAesirCompanionCharacter>()))
 			{
 				continue;
 			}
@@ -352,6 +355,62 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 	}
 }
 
+bool UAesirCombatComponent::IsInExecutionRange(float Health, float MaxHealth)
+{
+	return Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.15f;
+}
+
+bool UAesirCombatComponent::IsExecutionTarget(const AActor* Target)
+{
+	const UWorld* World = IsValid(Target) ? Target->GetWorld() : nullptr;
+	const auto* Mode = World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (!Mode || Mode->GetMatchResult() != EAesirMatchResult::None || Mode->GetMatchBoss() != Target)
+		return false;
+
+	const UAbilitySystemComponent* ASC = Target->FindComponentByClass<UAbilitySystemComponent>();
+	const auto* Stats = ASC ? ASC->GetSet<UAesirAttributeSet>() : nullptr;
+	return Stats && IsInExecutionRange(Stats->GetHealth(), Stats->GetMaxHealth());
+}
+
+UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution(int32& OutVariant)
+{
+	OutVariant = 0;
+	if (ConfirmedExecution == 0)
+		return nullptr;
+	const int32 Preferred = ConfirmedExecution;
+	ConfirmedExecution = 0;
+	UAnimInstance* Anim = GetOwnerAnimInstance();
+	const auto* Character = Cast<ACharacter>(GetOwner());
+	const USkeletalMesh* Mesh = Character && Character->GetMesh() ? Character->GetMesh()->GetSkeletalMeshAsset() : nullptr;
+	if (!Anim || !Mesh)
+		return nullptr;
+
+	for (const int32 Variant : {Preferred, 3 - Preferred})
+	{
+		const FString Asset = FString::Printf(TEXT("AS_SSH_Execution_%02d"), Variant);
+		const FString Package = TEXT("/Game/Aesir/Animations/Player/Combat/Attack/") + Asset;
+		if (!FPackageName::DoesPackageExist(Package))
+			continue;
+		UAnimSequence* Sequence = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset));
+		if (!Sequence || !Sequence->GetSkeleton() || Sequence->GetSkeleton() != Mesh->GetSkeleton() ||
+			Sequence->GetPlayLength() <= 0.f)
+			continue;
+
+		// Use the same full-body slot as AM_Player_Attack_A/B. Only a real,
+		// lethal weapon trace can get here, so the sequence requires no damage notify.
+		if (UAnimMontage* Montage = Anim->PlaySlotAnimationAsDynamicMontage(
+			Sequence, TEXT("DefaultSlot"), 0.10f, 0.16f))
+		{
+			OutVariant = Variant;
+			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_ANIM sequence=%s duration=%.3f"),
+				*Asset, Montage->GetPlayLength());
+			return Montage;
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_FALLBACK reason=no_compatible_sequence"));
+	return nullptr;
+}
+
 bool UAesirCombatComponent::TryApplyGameplayDamage(
 	AActor* TargetActor,
 	float Damage,
@@ -362,6 +421,11 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	bool& bOutHitNegated)
 {
 	bOutHitNegated = false;
+	const bool bCounterContact = PendingCounterTarget.IsValid() &&
+		PendingCounterTarget.Get() == TargetActor;
+	const bool bEvadeCounter = bCounterContact && bPendingEvadeCounter;
+	if (bCounterContact)
+		PendingCounterTarget.Reset();
 	if (const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
 		Mode && Mode->GetMatchResult() != EAesirMatchResult::None) return true;
 
@@ -376,6 +440,12 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		AesirGameplayTags::State_Invulnerable))
 	{
 		bOutHitNegated = true;
+		if (auto* Player = Cast<AAesirPlayerCharacter>(TargetActor);
+			Player && Damage > 0.0f && Player->TryOpenEvadeCounter(GetOwner()))
+		{
+			EmitCombatImpactFeedback(EAesirCombatImpactType::PerfectEvade,
+				TargetActor, ImpactLocation, ImpactNormal, 0.0f);
+		}
 		UE_LOG(LogTemp, Display,
 			TEXT("GAS damage ignored: target=%s state.invulnerable"),
 			*GetNameSafe(TargetActor));
@@ -472,6 +542,23 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		return true;
 	}
 
+	// The standard opener supplies the real contact frame. Replace its damage
+	// for the original attacker only, without depending on a CounterImpact notify.
+	if (bCounterContact && !bIsBlocking && CoreAttributes && CoreAttributes->GetHealth() > 0.0f)
+	{
+		const float Before = CoreAttributes->GetHealth();
+		if (ApplyGuardCounterHit(TargetActor, FMath::Max(HeavyAttackDamage, LightAttackDamage * 2.0f)))
+		{
+			if (CoreAttributes->GetHealth() < Before)
+			{
+				UE_LOG(LogTemp, Display, TEXT("%s target=%s health=%.1f->%.1f"),
+					bEvadeCounter ? TEXT("PLAYER_EVADE_COUNTER_HIT") : TEXT("PLAYER_GUARD_COUNTER_HIT"),
+					*GetNameSafe(TargetActor), Before, CoreAttributes->GetHealth());
+			}
+			return true;
+		}
+	}
+
 	float ResolvedGuardPressure = FMath::Max(
 		GuardPressure,
 		0.0f);
@@ -518,6 +605,14 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 
 	if (!Spec.Data.IsValid())
 		return true;
+
+	// A finisher is still one real heavy weapon contact, subject to guard,
+	// dodge and the normal damage effect. Never write the boss health directly.
+	const bool bExecution = CurrentAttackType == EAesirAttackType::Heavy && Damage > 0.0f &&
+		!bIsBlocking && CoreAttributes && Cast<AAesirPlayerCharacter>(GetOwner()) &&
+		IsExecutionTarget(TargetActor);
+	if (bExecution)
+		Damage = FMath::Max(Damage, CoreAttributes->GetHealth());
 
 	Spec.Data->SetSetByCallerMagnitude(
 		AesirGameplayTags::Data_Damage,
@@ -596,6 +691,14 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 				ImpactNormal,
 				FMath::Max(HealthBefore - HealthAfter, 0.0f));
 		}
+		else if (bExecution && HealthAfter <= 0.0f)
+		{
+			ConfirmedExecution = HealthBefore <= CoreAttributes->GetMaxHealth() * 0.125f ? 2 : 1;
+			EmitCombatImpactFeedback(EAesirCombatImpactType::Execution,
+				TargetActor, ImpactLocation, ImpactNormal, HealthBefore);
+			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_HIT target=%s health=%.1f->0"),
+				*GetNameSafe(TargetActor), HealthBefore);
+		}
 		else if (HealthAfter < HealthBefore)
 		{
 			const EAesirCombatImpactType HitImpact =
@@ -662,6 +765,9 @@ void UAesirCombatComponent::TryComboAttack(EAesirAttackType RequestedType)
 		return;
 	}
 
+	if (bFollowUpPendingTraceEnd && !bComboWindowOpen)
+		return;
+
 	BufferedAttackType = RequestedType;
 	bAttackInputBuffered = true;
 
@@ -710,6 +816,7 @@ bool UAesirCombatComponent::CanCancelRecovery() const
 
 void UAesirCombatComponent::ClearBufferedAttack()
 {
+	bFollowUpPendingTraceEnd = false;
 	bAttackInputBuffered = false;
 	BufferedAttackType = EAesirAttackType::None;
 	BufferedAttackExpireTime = -1.0;
@@ -718,6 +825,7 @@ void UAesirCombatComponent::ClearBufferedAttack()
 
 void UAesirCombatComponent::CancelAttack(float BlendOutTime)
 {
+	PendingCounterTarget.Reset();
 	if (UAnimInstance* AnimInstance = GetOwnerAnimInstance())
 	{
 		if (UAnimMontage* CurrentMontage = GetCurrentMontage();
@@ -1022,6 +1130,25 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 		return;
 	}
 
+	PendingCounterTarget.Reset();
+	if (AttackType == EAesirAttackType::Light && ComboIndex == 0)
+	{
+		AAesirPlayerCharacter* Player = Cast<AAesirPlayerCharacter>(GetOwner());
+		AActor* Target = Player ? Player->ConsumeEvadeCounter() : nullptr;
+		bPendingEvadeCounter = false;
+		if (Target)
+		{
+			PendingCounterTarget = Target;
+			bPendingEvadeCounter = true;
+			UE_LOG(LogTemp, Display, TEXT("PLAYER_EVADE_COUNTER_START target=%s"), *GetNameSafe(Target));
+		}
+		else if (Player && Player->HasGuardCounterWindow() && Player->TryConsumeGuardCounter(Target))
+		{
+			PendingCounterTarget = Target;
+			UE_LOG(LogTemp, Display, TEXT("PLAYER_GUARD_COUNTER_START target=%s"), *GetNameSafe(Target));
+		}
+	}
+
 	BeginAttackTelegraph(AttackType);
 	
 	if (!bWasAttacking)
@@ -1058,6 +1185,16 @@ void UAesirCombatComponent::AdvanceCombo()
 		World->GetTimeSeconds() > BufferedAttackExpireTime)
 	{
 		ClearBufferedAttack();
+		return;
+	}
+
+	// Commit a fresh player input at the combo edge, but never cut the damage trace
+	// short. A subsequent defensive input can still replace it before recovery.
+	if (bAllowCrossTypeComboBranching && IsDamageWindowActive())
+	{
+		bFollowUpPendingTraceEnd = true;
+		BufferedAttackExpireTime = -1.0;
+		BufferedOpenerEndPosition = -1.0f;
 		return;
 	}
 
@@ -1176,6 +1313,10 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 		{
 			OnRecoveryCancelWindowOpened.Broadcast();
 		}
+		if (bFollowUpPendingTraceEnd)
+		{
+			AdvanceCombo();
+		}
 		return;
 	}
 
@@ -1185,7 +1326,8 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 	}
 
 	bComboWindowOpen = false;
-	ClearBufferedAttack();
+	if (!bFollowUpPendingTraceEnd)
+		ClearBufferedAttack();
 }
 
 void UAesirCombatComponent::HandleMontageEnded(
@@ -1204,6 +1346,7 @@ void UAesirCombatComponent::ResetCombo()
 
 	EndAttackTelegraph();
 	EndAttackTrace();
+	PendingCounterTarget.Reset();
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(RecoveryCancelTimerHandle);

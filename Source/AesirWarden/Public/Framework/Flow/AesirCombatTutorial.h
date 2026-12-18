@@ -36,6 +36,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Aesir|Combat Tutorial")
 	bool IsActive() const { return !bComplete && LessonPlayer.IsValid() && Opponent.IsValid(); }
 
+	FKey GetGuardChallengeKey() const { return ChallengeKey; }
+	bool IsGuardChallengeQueued() const { return Challenge == EChallenge::Queued; }
+	AAesirEnemyCharacter* GetChallengeOpponent() const;
+
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Combat Tutorial")
 	FAesirCombatTutorialCompleted OnTutorialCompleted;
 
@@ -53,6 +57,10 @@ private:
 	void UpdateVolumes();
 	void CheckForPlayer();
 	bool PrepareOpponent();
+	enum class EChallenge : uint8 { Off, Queued, Incoming, Fighting };
+	bool ConfigureOpponent(AAesirEnemyCharacter* Enemy);
+	void SpawnGuard();
+	float GetRoundHealth() const;
 	void ReleaseOpponentProtection();
 	void StartLesson(AAesirPlayerCharacter& Player);
 	void UnbindLesson();
@@ -124,6 +132,10 @@ private:
 	FVector OpponentHome = FVector::ZeroVector;
 	FKey RetryKey;
 	FKey SkipKey;
+	FKey ChallengeKey;
+	EChallenge Challenge = EChallenge::Off;
+	double GuardArrivalAt = 0.0;
+	bool bChallengeKeyHeld = false;
 	bool bWaitForRelease = true;
 	double NextAttackAt = 0.0;
 	double NextTipAt = 0.0;
