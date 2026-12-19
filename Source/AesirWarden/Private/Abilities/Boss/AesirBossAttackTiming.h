@@ -8,10 +8,21 @@ class UAnimSequence;
 
 namespace AesirBossAttackTiming
 {
-	inline constexpr float ReversalWindowStart = 0.47f;
-	inline constexpr float ReversalWindowEnd = 0.66f;
-	inline constexpr float CleaveWindowStart = 0.77f;
-	inline constexpr float CleaveWindowEnd = 0.99f;
+	struct FContact
+	{
+		float Start;
+		float End;
+	};
+
+	struct FBladeMove
+	{
+		const TCHAR* Clip;
+		TConstArrayView<FContact> Contacts;
+		bool bCombatFolder = false;
+	};
+
+	const FBladeMove* SelectBladeMove(EAesirBossAction Action, bool bPhaseTwo, bool bFollow, bool bAlternate = false);
+	UAnimSequence* LoadBladeSequence(const FBladeMove& Move);
 	inline constexpr float ComboPause = 0.35f;
 	inline constexpr float ComboCooldown = 7.0f;
 	inline constexpr float PhaseLockLead = 0.28f;
@@ -49,8 +60,8 @@ namespace AesirBossAttackTiming
 		return bPhaseTwo && Now >= ReadyAt && Distance <= 330.0f && Facing >= 0.5f;
 	}
 
-	// Single-swing phase-two clips retain the original attack's slot and damage notify.
-	UAnimMontage* BladeMontage(const UAnimMontage& Opener, UAnimSequence* Sequence, float Start, float End);
+	UAnimMontage* BladeMontage(const UAnimMontage& Opener, UAnimSequence* Sequence, TConstArrayView<FContact> Contacts);
+	bool IsReturnWindup(const UAnimMontage& Montage, float Position, float Lead);
 	float ReversalStart(const UAnimMontage& Montage);
 	float LastWindowEnd(const UAnimMontage& Montage);
 	float FirstWindowPosition(const UAnimMontage& Montage);

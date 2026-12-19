@@ -5,6 +5,7 @@
 #include "Animation/AnimSequence.h"
 #include "Misc/PackageName.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
+#include "AI/Boss/AesirBossActionComponent.h"
 #include "Misc/AutomationTest.h"
 #include "Combat/AesirPoiseComponent.h"
 #include "Engine/Engine.h"
@@ -80,25 +81,78 @@ bool FAesirBossBladeTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("Reversal skips at least the first window"),
 				ReversalStart(*Opener) > FirstWindowPosition(*Opener));
 
-		const FString Asset = bLight ? TEXT("AS_Boss_Reversal") : TEXT("AS_Boss_Cleave");
-		const FString Package = Root + TEXT("Attack/") + Asset;
-		const bool bInstalled = FPackageName::DoesPackageExist(Package);
-		const FString Fallback = bLight ? TEXT("A_GreatSwordCombatAnimationV1_AttackCombo1_IP")
-			: TEXT("A_GreatSwordCombatAnimationV1_AttackCombo8_IP");
-		const FString ClipName = bInstalled ? Asset : Fallback;
-		const FString SequencePath = Root + TEXT("Attack/") + ClipName + TEXT(".") + ClipName;
-		auto* Sequence = LoadObject<UAnimSequence>(nullptr, *SequencePath);
-		if (!TestNotNull(TEXT("Great sword clip"), Sequence)) continue;
-		const float Start = bLight ? ReversalWindowStart : CleaveWindowStart;
-		const float End = bLight ? ReversalWindowEnd : CleaveWindowEnd;
-		TestNull(TEXT("Clips must retain recovery frames"), BladeMontage(*Opener, Sequence, Start, Sequence->GetPlayLength()));
-		const auto* Montage = BladeMontage(*Opener, Sequence, Start, End);
-		if (!TestNotNull(TEXT("Dynamic attack montage"), Montage)) continue;
-		TestEqual(TEXT("One swing only"), Montage->Notifies.Num(), 1);
-		TestTrue(TEXT("Aligned attack start"), FMath::IsNearlyEqual(FirstWindowPosition(*Montage), Start));
-		TestTrue(TEXT("Aligned attack end"), FMath::IsNearlyEqual(LastWindowEnd(*Montage), End));
-		AddInfo(FString::Printf(TEXT("%s window %.3f to %.3f of %.3f"), *ClipName, Start, End, Montage->GetPlayLength()));
+		const auto Action = bLight ? EAesirBossAction::LightAttack : EAesirBossAction::HeavyAttack;
+		TestNull(TEXT("Phase one cannot follow"), SelectBladeMove(Action, false, true));
 	}
+	TestNull(TEXT("Preserve dash warp"), SelectBladeMove(EAesirBossAction::GapCloserSkill, true, false));
+	struct FCase { EAesirBossAction Action; bool PhaseTwo; bool Follow; int32 Count; const TCHAR* Opener; bool Alternate = false; };
+	using EAction = EAesirBossAction;
+	const FCase Cases[] = {
+		{EAction::LightAttack, false, false, 3, TEXT("LightAttack")},
+		{EAction::LightAttack, true, false, 3, TEXT("LightAttack")},
+		{EAction::LightAttack, false, false, 3, TEXT("LightAttack"), true},
+		{EAction::HeavyAttack, true, false, 2, TEXT("HeavyAttack"), true},
+		{EAction::HeavyAttack, false, false, 2, TEXT("HeavyAttack")},
+		{EAction::UnblockableAreaSkill, false, false, 1, TEXT("AreaAttack")},
+		{EAction::LightAttack, true, true, 1, TEXT("LightAttack")},
+		{EAction::HeavyAttack, true, true, 1, TEXT("HeavyAttack")}
+	};
+	for (const auto& Case : Cases)
+	{
+		const auto* Move = SelectBladeMove(Case.Action, Case.PhaseTwo, Case.Follow, Case.Alternate);
+		if (!TestNotNull(TEXT("Assigned move"), Move)) continue;
+		const FString Path = FString::Printf(TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Montages/Attack/AM_Boss_%s.AM_Boss_%s"), Case.Opener, Case.Opener);
+		const auto* Opener = LoadObject<UAnimMontage>(nullptr, *Path);
+		auto* Sequence = LoadBladeSequence(*Move);
+		if (!TestNotNull(TEXT("Attack slot"), Opener) || !TestNotNull(Move->Clip, Sequence)) continue;
+		const FContact NoRecovery[] = {{.4f, Sequence->GetPlayLength()}};
+		const FContact Overlap[] = {{.4f, .6f}, {.58f, .80f}};
+		TestNull(TEXT("Require recovery frames"), BladeMontage(*Opener, Sequence, NoRecovery));
+		TestNull(TEXT("No overlapping contacts"), BladeMontage(*Opener, Sequence, Overlap));
+		const auto* Montage = BladeMontage(*Opener, Sequence, Move->Contacts);
+		if (!TestNotNull(TEXT("Playable greatsword montage"), Montage)) continue;
+		TestEqual(TEXT("Swing count"), Montage->Notifies.Num(), Case.Count);
+		TestTrue(TEXT("Windup"), FMath::IsNearlyEqual(FirstWindowPosition(*Montage), Move->Contacts[0].Start));
+		TestTrue(TEXT("Last contact"), FMath::IsNearlyEqual(LastWindowEnd(*Montage), Move->Contacts.Last().End));
+		const float BlendAt = Montage->GetPlayLength() - Montage->BlendOutTriggerTime;
+		TestTrue(TEXT("All contacts complete before blend"), LastWindowEnd(*Montage) < BlendAt);
+		if (!Case.Follow)
+			TestTrue(TEXT("Link before blend out"), LastWindowEnd(*Montage) + LinkDelay(Case.Action) < BlendAt);
+		for (int32 Index = 0; Index < Move->Contacts.Num(); ++Index)
+		{
+			const auto& Hit = Move->Contacts[Index];
+			TestEqual(TEXT("Only return strikes re-arm the telegraph"),
+				IsReturnWindup(*Montage, Hit.Start - .2f, .32f), Index > 0);
+			TestFalse(TEXT("No cue during damage"), IsReturnWindup(*Montage, Hit.Start + .05f, .48f));
+		}
+		TestFalse(TEXT("No late cue"), IsReturnWindup(*Montage, LastWindowEnd(*Montage) + .1f, .48f));
+		AddInfo(FString::Printf(TEXT("%s %d contacts"), *Sequence->GetName(), Montage->Notifies.Num()));
+	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossBladeRotationTest,
+	"Aesir.Boss.AttackTiming.Rotation", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirBossBladeRotationTest::RunTest(const FString& Parameters)
+{
+	using namespace AesirBossAttackTiming;
+	using EAction = EAesirBossAction;
+	auto* Actions = NewObject<UAesirBossActionComponent>();
+	for (auto Action : {EAction::LightAttack, EAction::HeavyAttack})
+	{
+		TestFalse(TEXT("Start with normal opener"), Actions->UseAlternateOpener(Action));
+		Actions->RecordBladeOpener(Action);
+		TestTrue(TEXT("Alternate after successful opener"), Actions->UseAlternateOpener(Action));
+		TestTrue(TEXT("Distinct attack"), SelectBladeMove(Action, false, false, true) != SelectBladeMove(Action, false, false));
+		TestTrue(TEXT("Keep phase follow-up"), SelectBladeMove(Action, true, true, true) == SelectBladeMove(Action, true, true));
+		Actions->RecordBladeOpener(Action);
+		TestFalse(TEXT("Return to original"), Actions->UseAlternateOpener(Action));
+		Actions->RecordBladeOpener(Action);
+	}
+	Actions->EndEncounter();
+	TestFalse(TEXT("Reset light on retry"), Actions->UseAlternateOpener(EAction::LightAttack));
+	TestFalse(TEXT("Reset heavy on retry"), Actions->UseAlternateOpener(EAction::HeavyAttack));
 	return true;
 }
 

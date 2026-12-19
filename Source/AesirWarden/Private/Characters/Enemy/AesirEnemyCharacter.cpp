@@ -2,6 +2,7 @@
 
 
 #include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Characters/Enemy/AesirBossAnimInstance.h"
 
 #include "AbilitySystemComponent.h"
 #include "GameplayEffect.h"
@@ -140,6 +141,12 @@ void AAesirEnemyCharacter::HandleGASHealthChanged(
 	const bool bHealthDecreased = Data.NewValue < Data.OldValue;
 	const bool bFatalChange = bHealthDecreased && Data.NewValue <= 0.0f;
 
+	if (bHealthDecreased && !bFatalChange && GetMesh())
+	{
+		if (auto* Anim = Cast<UAesirBossAnimInstance>(GetMesh()->GetAnimInstance()))
+			Anim->ReactToContact(false);
+	}
+
 	if (bFatalChange)
 	{
 		if (bGASDeathHandled)
@@ -168,6 +175,10 @@ void AAesirEnemyCharacter::HandleGASHealthChanged(
 
 void AAesirEnemyCharacter::BeginPlay()
 {
+	// Install before the combat component binds its montage delegates in BeginPlay.
+	if (ActorHasTag(TEXT("Aesir.MatchBoss")) && GetMesh())
+		UAesirBossAnimInstance::Install(*GetMesh());
+
 	Super::BeginPlay();
 
 	TInlineComponentArray<UPrimitiveComponent*> PrimitiveComponents;

@@ -148,6 +148,6 @@ void UAesirCombatComponent::SetPlayerChargeFX(bool bActive)
 	if (auto* VFX = GetWorld() ? GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>() : nullptr)
 	{
 		if (bActive) VFX->StartPlayerCharge(GetOwner(), WeaponMesh, TraceEndSocketName);
-		else VFX->StopPlayerSwing(GetOwner());
+		else VFX->StopWeaponSwing(GetOwner());
 	}
 }

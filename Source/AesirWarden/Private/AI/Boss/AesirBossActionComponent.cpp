@@ -58,7 +58,21 @@ void UAesirBossActionComponent::EndEncounter()
 		PhaseHealthHandle.Reset();
 	}
 	bPhaseTwo = false;
+	bAlternateLight = false;
+	bAlternateHeavy = false;
 	ComboReadyAt = 0.0;
+}
+
+bool UAesirBossActionComponent::UseAlternateOpener(EAesirBossAction Action) const
+{
+	return (Action == EAesirBossAction::HeavyAttack && bAlternateHeavy) ||
+		(Action == EAesirBossAction::LightAttack && bAlternateLight);
+}
+
+void UAesirBossActionComponent::RecordBladeOpener(EAesirBossAction Action)
+{
+	if (Action == EAesirBossAction::HeavyAttack) bAlternateHeavy = !bAlternateHeavy;
+	if (Action == EAesirBossAction::LightAttack) bAlternateLight = !bAlternateLight;
 }
 
 void UAesirBossActionComponent::HandlePhaseHealth(const FOnAttributeChangeData& Change)
