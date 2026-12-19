@@ -251,8 +251,10 @@ bool FCompanionCombatGateTest::RunTest(const FString&)
 	Reject(Fixture.Directive(), TEXT("APPROACH_MOVEMENT_UNAVAILABLE"));
 	Fixture.Enemy->SetActorLocation(FVector(200, 0, 100));
 	Fixture.Enemy->FindComponentByClass<UAesirHealthComponent>()->SetInvulnerable(true);
+	TestTrue(TEXT("Do not commit a volley into invulnerability"), UAesirCompanionCombatComponent::ShouldHoldArrow(Fixture.Enemy));
 	Reject(Fixture.Directive(), TEXT("TARGET_NOT_DAMAGEABLE"));
 	Fixture.Enemy->FindComponentByClass<UAesirHealthComponent>()->SetInvulnerable(false);
+	TestFalse(TEXT("Resume aiming after protection ends"), UAesirCompanionCombatComponent::ShouldHoldArrow(Fixture.Enemy));
 	UAesirCombatStateComponent* State = NewObject<UAesirCombatStateComponent>(Fixture.Companion);
 	Fixture.Companion->AddInstanceComponent(State);
 	State->RegisterComponent();

@@ -586,8 +586,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirExecutionTest,
 
 bool FAesirExecutionTest::RunTest(const FString& Parameters)
 {
-	TestTrue(TEXT("A boss at fifteen percent is eligible"), UAesirCombatComponent::IsInExecutionRange(75.f, 500.f));
-	TestFalse(TEXT("A boss above the threshold is safe"), UAesirCombatComponent::IsInExecutionRange(76.f, 500.f));
+	TestTrue(TEXT("A boss at twenty percent is eligible"), UAesirCombatComponent::IsInExecutionRange(100.f, 500.f));
+	TestFalse(TEXT("A boss above the threshold is safe"), UAesirCombatComponent::IsInExecutionRange(101.f, 500.f));
 	TestFalse(TEXT("No second finisher on a dead target"), UAesirCombatComponent::IsInExecutionRange(0.f, 500.f));
 	TestFalse(TEXT("No finisher before objective registration"), UAesirCombatComponent::IsExecutionTarget(nullptr));
 	return true;

@@ -31,6 +31,8 @@ class AESIRWARDEN_API AAesirCompanionAIController : public AAIController
 public:
 	const FText& GetDiscoveryHint() const { return DiscoveryHint; }
 	bool CanInspectDiscovery() const;
+	bool CanGreetAlice() const;
+	bool GreetAlice();
 	bool InspectDiscovery();
 	void AppendDiscoveryCheckpoint(FString& Options) const;
 	void RestoreDiscoveryCheckpoint(const FString& Options);
@@ -39,6 +41,7 @@ public:
 	FAesirVictoryExchange GetVictoryExchange() const;
 	FText GetVictoryLine() const { return GetVictoryExchange().Opening; }
 
+	virtual void UpdateControlRotation(float DeltaTime, bool bUpdatePawn = true) override;
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
 	virtual FPathFollowingRequestResult MoveTo(const FAIMoveRequest& MoveRequest, FNavPathSharedPtr* OutPath = nullptr) override;
@@ -128,6 +131,10 @@ private:
 	TWeakObjectPtr<const AActor> LastGlanceTarget;
 	double RelaxAt = 0.0;
 	double NextGestureTime = 0.0;
+	double NextCheckIn = 0.0;
+	FVector LastCheckIn = FVector::ZeroVector;
+	bool bCheckedIn = false;
+	int32 GreetingIndex = 0;
 	int32 AmbientIndex = 0;
 
 	UFUNCTION()

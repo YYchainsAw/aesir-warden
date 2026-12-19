@@ -454,7 +454,7 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		const auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
 		AActor* Boss = ActorInfo->AvatarActor.Get();
 		auto* Poise = IsValid(Boss) ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
-		constexpr float Duration = 1.2f;
+		constexpr float Duration = 1.55f;
 		if (Actions && Actions->IsPhaseTwo() && Poise && Poise->OpenCounterWindow(Duration))
 		{
 			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING variant=%s instance=%d duration=%.2f"),
@@ -478,6 +478,16 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 	FAesirBossComboSample Sample;
 	if (!Actions->PrepareFollowThrough(AttackAction, Sample))
 	{
+		// A committed heavy or slam with no follow-through leaves a
+		// punishable recovery, even when the player dodged out of the arc.
+		if ((AttackAction == EAesirBossAction::HeavyAttack || AttackAction == EAesirBossAction::UnblockableAreaSkill) &&
+			(Sample.Result == TEXT("Cooldown") || Sample.Result == TEXT("OutsideArc")))
+		{
+			AActor* Boss = ActorInfo->AvatarActor.Get();
+			auto* Poise = IsValid(Boss) ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+			if (Poise && !Poise->IsCounterWindowOpen() && Poise->OpenCounterWindow(1.35f))
+				UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING recovery=%s duration=1.35"), *Sample.Result);
+		}
 		if (IsValid(Telemetry) && Sample.Result != TEXT("InvalidState"))
 			Telemetry->RecordPhaseCombo(AttackAction, OpenerStartedAt, Sample);
 		return;

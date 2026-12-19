@@ -136,12 +136,22 @@ void AAesirCombatPrototypePlayerController::SetupInputComponent()
 		}
 		if (InputComponent)
 		{
+			if (CompanionPoiseBurstKey != EKeys::H)
+				InputComponent->BindKey(EKeys::H, IE_Pressed, this,
+					&AAesirCombatPrototypePlayerController::GreetCompanion);
 			InputComponent->BindKey(EKeys::F, IE_Pressed, this,
 				&AAesirCombatPrototypePlayerController::InspectCompanionDiscovery).bConsumeInput = false;
 			InputComponent->BindKey(CompanionPoiseBurstKey, IE_Pressed, this,
 				&AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst);
 		}
 	}
+}
+
+void AAesirCombatPrototypePlayerController::GreetCompanion()
+{
+	if (IsCompanionChatOpen() || bOwnsResultInputLocks || IsMoveInputIgnored()) return;
+	for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
+		if (It->GreetAlice()) return;
 }
 
 void AAesirCombatPrototypePlayerController::InspectCompanionDiscovery()

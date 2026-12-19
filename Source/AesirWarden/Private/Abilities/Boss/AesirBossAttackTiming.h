@@ -27,6 +27,13 @@ namespace AesirBossAttackTiming
 	inline constexpr float ComboCooldown = 7.0f;
 	inline constexpr float PhaseLockLead = 0.28f;
 
+	// Count actual HP hits in this clip, not notify windows. A missed or
+	// blocked opener should leave the first connecting return at full power.
+	inline float ContactDamageScale(int32 PreviousHits)
+	{
+		return PreviousHits <= 0 ? 1.f : (PreviousHits == 1 ? 0.5f : 0.35f);
+	}
+
 	inline bool ShouldEnterPhaseTwo(bool bObjective, float Health, float MaxHealth)
 	{
 		return bObjective && Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.5f;

@@ -6,6 +6,7 @@
 #include "AI/Boss/AesirBossObservationComponent.h"
 #include "AI/Boss/AesirBossObservationTypes.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
+#include "AI/Boss/AesirBossActionComponent.h"
 #include "AI/Boss/AesirBossAIController.h"
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
@@ -74,6 +75,7 @@ void UAesirBossPolicyClientComponent::Stop()
 		ActiveRequest.Reset();
 	}
 	TargetActor = nullptr;
+	RetreatReadyAt = AreaReadyAt = 0.f;
 	PendingObservation = FAesirBossObservation();
 	RequestedStyleId.Reset();
 	ActiveStyleId.Reset();
@@ -137,6 +139,25 @@ float UAesirBossPolicyClientComponent::ResolveRequestTimeoutSeconds() const
 	return RequestTimeoutSeconds;
 }
 
+void UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(
+	FAesirBossObservation& Observation, float RetreatAt, float AreaAt)
+{
+	// Preserve a usable alternative. Never manufacture an available action
+	// or turn a valid observation into an empty mask while GAS is busy.
+	const bool bClose = Observation.DistanceToTarget <= 330.f;
+	const bool bCanClose = Observation.bPursueAvailable || Observation.bGapCloserSkillAvailable;
+	const bool bCanStrike = bClose && (Observation.bLightAttackAvailable || Observation.bHeavyAttackAvailable);
+	if (!bCanClose && !bCanStrike) return;
+
+	if (Observation.WorldTimeSeconds < RetreatAt || (!bClose && bCanClose))
+	{
+		Observation.bDodgeAvailable = false;
+		Observation.bDisengageAvailable = false;
+	}
+	if (Observation.WorldTimeSeconds < AreaAt || (Observation.DistanceToTarget > 530.f && bCanClose))
+		Observation.bUnblockableAreaSkillAvailable = false;
+}
+
 void UAesirBossPolicyClientComponent::RequestDecision()
 {
 	if (!bRunning || ActiveRequest.IsValid() ||
@@ -176,8 +197,7 @@ void UAesirBossPolicyClientComponent::RequestDecision()
 		return;
 
 	TargetActor = Target;
-	const FAesirBossObservation Observation =
-		ObservationComponent->CaptureObservation(Target);
+	FAesirBossObservation Observation = ObservationComponent->CaptureObservation(Target);
 	if (!Observation.bValid ||
 		Observation.SchemaVersion !=
 			FAesirBossObservation::CurrentSchemaVersion)
@@ -185,6 +205,11 @@ void UAesirBossPolicyClientComponent::RequestDecision()
 		RegisterFailure(TEXT("invalid_observation"));
 		return;
 	}
+	// The service and telemetry see the same mask. Keep the model in
+	// charge of the choice, including which attack to use after a dodge.
+	const auto* Actions = Controller->GetBossActionComponent();
+	if (IsValid(Actions) && Actions->IsPhaseTwo())
+		ApplyPhaseTwoCooldowns(Observation, RetreatReadyAt, AreaReadyAt);
 	PendingObservation = Observation;
 
 	TArray<TSharedPtr<FJsonValue>> ObservationValues;
@@ -434,11 +459,15 @@ void UAesirBossPolicyClientComponent::HandleDecisionResponse(
 
 	const float RoundTripMilliseconds = static_cast<float>(
 		(FPlatformTime::Seconds() - RequestStartedSeconds) * 1000.0);
-	Controller->ExecuteBossPolicyDecision(
-		static_cast<EAesirBossAction>(ActionId),
-		Target,
-		RoundTripMilliseconds,
-		PendingObservation);
+	const auto Outcome = Controller->ExecuteBossPolicyDecision(
+		static_cast<EAesirBossAction>(ActionId), Target, RoundTripMilliseconds, PendingObservation);
+	if (!bRunning || Outcome.Result != EAesirBossActionResult::Accepted) return;
+	// Count the action actually started, not an out-of-range area proposal
+	// that the controller converted to an approach.
+	if (Outcome.Action == EAesirBossAction::Dodge || Outcome.Action == EAesirBossAction::Disengage)
+		RetreatReadyAt = Outcome.WorldTimeSeconds + 2.5f;
+	else if (Outcome.Action == EAesirBossAction::UnblockableAreaSkill)
+		AreaReadyAt = Outcome.WorldTimeSeconds + 6.f;
 }
 
 AActor* UAesirBossPolicyClientComponent::ResolveTarget() const

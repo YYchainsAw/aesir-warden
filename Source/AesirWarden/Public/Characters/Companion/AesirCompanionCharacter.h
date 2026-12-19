@@ -26,6 +26,10 @@ public:
 	virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
 	UAesirCompanionCombatComponent* GetCompanionCombatComponent() const { return CompanionCombat; }
 	bool GetCombatAnimation(const FString& AbilityId, UAnimMontage*& OutMontage, float& OutPlayRate) const;
+	void AdvanceShot(bool bExplosion);
+	void PlayCombatStep(const TCHAR* ClipId, float Speed);
+	void StopCombatStep();
+	UAnimMontage* GetRescueShot() const;
 	void StopCosmeticAnimationForAttack();
 	bool PlayExplorationGesture(const FString& GestureId, bool bReply = false, bool bInterruptible = true);
 	void StopExplorationGesture(float BlendOut = 0.15f);
@@ -82,6 +86,11 @@ private:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aesir|Companion|Combat", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UAesirCompanionCombatComponent> CompanionCombat;
 
+	void LoadSparrowAnimations();
+	TArray<TStrongObjectPtr<UAnimMontage>> BasicShots;
+	TArray<TStrongObjectPtr<UAnimMontage>> PowerShots;
+	int32 BasicIndex = 0;
+	int32 PowerIndex = 0;
 	void LoadExplorationGestures();
 	TMap<FString, TStrongObjectPtr<UAnimSequence>> ExplorationGestures;
 	bool PlayExplorationClip(const FString& Id, float Rate, bool bLoop, float Phase = 0.f);

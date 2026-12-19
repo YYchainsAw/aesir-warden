@@ -17,5 +17,8 @@ public:
 	static FString GetCompanionCombatAnimationAssetReport();
 
 	UFUNCTION(BlueprintCallable, Category="Aesir|Editor", meta=(DevelopmentOnly))
+	static bool CreateAliceSparrowAssets();
+
+	UFUNCTION(BlueprintCallable, Category="Aesir|Editor", meta=(DevelopmentOnly))
 	static bool CreateCompanionExplorationAssets();
 };

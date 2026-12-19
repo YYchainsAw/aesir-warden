@@ -67,6 +67,27 @@ namespace
 	}
 }
 
+void AAesirCompanionAIController::UpdateControlRotation(float DeltaTime, bool bUpdatePawn)
+{
+	auto* Combat = ScopedCombatComponent.Get();
+	APawn* Alice = GetPawn();
+	if (Alice && Combat && (Combat->IsExecutingCombatAbility() || Combat->GetStepTarget()))
+	{
+		if (const AActor* Target = Combat->GetStepTarget() ? Combat->GetStepTarget() : Combat->GetCombatTarget(); IsValid(Target))
+		{
+			const FVector Direction = (Target->GetActorLocation() - Alice->GetActorLocation()).GetSafeNormal2D();
+			if (!Direction.IsNearlyZero())
+			{
+				const FRotator Aim = FMath::RInterpConstantTo(Alice->GetActorRotation(), Direction.Rotation(), DeltaTime, 420.f);
+				SetControlRotation(Aim);
+				if (bUpdatePawn) Alice->SetActorRotation(Aim);
+				return;
+			}
+		}
+	}
+	Super::UpdateControlRotation(DeltaTime, bUpdatePawn);
+}
+
 void AAesirCompanionAIController::OnPossess(APawn* InPawn)
 {
 	ReleaseBindings();
@@ -558,6 +579,54 @@ void AAesirCompanionAIController::TryApproach(AAesirCompanionCharacter& Alice, A
 	}
 }
 
+bool AAesirCompanionAIController::CanGreetAlice() const
+{
+	if (!LevelFlowDirector.IsValid() || StationarySince < 0.0 || !IsExplorationAllowed() ||
+		GetWorld()->GetTimeSeconds() < FMath::Max(StationarySince + 0.4, AttendUntil) ||
+		(CombatLesson.IsValid() && CombatLesson->IsActive()) || Discovery != EDiscovery::None ||
+		bFollowingPlayerCommand || ApproachId.IsValid() || GetMoveStatus() != EPathFollowingStatus::Idle)
+		return false;
+
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+	const ACharacter* Player = PC ? PC->GetCharacter() : nullptr;
+	if (!Player || PC->IsCompanionChatOpen() || PC->IsMoveInputIgnored() || PC->GetCompanionPoiseBurstKey() == EKeys::H ||
+		!Alice || Alice->GetCompanionId() != TEXT("companion.alice") || Alice->IsPlayingExplorationGesture(false) ||
+		Alice->GetVelocity().SizeSquared2D() >= 100.0 || Player->GetVelocity().SizeSquared2D() >= 100.0 ||
+		!Player->GetCharacterMovement()->IsMovingOnGround() || !Alice->GetCharacterMovement()->IsMovingOnGround())
+		return false;
+	const auto* Orders = Alice->FindComponentByClass<UTacticalOrderComponent>();
+	const auto* Combat = Alice->GetCompanionCombatComponent();
+	if ((Orders && Orders->IsEncounterActive()) || Combat->IsExecutingCombatAbility() || Combat->HasPendingCombatDirective())
+		return false;
+	const FVector Offset = Player->GetActorLocation() - Alice->GetActorLocation();
+	return Offset.SizeSquared2D() <= FMath::Square(360.0) && FMath::Abs(Offset.Z) < 85.0 &&
+		FVector::DotProduct(PC->GetControlRotation().Vector().GetSafeNormal2D(), -Offset.GetSafeNormal2D()) > 0.45 &&
+		LineOfSightTo(Player);
+}
+
+bool AAesirCompanionAIController::GreetAlice()
+{
+	if (!CanGreetAlice()) return false;
+	auto* Alice = CastChecked<AAesirCompanionCharacter>(GetPawn());
+	const TCHAR* Replies[] = { TEXT("gesture.bow"), TEXT("gesture.balance"), TEXT("gesture.kick") };
+	if (!Alice->PlayExplorationGesture(Replies[GreetingIndex], true) &&
+		!Alice->PlayExplorationGesture(TEXT("gesture.enthusiastic_nod"), true)) return false;
+	if (auto* Player = Cast<AAesirPlayerCharacter>(UGameplayStatics::GetPlayerPawn(this, 0)))
+		Player->FrameGreeting(Alice);
+	GreetingIndex = (GreetingIndex + 1) % UE_ARRAY_COUNT(Replies);
+	const FVector Offset = UGameplayStatics::GetPlayerPawn(this, 0)->GetActorLocation() - Alice->GetActorLocation();
+	Alice->SetActorRotation(FRotator(0.0, Offset.Rotation().Yaw, 0.0));
+	const double Now = GetWorld()->GetTimeSeconds();
+	NextCheckIn = Now + 35.0;
+	LastCheckIn = Alice->GetActorLocation();
+	bCheckedIn = true;
+	NextGestureTime = Now + 12.0;
+	NextDiscoveryAt = FMath::Max(NextDiscoveryAt, NextGestureTime);
+	bApproachTried = true;
+	return true;
+}
+
 void AAesirCompanionAIController::UpdateAttention(AAesirCompanionCharacter& Alice, double Now)
 {
 	auto* Controller = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
@@ -619,6 +688,34 @@ void AAesirCompanionAIController::UpdateAttention(AAesirCompanionCharacter& Alic
 		if (ApproachId.IsValid()) return;
 	}
 
+	// One unsolicited check-in per stop. Discoveries, orders and conversation
+	// take precedence. Do not move the player's camera without an H press.
+	if (bFree && !bTalking && !Controller->IsCompanionChatOpen() && !Controller->IsMoveInputIgnored() &&
+		Stopped > 1.5 && Distance < 340. && Now >= NextCheckIn && LessonEndedAt < 0.0 &&
+		(!bCheckedIn || FVector::DistSquared2D(LastCheckIn, Player->GetActorLocation()) > FMath::Square(950.0)) &&
+		FMath::Abs(RelativeBearing(Alice, Player)) < 35.0 && !Alice.IsPlayingExplorationGesture(false))
+	{
+		const auto* Hero = Cast<AAesirPlayerCharacter>(Player);
+		const bool bWounded = Hero && Hero->GetGASMaxHealth() > 0.f && Hero->GetGASHealth() < 0.45f * Hero->GetGASMaxHealth();
+		const TCHAR* Gesture = bWounded ? TEXT("gesture.think") :
+			bCheckedIn ? TEXT("gesture.nod") : TEXT("gesture.enthusiastic_nod");
+		if (Alice.PlayExplorationGesture(Gesture))
+		{
+			const FText Line = bWounded ? NSLOCTEXT("AliceTravel", "Wounds", "艾莉　你伤得不轻。先歇一会儿吧。") :
+				bCheckedIn ? NSLOCTEXT("AliceTravel", "Watch", "艾莉　你看前面，我盯着身后。") :
+				NSLOCTEXT("AliceTravel", "Bow", "艾莉　想看看我拿这把弓还能做什么吗？");
+			if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+				Feedback->OnCombatCallout.Broadcast(Line, FLinearColor(0.66f, 0.90f, 1.f), 2.6f);
+			LastCheckIn = Player->GetActorLocation();
+			bCheckedIn = true;
+			NextCheckIn = Now + 45.0;
+			NextDiscoveryAt = FMath::Max(NextDiscoveryAt, Now + 3.0);
+			NextGestureTime = Now + 9.0;
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CHECK_IN: gesture=%s wounded=%d"), Gesture, bWounded);
+			return;
+		}
+	}
+
 	// Watch the player on arrival and throughout a conversation. Do not compete
 	// with navigation or a protected reply for facing.
 	if (!bTalking && Stopped < 0.4) return;
@@ -655,6 +752,7 @@ void AAesirCompanionAIController::ClearGestures()
 	CombatLesson.Reset();
 	RouteMarkers.Reset();
 	LastGlanceTarget.Reset();
+	GreetingIndex = 0;
 	AmbientIndex = 0;
 }
 

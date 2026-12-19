@@ -3,6 +3,7 @@
 
 #include "Characters/Player/AesirPlayerCharacter.h"
 
+#include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Abilities/GameplayAbilityTypes.h"
@@ -736,6 +737,11 @@ void AAesirPlayerCharacter::EndPlay(
 	Super::EndPlay(EndPlayReason);
 }
 
+void AAesirPlayerCharacter::FrameGreeting(AAesirCompanionCharacter* Companion)
+{
+	GreetingPartner = Companion;
+}
+
 void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
@@ -777,6 +783,19 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 
 	if (USpringArmComponent* Boom = GetCameraBoom())
 	{
+		// Slide along the collision-tested boom. Leave control rotation alone,
+		// and release the framing when the player turns or moves away.
+		if (AAesirCompanionCharacter* Partner = GreetingPartner.Get())
+		{
+			const FVector ToPartner = Partner->GetActorLocation() - GetActorLocation();
+			if (!Partner->IsPlayingExplorationGesture(false) || GetVelocity().SizeSquared2D() > 100.0 ||
+				bShouldAssistCamera || IsCameraGuideActive() || IsGASDead() || ChargeFocus > 0.f ||
+				FVector::DotProduct(GetControlRotation().Vector().GetSafeNormal2D(), ToPartner.GetSafeNormal2D()) < 0.4)
+				GreetingPartner.Reset();
+			else
+				GreetingFocus = GetActorLocation() + ToPartner * 0.76 + FVector(0, 0, 20);
+		}
+		GreetingBlend = FMath::FInterpTo(GreetingBlend, GreetingPartner.IsValid() ? 1.f : 0.f, DeltaSeconds, 5.f);
 		const float TargetArm = BaseCameraArmLength + (bShouldAssistCamera ? LockOnCameraArmLengthBonus : 0.f)
 			- ChargeFocus * 18.f + ReleasePull * 85.f + StrikePulse * 36.f;
 		const float TargetSocketZ = bShouldAssistCamera
@@ -786,7 +805,7 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 			Boom->TargetArmLength, TargetArm, DeltaSeconds, LockOnCameraArmInterpSpeed);
 		FVector SocketOffset = Boom->SocketOffset;
 		// Slide to the sword side using the collision-tested spring arm.
-		SocketOffset.Y = BaseCameraSocketOffset.Y + ChargeFocus * 91.f;
+		SocketOffset.Y = BaseCameraSocketOffset.Y + ChargeFocus * 91.f + GreetingBlend * 165.f;
 		SocketOffset.Z = FMath::FInterpTo(
 			SocketOffset.Z, TargetSocketZ, DeltaSeconds, LockOnCameraArmInterpSpeed);
 		Boom->SocketOffset = SocketOffset;

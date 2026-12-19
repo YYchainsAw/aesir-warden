@@ -31,6 +31,9 @@ public:
 	void SpawnPoiseBreak(AActor* Actor, const FVector& Location);
 	void SpawnAliceWarmup(AActor* Alice);
 	void StopAliceWarmup(AActor* Alice);
+	void SpawnAliceArrow(AActor* Alice, const FVector& Impact, bool bExplosion);
+	void ShowTeamMark(AActor* Boss, float Duration);
+	void HideTeamMark(AActor* Boss);
 	void SpawnAliceExplosion(const FVector& Location);
 	void SpawnBossAttackImpact(AActor* Boss, EAesirAttackType AttackType, const FVector& GroundLocation);
 	void SpawnGuardImpact(const FVector& Location, const FVector& OutgoingNormal, bool bPerfect);
@@ -59,6 +62,8 @@ private:
 		Warning,
 		PoiseBreak,
 		AliceWarmup,
+		TeamMark,
+		AliceArrow,
 		AliceExplosion,
 		BossAreaRelease,
 		MetalImpact,
@@ -86,6 +91,7 @@ private:
 		TWeakObjectPtr<USkeletalMeshComponent> HandMesh;
 		TWeakObjectPtr<UInstancedStaticMeshComponent> Mesh;
 		TWeakObjectPtr<UMaterialInstanceDynamic> Material;
+		FVector ArrowDelta = FVector::ZeroVector;
 		FName HandSocket;
 		float Lifetime = 0.0f;
 		float Age = 0.0f;

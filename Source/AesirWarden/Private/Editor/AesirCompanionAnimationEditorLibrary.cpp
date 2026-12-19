@@ -130,18 +130,63 @@ bool HasOutputSlot(const UAnimBlueprint* Blueprint)
 	return false;
 }
 
-bool ValidateMontage(const UAnimMontage* Montage, const UAnimSequence* Sequence, const USkeleton* Skeleton, float HitTime)
+bool CreateShotMontage(UAnimMontage*& Montage, const FString& Package, UAnimSequence* Sequence, float HitTime, float DrawSeconds = 0.f)
+{
+	UAnimMontage* Dynamic = UAnimMontage::CreateSlotAnimationAsDynamicMontage(Sequence, SlotName, 0.08f, 0.12f, 1.0f, 1);
+	if (!Dynamic) { return Fail(TEXT("could not create a montage from the compatible combat animation.")); }
+	Montage = DuplicateObject<UAnimMontage>(Dynamic, CreatePackage(*Package), FName(*FPackageName::GetLongPackageAssetName(Package)));
+	Montage->ClearFlags(RF_Transient);
+	Montage->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+	// Dynamic montages set the runtime length directly. A saved UE 5.8
+	// montage also needs its editor data model duration initialized.
+	Montage->GetController().SetFrameRate(Sequence->GetSamplingFrameRate(), false);
+	Montage->SetCompositeLength(Sequence->GetPlayLength());
+	if (DrawSeconds > 0.f)
+	{
+		// Sparrow loops start at full draw. Play the draw at the tail first,
+		// then the release and recovery, preserving the original loop length.
+		auto& Segments = Montage->SlotAnimTracks[0].AnimTrack.AnimSegments;
+		FAnimSegment Recovery = Segments[0];
+		Segments[0].AnimStartTime = Sequence->GetPlayLength() - DrawSeconds;
+		Recovery.AnimEndTime = Segments[0].AnimStartTime;
+		Recovery.StartPos = DrawSeconds;
+		Segments.Add(Recovery);
+	}
+	UAnimNotify_PlayMontageNotify* Notify = NewObject<UAnimNotify_PlayMontageNotify>(Montage, TEXT("CompanionCombatHitNotify"), RF_Transactional);
+	FNameProperty* NotifyNameProperty = FindFProperty<FNameProperty>(Notify->GetClass(), TEXT("NotifyName"));
+	if (!NotifyNameProperty) { return Fail(TEXT("engine montage notification schema changed.")); }
+	NotifyNameProperty->SetPropertyValue_InContainer(Notify, HitName);
+	FAnimNotifyEvent& Event = Montage->Notifies.AddDefaulted_GetRef();
+	Event.NotifyName = HitName;
+	Event.Notify = Notify;
+	Event.MontageTickType = EMontageNotifyTickType::BranchingPoint;
+	Event.Link(Montage, HitTime);
+	Montage->PostEditChange();
+	FAssetRegistryModule::AssetCreated(Montage);
+	return true;
+}
+
+bool ValidateMontage(const UAnimMontage* Montage, const UAnimSequence* Sequence, const USkeleton* Skeleton, float HitTime, float DrawSeconds = 0.f)
 {
 	if (!Montage || !Sequence || Montage->GetSkeleton() != Skeleton || Montage->SlotAnimTracks.Num() != 1 ||
-		Montage->SlotAnimTracks[0].SlotName != SlotName || Montage->SlotAnimTracks[0].AnimTrack.AnimSegments.Num() != 1 ||
+		Montage->SlotAnimTracks[0].SlotName != SlotName || Montage->SlotAnimTracks[0].AnimTrack.AnimSegments.Num() != (DrawSeconds > 0.f ? 2 : 1) ||
 		Montage->SlotAnimTracks[0].AnimTrack.AnimSegments[0].GetAnimReference() != Sequence ||
-		!FMath::IsNearlyEqual(Montage->GetPlayLength(), Sequence->GetPlayLength()) || Montage->Notifies.Num() != 1)
+		!FMath::IsNearlyEqual(Montage->GetPlayLength(), Sequence->GetPlayLength(), 0.0001f) || Montage->Notifies.Num() != 1)
 	{
 		UE_LOG(LogAesirWarden, Display, TEXT("Montage validation: %s skeleton=%s expected=%s slots=%d length=%f expected=%f notifies=%d"),
 			*GetPathNameSafe(Montage), *GetPathNameSafe(Montage ? Montage->GetSkeleton() : nullptr), *GetPathNameSafe(Skeleton),
 			Montage ? Montage->SlotAnimTracks.Num() : -1, Montage ? Montage->GetPlayLength() : -1.0f,
 			Sequence ? Sequence->GetPlayLength() : -1.0f, Montage ? Montage->Notifies.Num() : -1);
 		return false;
+	}
+	if (DrawSeconds > 0.f)
+	{
+		const auto& Segments = Montage->SlotAnimTracks[0].AnimTrack.AnimSegments;
+		if (Segments[1].GetAnimReference() != Sequence ||
+			!FMath::IsNearlyEqual(Segments[0].GetLength(), DrawSeconds, 0.0001f) ||
+			!FMath::IsNearlyEqual(Segments[1].StartPos, DrawSeconds, 0.0001f) ||
+			!FMath::IsNearlyEqual(Segments[1].AnimEndTime, Segments[0].AnimStartTime, 0.0001f))
+			return false;
 	}
 	const FAnimNotifyEvent& Event = Montage->Notifies[0];
 	const UAnimNotify_PlayMontageNotify* Notify = Cast<UAnimNotify_PlayMontageNotify>(Event.Notify);
@@ -154,6 +199,35 @@ bool ValidateMontage(const UAnimMontage* Montage, const UAnimSequence* Sequence,
 			Event.IsBranchingPoint(), Event.GetTime(), HitTime);
 	}
 	return bValid;
+}
+
+UAnimSequence* CopySparrowClip(UAnimSequence* Source, const FString& TargetPackage, USkeleton* Skeleton, USkeletalMesh* Mesh)
+{
+	UAnimSequence* Copy = DuplicateObject<UAnimSequence>(Source, CreatePackage(*TargetPackage), FName(*FPackageName::GetLongPackageAssetName(TargetPackage)));
+	Copy->ClearFlags(RF_Transient);
+	Copy->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
+	Copy->SetSkeleton(Skeleton);
+	// UE 5.8's duplicated sequencer model retains its FK rig's transient
+	// binding to the source skeleton. Rebind only rigs owned by this copy
+	// before PostEditChange validates the tracks against the target.
+	TArray<UObject*> Subobjects;
+	GetObjectsWithOuter(Copy, Subobjects, EGetObjectsFlags::IncludeNestedObjects);
+	for (UObject* Subobject : Subobjects)
+	{
+		if (UControlRig* Rig = Cast<UControlRig>(Subobject))
+		{
+			Rig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
+			Rig->GetObjectBinding()->BindToObject(Skeleton);
+		}
+	}
+	Copy->SetPreviewMesh(Mesh, false);
+	Copy->ClearRetargetSourceAsset();
+	Copy->RetargetSource = NAME_None;
+	Copy->bEnableRootMotion = false;
+	Copy->bForceRootLock = true;
+	Copy->RootMotionRootLock = ERootMotionRootLock::AnimFirstFrame;
+	Copy->Notifies.Reset();
+	return Copy;
 }
 
 bool RestoreSequences(const FString& SourceProjectDirectory, USkeleton* Skeleton, USkeletalMesh* Mesh)
@@ -217,35 +291,10 @@ bool RestoreSequences(const FString& SourceProjectDirectory, USkeleton* Skeleton
 		Observation->SetNumberField(TEXT("selected_hit_time"), HitTime);
 		Observation->SetStringField(TEXT("selection"), SelectedMarker.IsEmpty() ? TEXT("initial duration fraction; visual calibration pending") : SelectedMarker);
 		SourceNotificationObservations.Add(MakeShared<FJsonValueObject>(Observation));
-		UAnimSequence* Copy = DuplicateObject<UAnimSequence>(Source, CreatePackage(*TargetPackage), Spec.Sequence);
-		Copy->ClearFlags(RF_Transient);
-		Copy->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
-		Copy->SetSkeleton(Skeleton);
-		// UE 5.8's duplicated sequencer model retains its FK rig's transient
-		// binding to the source skeleton. Rebind only rigs owned by this copy
-		// before PostEditChange validates the tracks against the target.
-		TArray<UObject*> Subobjects;
-		GetObjectsWithOuter(Copy, Subobjects, EGetObjectsFlags::IncludeNestedObjects);
-		for (UObject* Subobject : Subobjects)
-		{
-			if (UControlRig* Rig = Cast<UControlRig>(Subobject))
-			{
-				Rig->SetObjectBinding(MakeShared<FControlRigObjectBinding>());
-				Rig->GetObjectBinding()->BindToObject(Skeleton);
-			}
-		}
-		Copy->SetPreviewMesh(Mesh, false);
-		Copy->ClearRetargetSourceAsset();
-		Copy->RetargetSource = NAME_None;
-		Copy->bEnableRootMotion = false;
-		Copy->bForceRootLock = true;
-		Copy->RootMotionRootLock = ERootMotionRootLock::AnimFirstFrame;
+		UAnimSequence* Copy = CopySparrowClip(Source, TargetPackage, Skeleton, Mesh);
 		Copy->GetOutermost()->GetMetaData().SetValue(Copy, TEXT("AesirCompanionHitTime"), *FString::SanitizeFloat(HitTime));
 		Copy->GetOutermost()->GetMetaData().SetValue(Copy, TEXT("AesirCompanionHitSource"),
 			SelectedMarker.IsEmpty() ? TEXT("initial duration fraction; visual calibration pending") : *SelectedMarker);
-		// Source-pack notifications must not spawn arrows, sound or duplicate damage.
-		// The project montage owns its one authoritative hit notification.
-		Copy->Notifies.Reset();
 		Copy->PostEditChange();
 		FAssetRegistryModule::AssetCreated(Copy);
 		if (!Save(Copy)) { return Fail(TEXT("could not save a restored local-only animation.")); }
@@ -356,6 +405,59 @@ bool BakeJourneyClips(USkeleton* Skeleton)
 }
 }
 #endif
+
+bool UAesirCompanionAnimationEditorLibrary::CreateAliceSparrowAssets()
+{
+#if WITH_EDITOR
+	using namespace AesirCompanionAnimationEditor;
+	if (GEditor && GEditor->PlayWorld) return Fail(TEXT("Stop Play before creating Sparrow assets."));
+	USkeleton* Skeleton = Load<USkeleton>(SkeletonPath);
+	USkeletalMesh* Mesh = Load<USkeletalMesh>(MeshPath);
+	if (!Skeleton || !Mesh || Mesh->GetSkeleton() != Skeleton || !Skeleton->ContainsSlotName(SlotName))
+		return Fail(TEXT("Expected Alice's Sparrow skeleton and DefaultSlot."));
+
+	const FString Root = TEXT("/Game/Aesir/Animations/Companions/Alice/Sparrow/");
+	struct FSparrowClip { const TCHAR* Name; int32 DrawFrames; };
+	const FSparrowClip Clips[] = {
+		{TEXT("Primary_Fire_Med"), 11}, {TEXT("Primary_Fire_Fast"), 8}, {TEXT("Primary_Fire_Slow"), 13},
+		{TEXT("R_Ability_Slow_Fire"), 14}, {TEXT("R_Ability_Med_Fire"), 12},
+		{TEXT("Jog_Left"), 0}, {TEXT("Jog_Right"), 0}, {TEXT("Jog_Bwd"), 0},
+		{TEXT("Emote_Bow_M1"), 0}, {TEXT("Emote_BowBalance_T1"), 0}, {TEXT("Emote_Taunt_KickUpDust_M2"), 0}
+	};
+	for (const FSparrowClip& Spec : Clips)
+	{
+		const FString Package = Root + TEXT("AS_Alice_") + Spec.Name;
+		UAnimSequence* Clip = Load<UAnimSequence>(ObjectPath(Package));
+		if (!Clip)
+		{
+			UAnimSequence* Source = Load<UAnimSequence>(ObjectPath(FString(SourcePrefix) + Spec.Name));
+			if (FPackageName::DoesPackageExist(Package) || !Source || !SameRawBones(Source->GetSkeleton(), Skeleton))
+				return Fail(TEXT("Incompatible or missing Sparrow clip, or unreadable output."));
+			Clip = CopySparrowClip(Source, Package, Skeleton, Mesh);
+			Clip->PostEditChange();
+			FAssetRegistryModule::AssetCreated(Clip);
+			if (!Save(Clip)) return Fail(TEXT("Cannot save Sparrow clip."));
+		}
+		if (Clip->GetSkeleton() != Skeleton || Clip->GetOutermost()->IsDirty() || !Clip->Notifies.IsEmpty())
+			return Fail(TEXT("Unexpected Alice clip, preserving local edits."));
+		if (!Spec.DrawFrames) continue;
+
+		// At 30 Hz bow_string_mid snaps back between frames 0 and 1.
+		const float Draw = Spec.DrawFrames / 30.f;
+		const float Hit = Draw + 1.f / 30.f;
+		const FString Shot = Root + TEXT("AM_Alice_") + Spec.Name;
+		UAnimMontage* Montage = Load<UAnimMontage>(ObjectPath(Shot));
+		const bool bCreate = !Montage;
+		if (bCreate && (FPackageName::DoesPackageExist(Shot) || !CreateShotMontage(Montage, Shot, Clip, Hit, Draw)))
+			return Fail(TEXT("Could not author Alice shot."));
+		if (!ValidateMontage(Montage, Clip, Skeleton, Hit, Draw) || (bCreate ? !Save(Montage) : Montage->GetOutermost()->IsDirty()))
+			return Fail(TEXT("Alice shot validation or save failed."));
+	}
+	return true;
+#else
+	return false;
+#endif
+}
 
 bool UAesirCompanionAnimationEditorLibrary::CreateCompanionExplorationAssets()
 {
@@ -553,26 +655,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateCompanionCombatAnimationAssets
 		else
 		{
 			if (FPackageName::DoesPackageExist(Package)) { return Fail(TEXT("existing montage package cannot be loaded; preserving it.")); }
-			UAnimMontage* Dynamic = UAnimMontage::CreateSlotAnimationAsDynamicMontage(Sequence, SlotName, 0.08f, 0.12f, 1.0f, 1);
-			if (!Dynamic) { return Fail(TEXT("could not create a montage from the compatible combat animation.")); }
-			Montage = DuplicateObject<UAnimMontage>(Dynamic, CreatePackage(*Package), Spec.Montage);
-			Montage->ClearFlags(RF_Transient);
-			Montage->SetFlags(RF_Public | RF_Standalone | RF_Transactional);
-			// Dynamic montages set the runtime length directly. A saved UE 5.8
-			// montage also needs its editor data model duration initialized.
-			Montage->GetController().SetFrameRate(Sequence->GetSamplingFrameRate(), false);
-			Montage->SetCompositeLength(Sequence->GetPlayLength());
-			UAnimNotify_PlayMontageNotify* Notify = NewObject<UAnimNotify_PlayMontageNotify>(Montage, TEXT("CompanionCombatHitNotify"), RF_Transactional);
-			FNameProperty* NotifyNameProperty = FindFProperty<FNameProperty>(Notify->GetClass(), TEXT("NotifyName"));
-			if (!NotifyNameProperty) { return Fail(TEXT("engine montage notification schema changed.")); }
-			NotifyNameProperty->SetPropertyValue_InContainer(Notify, HitName);
-			FAnimNotifyEvent& Event = Montage->Notifies.AddDefaulted_GetRef();
-			Event.NotifyName = HitName;
-			Event.Notify = Notify;
-			Event.MontageTickType = EMontageNotifyTickType::BranchingPoint;
-			Event.Link(Montage, HitTime);
-			Montage->PostEditChange();
-			FAssetRegistryModule::AssetCreated(Montage);
+			if (!CreateShotMontage(Montage, Package, Sequence, HitTime)) return false;
 			if (!ValidateMontage(Montage, Sequence, Skeleton, HitTime) || !Save(Montage)) { return Fail(TEXT("new montage validation/save failed.")); }
 		}
 		if (!ConfigureDefault(Companion, Spec.Property, Montage, bDefaultsChanged) || !ConfigureRate(Companion, Spec.RateProperty))

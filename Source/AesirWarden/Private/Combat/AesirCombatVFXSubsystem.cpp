@@ -13,6 +13,8 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "Kismet/GameplayStatics.h"
+#include "Camera/PlayerCameraManager.h"
 #include "GameFramework/Character.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -41,7 +43,7 @@ namespace
 
 	const FName TintParameter(TEXT("Tint"));
 	const FName GlowParameter(TEXT("Glow"));
-	const FName RightHand(TEXT("hand_r"));
+	const FName AliceBow(TEXT("bow_base"));
 
 	TAutoConsoleVariable<float> CVarBladeGlow(TEXT("Aesir.Player.BladeGlow"), 1.f,
 		TEXT("Player sword trail intensity for the Main map. Range 0 to 3."));
@@ -303,9 +305,9 @@ void UAesirCombatVFXSubsystem::SpawnAliceWarmup(AActor* Alice)
 	{
 		Visual->Actor = Alice;
 		Visual->HandMesh = Alice->FindComponentByClass<USkeletalMeshComponent>();
-		if (USkeletalMeshComponent* Mesh = Visual->HandMesh.Get(); Mesh && Mesh->DoesSocketExist(RightHand))
+		if (USkeletalMeshComponent* Mesh = Visual->HandMesh.Get(); Mesh && Mesh->DoesSocketExist(AliceBow))
 		{
-			Visual->HandSocket = RightHand;
+			Visual->HandSocket = AliceBow;
 		}
 		UpdateVisual(*Visual);
 		UE_LOG(LogAesirWarden, Display, TEXT("Combat VFX spawned: AliceWarmup"));
@@ -315,6 +317,39 @@ void UAesirCombatVFXSubsystem::SpawnAliceWarmup(AActor* Alice)
 void UAesirCombatVFXSubsystem::StopAliceWarmup(AActor* Alice)
 {
 	StopOwnedVisual(EEffect::AliceWarmup, Alice);
+}
+
+void UAesirCombatVFXSubsystem::SpawnAliceArrow(AActor* Alice, const FVector& Impact, bool bExplosion)
+{
+	if (!IsLiveVisualOwner(Alice)) return;
+	const auto* Mesh = Alice->FindComponentByClass<USkeletalMeshComponent>();
+	if (!Mesh || !Mesh->DoesSocketExist(AliceBow)) return;
+	const FVector Start = Mesh->GetSocketLocation(AliceBow);
+	const FVector Delta = Impact - Start;
+	if (Delta.SizeSquared() < FMath::Square(20.0)) return;
+	const FLinearColor Color = bExplosion ? FLinearColor(0.57f, 0.26f, 1.f) : FLinearColor(0.22f, 0.91f, 1.f);
+	if (FVisual* Trail = CreateVisual(EEffect::AliceArrow, Start, 10, bExplosion ? 0.24f : 0.16f, Color))
+	{
+		Trail->ArrowDelta = Delta;
+		UpdateVisual(*Trail);
+		UE_LOG(LogAesirWarden, Verbose, TEXT("Alice arrow trail: power=%d length=%.0f"), bExplosion, Delta.Size());
+	}
+}
+
+void UAesirCombatVFXSubsystem::ShowTeamMark(AActor* Boss, float Duration)
+{
+	if (!IsLiveVisualOwner(Boss)) return;
+	HideTeamMark(Boss);
+	if (FVisual* Mark = CreateVisual(EEffect::TeamMark, Boss->GetActorLocation(), 5, Duration, FLinearColor(0.12f, 0.92f, 1.f)))
+	{
+		Mark->Actor = Boss;
+		UpdateVisual(*Mark);
+	}
+}
+
+void UAesirCombatVFXSubsystem::HideTeamMark(AActor* Boss)
+{
+	StopOwnedVisual(EEffect::TeamMark, Boss);
 }
 
 void UAesirCombatVFXSubsystem::SpawnAliceExplosion(const FVector& Location)
@@ -748,7 +783,7 @@ void UAesirCombatVFXSubsystem::Tick(float DeltaSeconds)
 	{
 		FVisual& Visual = Visuals[Index];
 		Visual.Age += DeltaSeconds;
-		const bool bUsesOwner = Visual.Kind == EEffect::Warning || Visual.Kind == EEffect::AliceWarmup;
+		const bool bUsesOwner = Visual.Kind == EEffect::Warning || Visual.Kind == EEffect::AliceWarmup || Visual.Kind == EEffect::TeamMark;
 		if (!Visual.Mesh.IsValid() || Visual.Age >= Visual.Lifetime || (bUsesOwner && !IsLiveVisualOwner(Visual.Actor.Get())))
 		{
 			RemoveVisual(Index);
@@ -824,6 +859,43 @@ void UAesirCombatVFXSubsystem::UpdateVisual(FVisual& Visual)
 		break;
 	}
 
+	case EEffect::TeamMark:
+	{
+		const AActor* Target = Visual.Actor.Get();
+		const auto* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+		if (!Target || !Camera) return;
+		const FVector Chest = Target->GetActorLocation() + FVector(0, 0, 43);
+		const FVector TowardCamera = (Camera->GetCameraLocation() - Chest).GetSafeNormal();
+		Mesh->SetWorldLocationAndRotation(Chest + TowardCamera * 69., TowardCamera.Rotation());
+		const float Pulse = 1.f + 0.09f * FMath::Sin(Visual.Age * 11.f);
+		const float Radius = (11.f + 5.f * Fade) * Pulse;
+		for (int32 I = 0; I < 4; ++I)
+		{
+			const FQuat Turn(FVector::ForwardVector, (I + 0.5f) * UE_HALF_PI);
+			Visual.Pieces[I] = FTransform(Turn, Turn.RotateVector(FVector(0, Radius, 0)),
+				FVector(0.016, 0.018, Radius * 0.014));
+		}
+		Visual.Pieces[4] = FTransform(FRotator(0, 0, 45), FVector::ZeroVector, FVector(0.045 * Pulse));
+		Glow = 4.f * Pulse * FMath::Min(1.f, Fade * 6.f);
+		break;
+	}
+	case EEffect::AliceArrow:
+	{
+		// GAS confirms an instant hit. Leave a taper that burns away towards
+		// the impact instead of showing a projectile arriving after damage.
+		const FQuat Aim = Visual.ArrowDelta.Rotation().Quaternion();
+		const double Step = (1.0 - EaseOut) / Visual.Pieces.Num();
+		const double Length = Visual.ArrowDelta.Size() * Step;
+		for (int32 Index = 0; Index < Visual.Pieces.Num(); ++Index)
+		{
+			const double T = (Index + 0.5) / Visual.Pieces.Num();
+			const double Width = (0.5 + 1.9 * T) * Fade;
+			Visual.Pieces[Index] = FTransform(Aim, Visual.ArrowDelta * (EaseOut + (Index + 0.5) * Step),
+				FVector(Length * 1.02, Width, Width) * 0.01);
+		}
+		Glow = 6.f * Fade;
+		break;
+	}
 	case EEffect::AliceExplosion:
 		DrawRing(Visual.Pieces, ExplosionRingPieces, FMath::Lerp(36.0f, 156.0f, EaseOut),
 			FMath::Lerp(10.0f, 2.0f, Progress), 4.0f, 9.0f, false, -25.0f);

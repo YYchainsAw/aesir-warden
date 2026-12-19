@@ -596,12 +596,15 @@ void UAesirCombatHUDWidget::RefreshRouteHint()
 	{
 		const auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
 		const auto* AI = RouteCompanion.IsValid() ? Cast<AAesirCompanionAIController>(RouteCompanion->GetController()) : nullptr;
-		const bool bShowDiscovery = AI && !AI->GetDiscoveryHint().IsEmpty() && PC && !PC->IsCompanionChatOpen() &&
+		const bool bShowDiscovery = AI && PC && !PC->IsCompanionChatOpen() &&
 			!DisplayedBoss.IsValid() && (!RouteLesson.IsValid() || !RouteLesson->IsActive()) &&
 			CombatCalloutTimeRemaining <= 0.f && FlowDirector.IsValid() &&
 			FlowDirector->GetFlowState() == EAesirLevelFlowState::Exploration;
-		if (bShowDiscovery && !Label->GetText().EqualTo(AI->GetDiscoveryHint())) Label->SetText(AI->GetDiscoveryHint());
-		Label->SetVisibility(bShowDiscovery ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+		FText InteractionHint = bShowDiscovery ? AI->GetDiscoveryHint() : FText::GetEmpty();
+		if (bShowDiscovery && InteractionHint.IsEmpty() && AI->CanGreetAlice())
+			InteractionHint = LOCTEXT("AliceGreet", "H    和艾莉打招呼");
+		if (!InteractionHint.IsEmpty() && !Label->GetText().EqualTo(InteractionHint)) Label->SetText(InteractionHint);
+		Label->SetVisibility(!InteractionHint.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	}
 	const double Now = GetWorld()->GetTimeSeconds();
 	// A tutorial callout can outlast the walk to the next sign. Defer the

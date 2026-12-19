@@ -364,6 +364,7 @@ private:
 	FVector PreviousTraceEnd = FVector::ZeroVector;
 	EAesirAttackType CurrentAttackType = EAesirAttackType::None;
 	int32 CurrentComboIndex = INDEX_NONE;
+	int32 BossPlayerHitsThisMove = 0;
 	int32 CurrentAttackWindowIndex = INDEX_NONE;
 	EAesirAttackType BufferedAttackType = EAesirAttackType::None;
 	double BufferedAttackExpireTime = -1.0;

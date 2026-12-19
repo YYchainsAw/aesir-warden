@@ -40,6 +40,10 @@ private:
 	UAesirBossProcessSubsystem* GetProcessHost() const;
 	FString ResolveUnmanagedServiceBaseUrl() const;
 	float ResolveRequestTimeoutSeconds() const;
+	static void ApplyPhaseTwoCooldowns(FAesirBossObservation& Observation, float RetreatAt, float AreaAt);
+	friend class FAesirPhaseTwoPacingTest;
+	float RetreatReadyAt = 0.f;
+	float AreaReadyAt = 0.f;
 	void RequestDecision();
 	void RequestStyleHealth(const FString& BaseUrl);
 	void HandleStyleHealth(FHttpRequestPtr Request, FHttpResponsePtr Response, bool bSucceeded);
