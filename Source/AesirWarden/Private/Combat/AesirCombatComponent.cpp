@@ -30,6 +30,9 @@
 #include "Sound/SoundBase.h"
 #include "TimerManager.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
+#include "AI/Boss/AesirBossAIController.h"
+#include "Characters/Enemy/AesirBossAnimInstance.h"
+#include "AI/Boss/AesirBossActionComponent.h"
 
 namespace
 {
@@ -168,10 +171,14 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 	UWorld* World = GetWorld();
 	AActor* OwnerActor = GetOwner();
 
-	if (!World || !IsValid(OwnerActor) || TraceSampleCount < 2)
+	// A perfect guard can cancel the montage synchronously. Its notify end
+	// must not run another closing sweep while this contact is resolving.
+	if (!bAttackTraceActive || bResolvingWeaponSweep ||
+		!World || !IsValid(OwnerActor) || TraceSampleCount < 2)
 	{
 		return;
 	}
+	TGuardValue<bool> Resolving(bResolvingWeaponSweep, true);
 	if (const ACharacter* Player = Cast<ACharacter>(OwnerActor);
 		Player && Player->IsPlayerControlled() && Player->IsLocallyControlled() &&
 		(CurrentAttackType == EAesirAttackType::Light || CurrentAttackType == EAesirAttackType::Heavy))
@@ -344,11 +351,10 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 				}
 			}
 
-			/*UE_LOG(
-				LogTemp,
-				Log,
-				TEXT("Weapon trace hit: %s"),
-				*HitActor->GetName());*/
+			// CancelAttack clears the hit set. Retire the old sweep before a
+			// second sample can hit this actor again with reset reaction data.
+			if (!bAttackTraceActive || !HitActorsThisAttack.Contains(HitActorKey))
+				return;
 
 			if (bDrawDebugWeaponTrace)
 			{
@@ -478,6 +484,11 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 
 	if (bDefendedWithoutGuardPressure)
 	{
+		if (auto* Defender = Cast<ACharacter>(TargetActor); Defender && Defender->GetMesh())
+		{
+			if (auto* Anim = Cast<UAesirBossAnimInstance>(Defender->GetMesh()->GetAnimInstance()))
+				Anim->ReactToContact(true);
+		}
 		FGameplayEventData Payload;
 		Payload.EventTag =
 			AesirGameplayTags::Event_Combat_Defend_Blocked;
@@ -1429,6 +1440,16 @@ bool UAesirCombatComponent::GetActiveTelegraph(
 	return true;
 }
 
+bool UAesirCombatComponent::ResumeAttackTelegraph(const UAnimMontage* Montage)
+{
+	if (!Montage || Montage != ActiveAttackVariant.Get() || !IsAttacking() ||
+		bTelegraphActive || IsDamageWindowActive() || CurrentAttackWindowIndex == INDEX_NONE)
+		return false;
+
+	BeginAttackTelegraph(CurrentAttackType);
+	return true;
+}
+
 void UAesirCombatComponent::BeginAttackTelegraph(EAesirAttackType AttackType)
 {
 	if (AttackType == EAesirAttackType::None)
@@ -1590,7 +1611,7 @@ void UAesirCombatComponent::BeginAttackTrace()
 	}
 
 	const bool bArea = CurrentAttackType == EAesirAttackType::UnblockableArea;
-	if (!VFX || CurrentAttackWindowIndex != 0 || (!bArea && CurrentAttackType != EAesirAttackType::Heavy))
+	if (!VFX)
 	{
 		return;
 	}
@@ -1599,6 +1620,13 @@ void UAesirCombatComponent::BeginAttackTrace()
 	{
 		return;
 	}
+	const APawn* Pawn = Cast<APawn>(Owner);
+	const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
+	const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
+	VFX->StartBossSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart, CurrentAttackType,
+		Actions && Actions->IsPhaseTwo());
+	if (!bArea && CurrentAttackType != EAesirAttackType::Heavy) return;
+
 	// This is the authored strike window. The floor effect also plays on a missed swing.
 	const FVector Footprint = bArea ? Owner->GetActorLocation()
 		: Owner->GetActorLocation() + Owner->GetActorForwardVector() * 145.0;
@@ -1635,14 +1663,9 @@ void UAesirCombatComponent::EndAttackTrace()
 	}
 
 	bAttackTraceActive = false;
-	if (const ACharacter* Player = Cast<ACharacter>(GetOwner()); Player && Player->IsPlayerControlled())
-	{
-		if (UAesirCombatVFXSubsystem* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
-		{
-			VFX->StopPlayerSwing(GetOwner());
-		}
-	}
-	
+	if (auto* VFX = GetWorld() ? GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>() : nullptr)
+		VFX->StopWeaponSwing(GetOwner());
+
 	SetComponentTickEnabled(false);
 	HitActorsThisAttack.Reset();
 }

@@ -39,7 +39,9 @@ public:
 	void StartPlayerCharge(AActor* Player, UMeshComponent* WeaponMesh, FName Socket);
 	void SamplePlayerSwing(const AActor* Player, const FVector& PreviousStart, const FVector& PreviousEnd,
 		const FVector& CurrentStart, const FVector& CurrentEnd);
-	void StopPlayerSwing(AActor* Player);
+	void StartBossSwing(AActor* Boss, UMeshComponent* WeaponMesh, FName Socket, const FVector& BladeStart,
+		EAesirAttackType Type, bool bPhaseTwo);
+	void StopWeaponSwing(AActor* Owner);
 	void SpawnPlayerWeaponHit(const FVector& Location, const FVector& OutgoingNormal, bool bHeavy);
 
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
@@ -161,6 +163,12 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraSystem> PerfectHit;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> IceTrail;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> IceImpact;
 
 	TWeakObjectPtr<AActor> VisualHost;
 	TArray<FTrackedNiagara> TrackedNiagara;

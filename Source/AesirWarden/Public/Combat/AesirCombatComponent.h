@@ -98,6 +98,9 @@ public:
 	/** Populates both outputs when an attack telegraph is active. */
 	bool GetActiveTelegraph(EAesirAttackType& OutAttackType, EAesirGuardInteraction& OutGuardInteraction) const;
 
+	/** Reopen the cue for a later swing of the same multi-hit montage. */
+	bool ResumeAttackTelegraph(const UAnimMontage* Montage);
+
 	void CancelAttack(float BlendOutTime = 0.1f);
 
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Combat|Guard Counter")
@@ -371,6 +374,7 @@ private:
 	bool bHasCompletedAttackWindowThisStep = false;
 	double AttackWindowEndedTime = -1.0;
 	bool bAttackTraceActive = false;
+	bool bResolvingWeaponSweep = false;
 	bool bTelegraphActive = false;
 	FTimerHandle RecoveryCancelTimerHandle;
 	FTimerHandle AttackRecoilTimerHandle;
