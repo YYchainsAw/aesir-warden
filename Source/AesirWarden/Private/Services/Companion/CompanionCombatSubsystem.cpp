@@ -373,6 +373,10 @@ void UCompanionCombatSubsystem::BeginLocalBossEncounter(AActor* Boss)
 			PoiseBurstExecutor = It->FindComponentByClass<UAesirCompanionCombatComponent>();
 			if (PoiseBurstExecutor.IsValid())
 			{
+				BindBattleSupport(Boss);
+				ArcherExecutionHandle = PoiseBurstExecutor->OnExecutionReported.AddUObject(this, &ThisClass::ObserveArcherShot);
+				if (auto* Health = It->FindComponentByClass<UAesirHealthComponent>())
+					Health->OnHealthChanged.AddUniqueDynamic(this, &ThisClass::ObserveArcherHealth);
 				// Health is clamped in PostGameplayEffectExecute. The incoming damage
 				// attribute still carries the instigator that actually landed the hit.
 				if (auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss))
@@ -389,6 +393,7 @@ void UCompanionCombatSubsystem::BeginLocalBossEncounter(AActor* Boss)
 
 void UCompanionCombatSubsystem::EndLocalBossEncounter()
 {
+	UnbindBattleSupport();
 	if (auto* ASC = TeamTarget.Get())
 		ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetDamageAttribute()).Remove(BossDamageHandle);
 	BossDamageHandle.Reset();
@@ -400,6 +405,10 @@ void UCompanionCombatSubsystem::EndLocalBossEncounter()
 	if (UAesirCompanionCombatComponent* Executor = PoiseBurstExecutor.Get())
 	{
 		Executor->OnExecutionReported.Remove(PoiseBurstExecutionHandle);
+		Executor->OnExecutionReported.Remove(ArcherExecutionHandle);
+		if (auto* Health = Executor->GetOwner()->FindComponentByClass<UAesirHealthComponent>())
+			Health->OnHealthChanged.RemoveDynamic(this, &ThisClass::ObserveArcherHealth);
+		Executor->StopArcherStep();
 		if (!PoiseBurstDirectiveId.IsEmpty()) { Executor->CancelPoiseBurst(PoiseBurstDirectiveId, TEXT("ENCOUNTER_ENDED")); }
 		Executor->YieldAutonomousBasicAttack(true);
 	}
@@ -408,6 +417,11 @@ void UCompanionCombatSubsystem::EndLocalBossEncounter()
 	PoiseBurstStatus = FText::GetEmpty();
 	PoiseBurstExecutor.Reset();
 	PoiseBurstBossState.Reset();
+	if (PoiseBurstWorld.IsValid()) PoiseBurstWorld->GetTimerManager().ClearTimer(EvadeTimer);
+	ArcherExecutionHandle.Reset();
+	SecondShotId.Reset();
+	FollowShotUntil = NextStepAt = NextEvadeAt = 0.0;
+	bShiftAfterVolley = false;
 	PoiseBurstWorld.Reset();
 	NextAutonomousAttackAt = 0.0;
 }
@@ -427,6 +441,8 @@ FText UCompanionCombatSubsystem::GetPoiseBurstStatus() const
 void UCompanionCombatSubsystem::TogglePoiseBurst()
 {
 	if (!CanShowPoiseBurst() || !PoiseBurstDirectiveId.IsEmpty()) { return; }
+	CancelRescue();
+	ClearTeamMark();
 	DeferAutonomousBasicAttack();
 	if (bPoiseBurstArmed)
 	{
@@ -440,6 +456,8 @@ void UCompanionCombatSubsystem::TogglePoiseBurst()
 		PoiseBurstStatus = PoiseBurstFailure(TEXT("COMPANION_DEAD"));
 		return;
 	}
+	PoiseBurstWorld->GetTimerManager().ClearTimer(EvadeTimer);
+	PoiseBurstExecutor->StopArcherStep();
 	bPoiseBurstArmed = true;
 	PoiseBurstStatus = LOCTEXT("BurstWaiting", "等待 Boss 破韧");
 	PoiseBurstExecutor->YieldAutonomousBasicAttack(true);
@@ -563,7 +581,22 @@ void UCompanionCombatSubsystem::ObserveBossDamage(const FOnAttributeChangeData& 
 	const APawn* Player = UGameplayStatics::GetPlayerPawn(PoiseBurstWorld.Get(), 0);
 	if (!Player || Context.GetInstigator() != Player || Context.GetEffectCauser() != Player) return;
 	const double Now = PoiseBurstWorld->GetTimeSeconds();
-	if (Now >= NextTeamStrikeAt) TeamStrikeUntil = Now + 1.8;
+	PlayerPressureUntil = Now + 4.;
+	const bool bArrowFirst = CanLinkRecentArrow(Now);
+	if (MarkUntil >= Now || bArrowFirst)
+	{
+		if (bArrowFirst)
+		{
+			NextTeamStrikeAt = Now + 7.;
+			TeamStrikeUntil = RecentArrowUntil = -1.;
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_ARROW_FIRST: confirmed"));
+		}
+		// One confirmed player contact consumes the mark. Resolve outside the
+		// incoming GAS effect so a lethal hit or encounter teardown wins.
+		ClearTeamMark();
+		TeamHitTimer = PoiseBurstWorld->GetTimerManager().SetTimerForNextTick(this, &ThisClass::ResolveTeamHit);
+	}
+	else if (Now >= NextTeamStrikeAt) TeamStrikeUntil = Now + 2.6;
 }
 
 bool UCompanionCombatSubsystem::HasTeamStrikeWindow(double Now) const
@@ -576,9 +609,75 @@ bool UCompanionCombatSubsystem::CanRescue(float Health, float MaxHealth) const
 	return !bRescueSpent && FMath::IsFinite(MaxHealth) && Health > 0.f && Health <= MaxHealth * 0.30f;
 }
 
+void UCompanionCombatSubsystem::ObserveArcherShot(const CompanionCombat::FDirective& Directive,
+	const FString& Result, const FString& Reason)
+{
+	if (!Directive.bLocalAutonomousAttack)
+	{
+		if (Result == TEXT("accepted"))
+		{
+			CancelRescue();
+			DeferAutonomousBasicAttack();
+		}
+		return;
+	}
+	if (Result == TEXT("accepted")) return;
+	if (TeamDirectiveId == Directive.DirectiveId)
+	{
+		TeamDirectiveId.Reset();
+		if (Result != TEXT("executed") && Reason != TEXT("TARGET_NOT_DAMAGEABLE")) TeamStrikeUntil = -1.;
+	}
+	const bool bSecond = Directive.DirectiveId == SecondShotId;
+	if (bSecond) SecondShotId.Reset();
+	if (Result != TEXT("executed") || !CanShowPoiseBurst() || bPoiseBurstArmed) return;
+	const double Now = PoiseBurstWorld->GetTimeSeconds();
+	if (bSecond)
+	{
+		bShiftAfterVolley = true;
+		NextStepAt = Now;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_VOLLEY: completed=2"));
+	}
+	else
+	{
+		// The BT may issue exactly one follow-up after the first montage has
+		// completed. No latent shot survives a command, a hit or the encounter.
+		FollowShotUntil = Now + 1.25;
+	}
+}
+
+void UCompanionCombatSubsystem::ObserveArcherHealth(float Health, float, float Delta)
+{
+	if (Delta >= 0.f || !CanShowPoiseBurst()) return;
+	CancelRescue();
+	if (Health <= 0.f) return;
+	FollowShotUntil = 0.0;
+	bShiftAfterVolley = false;
+	const double Now = PoiseBurstWorld->GetTimeSeconds();
+	if (bPoiseBurstArmed || !PoiseBurstDirectiveId.IsEmpty() || Now < NextEvadeAt) return;
+	auto* Alice = PoiseBurstExecutor.Get();
+	if (Alice->HasPendingCombatDirective() && !Alice->HasPendingAutonomousBasicAttack()) return;
+	NextEvadeAt = Now + 3.0;
+	NextAutonomousAttackAt = FMath::Max(NextAutonomousAttackAt, Now + 0.95);
+	NextStepAt = Now + 1.5;
+	// Allow the hit reaction to read, then move out of the next swing.
+	Alice->YieldAutonomousBasicAttack(true);
+	if (CanShowPoiseBurst())
+		PoiseBurstWorld->GetTimerManager().SetTimer(EvadeTimer, this, &ThisClass::EvadeAfterHit, 0.17f, false);
+}
+
+void UCompanionCombatSubsystem::EvadeAfterHit()
+{
+	if (!CanShowPoiseBurst() || bPoiseBurstArmed || !PoiseBurstDirectiveId.IsEmpty() ||
+		PoiseBurstExecutor->HasPendingCombatDirective()) return;
+	PoiseBurstExecutor->StopArcherStep();
+	PoiseBurstExecutor->StartArcherStep(PoiseBurstBossState->GetOwner(), true);
+}
+
 void UCompanionCombatSubsystem::DeferAutonomousBasicAttack()
 {
-	TeamStrikeUntil = -1.0;
+	FollowShotUntil = 0.0;
+	bShiftAfterVolley = false;
+	TeamStrikeUntil = RecentArrowUntil = -1.0;
 	if (const UWorld* World = PoiseBurstWorld.Get())
 	{
 		NextAutonomousAttackAt = World->GetTimeSeconds() + AutonomousAttackInterval;
@@ -591,11 +690,7 @@ void UCompanionCombatSubsystem::TryAutonomousBasicAttack(UAesirCompanionCombatCo
 		!PoiseBurstDirectiveId.IsEmpty() || Executor->HasPendingCombatDirective()) { return; }
 
 	const UWorld* World = PoiseBurstWorld.Get();
-	if ((ActiveStep.IsValid() && ActiveStep->bPlayerCommand) ||
-		PendingSteps.ContainsByPredicate([](const TSharedPtr<FStep>& Step) { return Step->bPlayerCommand; }))
-	{
-		return;
-	}
+	if (HasPlayerOrder() || RescueInstance != INDEX_NONE) return;
 	const auto* Player = Cast<AAesirPlayerCharacter>(UGameplayStatics::GetPlayerPawn(World, 0));
 	AActor* Boss = PoiseBurstBossState->GetOwner();
 	const AActor* Alice = Executor->GetOwner();
@@ -605,24 +700,40 @@ void UCompanionCombatSubsystem::TryAutonomousBasicAttack(UAesirCompanionCombatCo
 	{
 		return;
 	}
-	// Boss montages drive telegraphs directly, independent of the generic AI state.
-	if (CanRescue(Player->GetGASHealth(), Player->GetGASMaxHealth()) && Executor->TryInterruptForRescue(Boss))
-	{
-		bRescueSpent = true;
-		DeferAutonomousBasicAttack();
-		return;
-	}
-	if (PoiseBurstBossState->IsInCombatState(EAesirCombatState::Attacking)) return;
+	if (Executor->GetStepTarget() || World->GetTimerManager().IsTimerActive(EvadeTimer)) return;
 	const double Now = World->GetTimeSeconds();
-	const bool bTeamStrike = HasTeamStrikeWindow(Now);
-	if (!bTeamStrike && Now < NextAutonomousAttackAt) return;
-	DeferAutonomousBasicAttack();
-	const FString Id = NewCombatId();
-	if (Executor->ExecuteAutonomousBasicAttack(Boss, Id) && bTeamStrike)
+	const bool bDanger = PoiseBurstBossState->IsInCombatState(EAesirCombatState::Attacking);
+	const double Distance = FVector::Dist2D(Alice->GetActorLocation(), Boss->GetActorLocation());
+	if (bDanger) FollowShotUntil = 0.0;
+	if (Now >= NextStepAt && ((bDanger && Distance < 420.) || bShiftAfterVolley))
 	{
-		NextTeamStrikeAt = Now + 7.0;
-		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_STRIKE: directive=%s"), *Id);
+		bShiftAfterVolley = false;
+		NextStepAt = Now + 1.8;
+		if (Executor->StartArcherStep(Boss, bDanger)) return;
 	}
+	// A distant archer can answer a player's hit during a swing. Keep normal
+	// volleys defensive and let the BT revisit an evading target next tick.
+	const bool bTeamStrike = HasTeamStrikeWindow(Now);
+	if (YieldToPlayerExecution(Boss) || (bDanger && (!bTeamStrike || Distance < 550.))) return;
+	if (FollowShotUntil <= Now && !bTeamStrike && Now < NextAutonomousAttackAt) return;
+	if (Executor->ShouldHoldArrow(Boss)) return;
+	if (FollowShotUntil > Now)
+	{
+		FollowShotUntil = 0.0;
+		if (Executor->CanFollowUp(Boss))
+		{
+			const FString Id = NewCombatId();
+			SecondShotId = Id;
+			if (!Executor->ExecuteAutonomousBasicAttack(Boss, Id)) SecondShotId.Reset();
+			return;
+		}
+	}
+	// Keep the original deadline across a dodge during approach/draw.
+	// A failed shot can retry, but cannot extend the window by itself.
+	NextAutonomousAttackAt = Now + AutonomousAttackInterval;
+	const FString Id = NewCombatId();
+	if (bTeamStrike) TeamDirectiveId = Id;
+	if (!Executor->ExecuteAutonomousBasicAttack(Boss, Id) && bTeamStrike) TeamDirectiveId.Reset();
 }
 
 bool UCompanionCombatSubsystem::IsLocalContextUsable() const

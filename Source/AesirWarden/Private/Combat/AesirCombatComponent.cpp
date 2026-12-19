@@ -32,6 +32,7 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "AI/Boss/AesirBossAIController.h"
 #include "Characters/Enemy/AesirBossAnimInstance.h"
+#include "Abilities/Boss/AesirBossAttackTiming.h"
 #include "AI/Boss/AesirBossActionComponent.h"
 
 namespace
@@ -368,7 +369,7 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 
 bool UAesirCombatComponent::IsInExecutionRange(float Health, float MaxHealth)
 {
-	return Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.15f;
+	return Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.20f;
 }
 
 bool UAesirCombatComponent::IsExecutionTarget(const AActor* Target)
@@ -437,8 +438,8 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	const bool bEvadeCounter = bCounterContact && bPendingEvadeCounter;
 	if (bCounterContact)
 		PendingCounterTarget.Reset();
-	if (const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
-		Mode && Mode->GetMatchResult() != EAesirMatchResult::None) return true;
+	const auto* Match = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (Match && Match->GetMatchResult() != EAesirMatchResult::None) return true;
 
 	UAbilitySystemComponent* TargetASC =
 		UAbilitySystemBlueprintLibrary::
@@ -622,6 +623,13 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	if (!Spec.Data.IsValid())
 		return true;
 
+	// Only the registered boss's successive blade contacts on the player
+	// scale down. Guard pressure and the selected difficulty remain separate.
+	const bool bBossContact = CurrentAttackWindowIndex != INDEX_NONE && Match &&
+		Match->GetMatchBoss() == GetOwner() && Match->IsMatchPlayer(TargetActor);
+	if (bBossContact)
+		Damage *= AesirBossAttackTiming::ContactDamageScale(BossPlayerHitsThisMove);
+
 	// A finisher is still one real heavy weapon contact, subject to guard,
 	// dodge and the normal damage effect. Never write the boss health directly.
 	const bool bExecution = CurrentAttackType == EAesirAttackType::Heavy && Damage > 0.0f &&
@@ -665,6 +673,9 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		const float HealthAfter = CoreAttributes
 			? CoreAttributes->GetHealth()
 			: 0.0f;
+
+		if (bBossContact && HealthAfter < HealthBefore && CurrentAttackWindowIndex != INDEX_NONE)
+			++BossPlayerHitsThisMove;
 
 		const float GuardPressureAfter = PlayerAttributes
 			? PlayerAttributes->GetGuardPressure()
@@ -1147,6 +1158,7 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 		ConfigurePlayerMove(Variant);
 	}
 	CurrentAttackType = AttackType;
+	BossPlayerHitsThisMove = 0;
 	CurrentComboIndex = ComboIndex;
 	if (!bWasAttacking)
 	{
@@ -1378,8 +1390,12 @@ void UAesirCombatComponent::HandleMontageEnded(
 	UAnimMontage* Montage,
 	bool bInterrupted)
 {
-	if (Montage == GetCurrentMontage())
+	if (Montage && Montage == GetCurrentMontage())
 	{
+		// A replacement can reuse the same asset before the interrupted instance
+		// finishes blending out. Its late callback must not close the new tell.
+		if (const auto* Anim = GetOwnerAnimInstance(); bInterrupted && Anim && Anim->Montage_IsPlaying(Montage))
+			return;
 		ResetCombo();
 	}
 }
@@ -1403,6 +1419,7 @@ void UAesirCombatComponent::ResetCombo()
 	bFireStrike = false;
 	StrikeScale = 1.f;
 	CurrentAttackType = EAesirAttackType::None;
+	BossPlayerHitsThisMove = 0;
 	CurrentComboIndex = INDEX_NONE;
 	CurrentAttackWindowIndex = INDEX_NONE;
 	bComboWindowOpen = false;

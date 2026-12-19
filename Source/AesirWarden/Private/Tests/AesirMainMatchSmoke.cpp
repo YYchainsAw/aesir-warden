@@ -461,7 +461,7 @@ private:
 					return Finish(TEXT("Use one encounter fixture per run."));
 				if (bProbeExecution)
 				{
-					ExecutionFraction = FParse::Param(FCommandLine::Get(), TEXT("AesirExecutionAlternate")) ? 0.12f : 0.15f;
+					ExecutionFraction = FParse::Param(FCommandLine::Get(), TEXT("AesirExecutionAlternate")) ? 0.12f : 0.20f;
 					Expected = EAesirMatchResult::Victory;
 				}
 				if (bProbeHalfHealth)
@@ -1141,7 +1141,7 @@ private:
 	bool bProbeEvade = false;
 	bool bProbeExecution = false;
 	bool bExecutionPressed = false;
-	float ExecutionFraction = 0.15f;
+	float ExecutionFraction = 0.20f;
 	double ExecutionStartedAt = -1.0;
 	bool bCapturedFall = false;
 	bool bCapturedExecution = false;

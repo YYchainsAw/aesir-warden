@@ -42,7 +42,7 @@ class FRun final : public TSharedFromThis<FRun>
 {
 public:
 	explicit FRun(UWorld* InWorld)
-		: World(InWorld), StartedAt(FPlatformTime::Seconds()), StageStartedAt(StartedAt)
+		: World(InWorld), StartedAt(FPlatformTime::Seconds()), StageStartedAt(InWorld->GetTimeSeconds())
 	{
 	}
 
@@ -69,7 +69,7 @@ private:
 	void SetStage(EStage NextStage)
 	{
 		Stage = NextStage;
-		StageStartedAt = FPlatformTime::Seconds();
+		StageStartedAt = World->GetTimeSeconds();
 	}
 
 	bool Finish(const TCHAR* Error = nullptr)
@@ -139,9 +139,11 @@ private:
 
 	bool Tick(float)
 	{
-		const double Now = FPlatformTime::Seconds();
+		if (!World.IsValid() || FPlatformTime::Seconds() - StartedAt > 75.0) { return Finish(TEXT("Timed out on /Game/Main.")); }
+		// Use the same clock as poise recovery and autonomous attacks. In fixed-step
+		// runs one wall second can outlast the entire five-second command priority window.
+		const double Now = World->GetTimeSeconds();
 		const double Elapsed = Now - StageStartedAt;
-		if (!World.IsValid() || Now - StartedAt > 75.0) { return Finish(TEXT("Timed out on /Game/Main.")); }
 
 		UGameInstance* Instance = World->GetGameInstance();
 		auto* Combat = Instance ? Instance->GetSubsystem<UCompanionCombatSubsystem>() : nullptr;

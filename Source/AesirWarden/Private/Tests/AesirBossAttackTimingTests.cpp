@@ -4,6 +4,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Misc/PackageName.h"
+#include "AI/Boss/AesirBossPolicyClientComponent.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
 #include "AI/Boss/AesirBossActionComponent.h"
 #include "Misc/AutomationTest.h"
@@ -13,12 +14,45 @@
 #include "GameFramework/Actor.h"
 #include "UObject/Package.h"
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirPhaseTwoPacingTest,
+	"Aesir.Boss.AttackTiming.PhaseTwoPacing", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirPhaseTwoPacingTest::RunTest(const FString&)
+{
+	FAesirBossObservation Base;
+	Base.WorldTimeSeconds = 10.f;
+	Base.DistanceToTarget = 170.f;
+	Base.bDodgeAvailable = Base.bDisengageAvailable = Base.bUnblockableAreaSkillAvailable = true;
+	auto Sample = Base;
+	UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(Sample, 11.f, 12.f);
+	TestTrue(TEXT("No approach or attack leaves original choices intact"), Sample.bDodgeAvailable && Sample.bUnblockableAreaSkillAvailable);
+	Base.bLightAttackAvailable = true;
+	Sample = Base;
+	UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(Sample, 11.f, 12.f);
+	TestTrue(TEXT("Retreats share recovery"), !Sample.bDodgeAvailable && !Sample.bDisengageAvailable);
+	TestTrue(TEXT("Area recovery preserves valid attacks only"), !Sample.bUnblockableAreaSkillAvailable &&
+		Sample.bLightAttackAvailable && !Sample.bHeavyAttackAvailable);
+	Sample = Base;
+	UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(Sample, 10.f, 10.f);
+	TestTrue(TEXT("Cooldown boundary reopens choices"), Sample.bDodgeAvailable && Sample.bUnblockableAreaSkillAvailable);
+	Sample.DistanceToTarget = 650.f;
+	Sample.bPursueAvailable = true;
+	UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(Sample, 0.f, 0.f);
+	TestTrue(TEXT("Close distance instead of retreating or slamming empty ground"),
+		Sample.bPursueAvailable && !Sample.bDodgeAvailable && !Sample.bDisengageAvailable && !Sample.bUnblockableAreaSkillAvailable);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossAttackTimingTest,
 	"Aesir.Boss.AttackTiming.Playback", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FAesirBossAttackTimingTest::RunTest(const FString& Parameters)
 {
 	using namespace AesirBossAttackTiming;
+	TestEqual(TEXT("First landed contact, including a delayed return"), ContactDamageScale(0), 1.f);
+	TestEqual(TEXT("Two heavy contacts cost 45 HP"), 30.f * (ContactDamageScale(0) + ContactDamageScale(1)), 45.f);
+	TestEqual(TEXT("Three light contacts cost 37 HP"), 20.f * ContactDamageScale(0) +
+		20.f * ContactDamageScale(1) + 20.f * ContactDamageScale(2), 37.f);
 	TestTrue(TEXT("Leave 140ms to evade"), FMath::IsNearlyEqual(LockPosition(0.75f, 0.14f), 0.61f));
 	TestEqual(TEXT("Preserve short windup"), LockPosition(0.1f, 0.14f), 0.05f);
 	TestEqual(TEXT("No window falls back to actual notify"), LockPosition(-1.0f, 0.14f), -1.0f);

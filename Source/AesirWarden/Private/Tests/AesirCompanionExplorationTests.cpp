@@ -28,8 +28,18 @@ bool FCompanionTeamworkTest::RunTest(const FString&)
 	TestFalse(TEXT("Cooldown suppresses repeated attacks"), Combat->HasTeamStrikeWindow(7.9));
 	TestTrue(TEXT("Hit window usable at cooldown boundary"), Combat->HasTeamStrikeWindow(8.0));
 	TestFalse(TEXT("Late attacks do not consume a stale window"), Combat->HasTeamStrikeWindow(9.1));
+	TestEqual(TEXT("Unassisted volley deals cover damage"), 12.f * Combat->AutonomousArrowScale(0.), 4.f);
+	Combat->PlayerPressureUntil = 11.;
+	TestEqual(TEXT("Pressure empowers an answering arrow"), 12.f * Combat->AutonomousArrowScale(10.), 8.f);
+	TestEqual(TEXT("Pressure expires without a new player hit"), 12.f * Combat->AutonomousArrowScale(11.), 4.f);
+	Combat->RecentArrowUntil = 8.9;
+	TestFalse(TEXT("Arrow-first respects teamwork cooldown"), Combat->CanLinkRecentArrow(7.9));
+	TestTrue(TEXT("A sword hit can meet a recent arrow"), Combat->CanLinkRecentArrow(8.5));
+	TestFalse(TEXT("Late sword cannot claim the arrow"), Combat->CanLinkRecentArrow(9.0));
 	Combat->DeferAutonomousBasicAttack();
 	TestFalse(TEXT("A player order supersedes queued assistance"), Combat->HasTeamStrikeWindow(8.5));
+	TestFalse(TEXT("Manual orders clear a recent arrow"), Combat->CanLinkRecentArrow(8.5));
+	Combat->ExecutionHoldUntil = 40.;
 	TestFalse(TEXT("No resurrection"), Combat->CanRescue(0.f, 150.f));
 	TestFalse(TEXT("No early rescue"), Combat->CanRescue(46.f, 150.f));
 	TestTrue(TEXT("Rescue at 30 percent"), Combat->CanRescue(45.f, 150.f));
@@ -37,6 +47,8 @@ bool FCompanionTeamworkTest::RunTest(const FString&)
 	TestFalse(TEXT("A second attack cannot be interrupted"), Combat->CanRescue(1.f, 150.f));
 	Combat->TeamStrikeUntil = 20.0;
 	Combat->EndLocalBossEncounter();
+	TestEqual(TEXT("Retry clears pressure"), 12.f * Combat->AutonomousArrowScale(0.), 4.f);
+	TestTrue(TEXT("Retry restores the execution opening"), Combat->ExecutionHoldUntil < 0.);
 	TestTrue(TEXT("Retry restores the rescue"), Combat->CanRescue(1.f, 150.f));
 	TestFalse(TEXT("Retry drops all old hit windows"), Combat->HasTeamStrikeWindow(10.0));
 	TestEqual(TEXT("Retry clears the teamwork cooldown"), Combat->NextTeamStrikeAt, 0.0);

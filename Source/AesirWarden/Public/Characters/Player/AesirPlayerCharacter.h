@@ -7,6 +7,7 @@
 #include "AbilitySystemInterface.h"
 #include "AesirPlayerCharacter.generated.h"
 
+class AAesirCompanionCharacter;
 class UAesirCombatComponent;
 class UAesirHealthComponent;
 class UAesirTargetingComponent;
@@ -61,6 +62,7 @@ class AESIRWARDEN_API AAesirPlayerCharacter : public AAesirCombatPrototypeCharac
 public:
 	virtual void DoJumpStart() override;
 	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
+	void FrameGreeting(AAesirCompanionCharacter* Companion);
 	bool CanUseRunningAttack() const;
 	AAesirPlayerCharacter();
 	
@@ -193,6 +195,9 @@ private:
 	void OnBladeContactWindow();
 	void KickBladeCamera(float Strength);
 	bool bPowerWindowPlayed = false;
+	TWeakObjectPtr<AAesirCompanionCharacter> GreetingPartner;
+	FVector GreetingFocus = FVector::ZeroVector;
+	float GreetingBlend = 0.f;
 	float ChargeFocus = 0.f;
 	float ReleasePull = 0.f;
 	float StrikePulse = 0.f;
@@ -261,7 +266,7 @@ private:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Abilities|Guard Counter",
 		meta = (ClampMin = "0.1", ClampMax = "2.0"))
-	float GuardCounterWindowDuration = 0.75f;
+	float GuardCounterWindowDuration = 1.0f;
 	
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aesir|Abilities",
 		meta = (AllowPrivateAccess = "true"))
@@ -521,8 +526,8 @@ private:
 	EAesirEvadeDirection ActiveEvadeDirection =
 		EAesirEvadeDirection::Backward;
 
-	static constexpr float PerfectEvadeDuration = 0.16f;
-	static constexpr float EvadeCounterDuration = 1.0f;
+	static constexpr float PerfectEvadeDuration = 0.19f;
+	static constexpr float EvadeCounterDuration = 1.25f;
 	double FallbackEvadeDeadline = -1.0;
 	double PerfectEvadeDeadline = -1.0;
 	double EvadeCounterDeadline = -1.0;

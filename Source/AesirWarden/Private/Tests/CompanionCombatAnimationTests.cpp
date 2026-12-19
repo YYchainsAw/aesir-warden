@@ -52,7 +52,7 @@ struct FFixture
 	bool bReady = false;
 	TStrongObjectPtr<UAesirCompanionAnimationTestObserver> StartObserver;
 
-	explicit FFixture(bool bExplosion)
+	explicit FFixture(bool bExplosion, int32 ShotIndex)
 	{
 		// Load real authored presentation, but attach it to a native pawn in a private
 		// world. No player, Main map, production save, HTTP lease or LLM is created.
@@ -119,6 +119,7 @@ struct FFixture
 			ReportedDirectives.Add(Directive); Results.Add(Result); Reasons.Add(Reason);
 		});
 		const FString Id = bExplosion ? TEXT("ability.alice.explosion") : TEXT("ability.alice.basic_attack");
+		for (int32 Index = 0; Index < ShotIndex; ++Index) Companion->AdvanceShot(bExplosion);
 		float OtherRate = 1.0f;
 		if (!Companion->GetCombatAnimation(Id, Montage, PlayRate) || !Companion->GetCombatAnimation(
 			bExplosion ? TEXT("ability.alice.basic_attack") : TEXT("ability.alice.explosion"), OtherMontage, OtherRate)) { return; }
@@ -271,7 +272,8 @@ void FCompanionCombatAnimationTest::GetTests(TArray<FString>& Names, TArray<FStr
 	for (const TCHAR* Name : {TEXT("BasicAttackNotify"), TEXT("ExplosionNotify"), TEXT("CancelBeforeNotify"), TEXT("InterruptAfterHit"),
 		TEXT("IgnoreForeignNotifyAndCompletion"), TEXT("MissingMontageRejects"), TEXT("ForeignMontageOwnership"),
 		TEXT("MissingNotifyRejects"), TEXT("DamageCallbackCancelsAll"), TEXT("CancelOnMontageStarted"),
-		TEXT("CancelOnMontageStartedPreservesReplacement")})
+		TEXT("CancelOnMontageStartedPreservesReplacement"), TEXT("SparrowFast"), TEXT("SparrowSlow"),
+		TEXT("SparrowPowerMed")})
 	{
 		Names.Add(Name); Commands.Add(Name);
 	}
@@ -280,11 +282,21 @@ void FCompanionCombatAnimationTest::GetTests(TArray<FString>& Names, TArray<FStr
 bool FCompanionCombatAnimationTest::RunTest(const FString& Parameters)
 {
 	using namespace CompanionCombatAnimationTests;
-	const bool bExplosion = Parameters == TEXT("ExplosionNotify") || Parameters == TEXT("MissingMontageRejects");
+	const bool bExplosion = Parameters == TEXT("ExplosionNotify") || Parameters == TEXT("MissingMontageRejects") ||
+		Parameters == TEXT("SparrowPowerMed");
+	const int32 ShotIndex = Parameters == TEXT("SparrowSlow") ? 2 : (Parameters.StartsWith(TEXT("Sparrow")) ? 1 : 0);
 	auto Case = MakeShared<FCase>();
-	Case->Fixture = MakeShared<FFixture>(bExplosion); Case->Test = this; Case->Name = Parameters;
+	Case->Fixture = MakeShared<FFixture>(bExplosion, ShotIndex); Case->Test = this; Case->Name = Parameters;
 	FFixture& Fixture = *Case->Fixture;
 	if (!TestTrue(TEXT("Real Alice mesh, AnimBP and configured montage fixture initializes; run animation setup first"), Fixture.bReady)) { return false; }
+	if (ShotIndex)
+	{
+		const FName Expected(bExplosion ? TEXT("AM_Alice_R_Ability_Med_Fire") :
+			(ShotIndex == 1 ? TEXT("AM_Alice_Primary_Fire_Fast") : TEXT("AM_Alice_Primary_Fire_Slow")));
+		if (!TestEqual(TEXT("Expected Sparrow variant; run setup_alice_sparrow.py first"), Fixture.Montage->GetFName(), Expected))
+			return false;
+		TestEqual(TEXT("A single montage notify owns the release"), Fixture.Montage->Notifies.Num(), 1);
+	}
 	Case->Directive = Fixture.Directive(bExplosion);
 	Case->ExpectedHealth = bExplosion ? 65.0f : 88.0f; Case->ExpectedResource = bExplosion ? 80.0f : 100.0f;
 	Case->MaxFrames = FMath::CeilToInt((Fixture.Montage->GetPlayLength() / Fixture.PlayRate + 2.0f) / StepSeconds);

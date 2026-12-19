@@ -25,6 +25,58 @@ Alice 新增原生 ASC、战斗资源属性及两项真实 GAS 能力。默认�
 
 客户端在消费、GAS 激活及命中前复核绑定、遭遇、当前阶段、角色/目标状态和有效期；指令不能指定任意 Actor、坐标或未制作能力。四种已发布来源 `player_command/autonomy/event/fallback` 均适用相同执行检查。
 
+## Alice 弓箭与探索互动（UE 5.9）
+
+运行 `Play-Alice.cmd`，在探索中靠近 Alice，双方站定后将镜头朝向她。看到 H 提示后按键，依次触发行礼、平衡弓和踢尘。每次等当前动作结束后再按。F 查看线索、T 聊天、V 破防支援沿用原操作。移动或转开镜头即可退出互动构图。若将破防支援改绑到 H，支援优先。
+
+本地恢复时，先确保已有 Alice 的 ThirdParty 骨架、默认蒙太奇与完整的 `/Game/ParagonSparrow`。编译 AesirWardenEditor 后在 UE 的 Execute Python Script 中运行 `Scripts/Editor/setup_alice_sparrow.py`。脚本核对骨架和放箭帧，在 `/Game/Aesir/Animations/Companions/Alice/Sparrow` 生成 11 个动画序列和 5 个蒙太奇。它们由本地素材生成，Git 忽略这些文件，打包前需在打包机上生成。缺少本地轮换动作时仍可使用原蓝图默认攻击。
+
+| 技能 | 命中后轮换的 Sparrow 动作 | 1 倍速下的通知时间 |
+| --- | --- | --- |
+| 普攻 | Primary_Fire_Med、Fast、Slow | 0.400、0.300、0.467 秒 |
+| 强化箭 | R_Ability_Slow_Fire、Med_Fire | 0.500、0.433 秒 |
+
+每段蒙太奇先播放循环末尾的拉弓，再从头播放松弦和收势。只保留一次 `CompanionCombatHit`，GAS 确认伤害后再生成箭迹。动画测试运行 `Aesir.Companion.Combat.Animation`。在独立游戏中用 `/Game/Main -game -AesirSparrowSmoke -ExecCmds="Aesir.Companion.AutonomySmoke"` 验证 H 互动、射击朝向和自主攻击恢复，用 `Aesir.Companion.PoiseBurstSmoke` 单独验证破防支援。
+
+### 自主战斗与旅途搭话
+
+- 本地 Boss 战中，Alice 会在 7.8 米内寻找清晰射线。首箭收势完成后有 1.25 秒可补射一箭，第二箭独立检查射程、遮挡、技能冷却和目标状态。V 待命优先。远程服务指令继续使用原技能射程。
+- 连射后尝试横移，近距离遇袭时改为撤步。受伤会中断自主射击，短暂受击反应后再撤，受击撤步有 3 秒冷却，不附带无敌。导航、落差或碰撞检查不通过时会改试另一侧，找不到安全落点就留在原地。
+- 探索中两人站定时 Alice 会主动搭话。首次互动后需要移动至少 9.5 米并等冷却结束，才会再次触发。战斗、教学、线索、聊天和正在执行的指令优先。主动搭话不改变镜头。
+- 单独运行 `/Game/Main -game -AesirArcherSmoke -ExecCmds="Aesir.Companion.AutonomySmoke"`，测试会等待主动搭话、验证 V 待命期间停射，再检查两箭命中和射后位移。最后向 Alice 注入 2 点受伤量，检查撤步距离。此用例会暂停 Boss 行为树以隔离队友逻辑。
+
+### Boss 战中的协攻和救援
+
+本地 Boss 战中，Alice 自主掩护时每箭造成 4 点基础伤害。玩家命中 Boss 后的 4 秒内，她的自主箭每箭造成 8 点基础伤害。手动指令仍按技能原值结算，普通攻击 12 点，爆破 35 点。
+
+- 玩家先命中时，Alice 有 2.6 秒响应。Boss 在她接近或起弓中闪避，她可在原时限内再次尝试。协攻箭命中会留下 6.25 秒的蓝色印记，玩家再次命中触发合击。
+- Alice 先命中时，玩家在 0.9 秒内用剑跟上即可直接合击。日志会出现 `ALICE_TEAM_ARROW_FIRST`。
+- 两种合击共享 7 秒冷却，分别从标记和快速跟击开始计算。合击额外削减 18 点韧性，不重复结算。已破韧或进入处决阶段的目标不会被标记。精准反击的增益保留给玩家。
+
+玩家生命值不高于 30% 且 Boss 的攻击朝向、距离和高度构成威胁时，Alice 会尝试放箭救援。近战攻击、突进和范围技分别按 3.9、9、5.3 米预判。松弦时重新检查目标、射线和前摇，成功后打断攻击并造成 1.15 秒硬直。每场最多成功一次，不耗 V 键支援资源。V 待命会清除未用印记、取消救援拉弓并优先执行支援。战斗提醒使用字幕，不抢占聊天输入。
+
+Boss 闪避或无敌期间，Alice 会暂缓起弓，原有协攻和补射时限继续倒计时。已经松弦的箭仍可能打空。Boss 挥剑时，Alice 距离至少 5.5 米才会主动回应玩家的协攻，普通连射仍会暂停。玩家残血时，若 Boss 在转身或接近中，Alice 在前摇内每 60 毫秒复查威胁，攻击取消、进入命中帧或玩家下令时停止。
+
+同一段 Boss 刀剑动作对玩家首次扣血为全伤，第二次为 50%，之后为 35%。未造成生命损失的格挡、闪避和挥空不计次数。新动作重新计数，难度倍率与格挡压力仍按原规则结算。
+
+### 二阶段与处决
+
+RL 二阶段的闪避和后撤共享 2.5 秒冷却，不可格挡范围技冷却 6 秒，按实际接受的动作起算。有追击或突进可用时，距离超过 3.3 米暂停闪避和后撤，超过 5.3 米暂停范围技。没有可行的近身或攻击选择时保留原始动作集合。模型接收与遥测一致的可用动作，行为树沿用原规则。
+
+精准格挡后可在 1 秒内轻击反击。闪避的精准判定为 0.19 秒，成功后轻击反击窗口为 1.25 秒。二阶段追击收招后双倍削韧窗口为 1.55 秒。重斩或范围砸地收招时因连段冷却、距离或朝向无法追击，会留出 1.35 秒双倍削韧机会。
+
+Boss 生命降到 20% 或以下时，玩家重击命中可处决。Alice 首次在可处决时准备自主射击或命中后让出 5 秒，之后可恢复输出。玩家指令和救援照常执行。等待本身不会冻结 Boss，也不会自动处决。
+
+手动体验使用 `Play-PlayerCombat.cmd boss RL`。自动实战在 `/Game/Main -game` 后追加以下参数，进攻型复测将 `SparBalanced` 换为 `SparAggressive`。
+
+```text
+-AesirBossPolicy=RL -AesirBossManaged -AesirBossRequestTimeout=0.75 -AesirTeamProbe -AesirSparSeed=1001 -ExecCmds="t.IdleWhenNotForeground 0,t.MaxFPS 60,r.VSync 0,Aesir.Match.Smoke SparBalanced"
+```
+
+这套实战直接布置玩家和 Alice，跳过入场过场，以满血开局。检查 `TEAM_PROBE_READY`、`MATCH_MAIN_SMOKE_SPAR_END`、`MATCH_MAIN_SMOKE_PASS` 和对应回合 JSON 的 `policy_source=ReinforcementLearning`。玩家脚本有固定随机种子，实际帧时与 RL 响应仍会影响对战。测试通过代表对战正常结算，胜负看 `match_result`。
+
+独立游戏测试使用 `/Game/Main -game -AesirTeamSmoke -ExecCmds="Aesir.Companion.AutonomySmoke"`。测试暂停 Boss 行为树，调用玩家反击的 GAS 伤害入口，触发 Boss 重击蒙太奇，并把玩家生命降至 25% 验证 V 键优先、松弦时打断和救援次数。该用例不衡量 RL 策略下的触发频率。
+
 ## 去重、重试与取证
 
 同一逻辑请求重试保留原 request ID、快照和首次发送时间；相同 directive ID 不再启动第二次 GAS。同 ID 不同内容拒绝。回执的 `order_id` 为原 directive ID，携带原 request、run、encounter、NPC 和策略版本，序号按指令递增。终态无法被迟到 accepted 或其他终态覆盖。
