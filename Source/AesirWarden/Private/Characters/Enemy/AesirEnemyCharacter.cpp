@@ -481,9 +481,9 @@ bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Vari
 	float RecoilTime = 0.f;
 	if (UAnimInstance* Anim = GetMesh()->GetAnimInstance())
 	{
-		if (UAnimSequence* Hurt = LoadReaction(TEXT("AS_Boss_Hurt_Heavy_F")))
+		if (UAnimSequence* HurtClip = LoadReaction(TEXT("AS_Boss_Hurt_Heavy_F")))
 		{
-			if (Anim->PlaySlotAnimationAsDynamicMontage(Hurt, TEXT("DefaultSlot"), 0.06f, 0.1f))
+			if (Anim->PlaySlotAnimationAsDynamicMontage(HurtClip, TEXT("DefaultSlot"), 0.06f, 0.1f))
 				RecoilTime = ExecutionRecoilTime(Variant, PlayerDuration);
 		}
 	}
