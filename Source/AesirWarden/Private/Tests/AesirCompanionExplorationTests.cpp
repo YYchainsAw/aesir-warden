@@ -100,6 +100,16 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 	{
 		PlayerController->Possess(PlayerPawn);
 		Controller->Possess(Companion);
+		const FVector Far(1300., 0., 0.);
+		auto Stalled = [&](double Time, double X) { return Controller->NeedsFollowRepath(FVector(X,0.,0.), Far, Time); };
+		TestFalse(TEXT("First trail sample"), Stalled(0., 0.));
+		TestFalse(TEXT("Progress resets the stall clock"), Stalled(1.4, 49.));
+		TestTrue(TEXT("A stranded follower gets a new path"), Stalled(2.8, 50.));
+		TestFalse(TEXT("Do not restart the recovery every tick"), Stalled(2.9, 50.));
+		TestFalse(TEXT("No recovery at normal distance"), Stalled(4.4, 1020.));
+		Controller->bWaitingForPlayerCommand = true;
+		TestFalse(TEXT("Wait order suppresses path recovery"), Stalled(6., 50.) || Stalled(8., 50.));
+		Controller->bWaitingForPlayerCommand = false;
 		Chat->SelectedCompanionId = Companion->GetCompanionId().ToString();
 		Chat->Binding.RunId = TEXT("33333333-3333-4333-8333-333333333333");
 		Chat->ContextGeneration = 7;

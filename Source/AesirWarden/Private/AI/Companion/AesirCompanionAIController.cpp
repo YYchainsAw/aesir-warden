@@ -262,6 +262,7 @@ void AAesirCompanionAIController::StopFollowTrail()
 		Path->PostProcessMove.Unbind();
 	FollowTrail.Reset();
 	NextYieldAt = 0.;
+	FollowProgressAt = -1.;
 	TrailPlayer.Reset();
 	RestoreFollowMovement();
 }
@@ -326,6 +327,69 @@ void AAesirCompanionAIController::YieldToPlayer(ACharacter& Player)
 	}
 }
 
+bool AAesirCompanionAIController::NeedsFollowRepath(const FVector& Here, const FVector& Leader, double Now)
+{
+	// A failed BT move can alternate between moving and idle at a broken stair.
+	// Measure displacement across requests rather than their individual lifetimes.
+	if (bWaitingForPlayerCommand || Discovery != EDiscovery::None || ApproachId.IsValid() ||
+		FVector::DistSquared(Here, Leader) < FMath::Square(620.))
+	{
+		FollowProgressAt = -1.;
+		return false;
+	}
+	if (FollowProgressAt < 0. || FVector::DistSquared(Here, FollowProgressPoint) > FMath::Square(38.))
+	{
+		FollowProgressPoint = Here;
+		FollowProgressAt = Now;
+		return false;
+	}
+	if (Now - FollowProgressAt < 1.35) return false;
+	FollowProgressAt = Now;
+	return true;
+}
+
+void AAesirCompanionAIController::RecoverFollow(ACharacter& Player)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetCharacter());
+	const auto* Path = GetPathFollowingComponent();
+	if (!Alice || !Path || !Alice->GetCharacterMovement()->IsMovingOnGround() ||
+		(CombatLesson.IsValid() && CombatLesson->IsActive()) ||
+		(Path->GetStatus() != EPathFollowingStatus::Idle && !IsPlayerMove(Path, &Player))) return;
+
+	const FVector Here = Alice->GetCharacterMovement()->GetActorFeetLocation();
+	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+	if (!Nav || !NeedsFollowRepath(Here, Feet, GetWorld()->GetTimeSeconds())) return;
+
+	// Rejoin a nearby point the player actually crossed. Do not teleport, reset
+	// the behavior tree, or replace a player-issued wait with autonomous movement.
+	// Bound navigation work even if the whole sample trail is off the current navmesh.
+	int32 Requests = 0;
+	for (const FVector& Point : FollowTrail)
+	{
+		const double Gap = FVector::DistSquared2D(Here, Point);
+		if (Gap < FMath::Square(175.) || Gap > FMath::Square(820.) ||
+			FVector::DistSquared(Point, Feet) >= FVector::DistSquared(Here, Feet)) continue;
+		FNavLocation Projected;
+		if (!Nav->ProjectPointToNavigation(Point, Projected, FVector(65,65,85), &Alice->GetNavAgentPropertiesRef())) continue;
+		if (++Requests > 3) break;
+		FAIMoveRequest Request(Projected.Location);
+		Request.SetAllowPartialPath(false);
+		Request.SetProjectGoalLocation(false);
+		Request.SetAcceptanceRadius(24.f);
+		if (Super::MoveTo(Request).Code != EPathFollowingRequestResult::RequestSuccessful) continue;
+		Alice->StopExplorationGesture();
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_FOLLOW_REJOIN: from=%s goal=%s"),
+			*Here.ToCompactString(), *Projected.Location.ToCompactString());
+		return;
+	}
+	if (MoveToActor(&Player, FollowAcceptanceRadius, true, true, true, nullptr, false) == EPathFollowingRequestResult::RequestSuccessful)
+	{
+		Alice->StopExplorationGesture();
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_FOLLOW_REPATH: gap=%.1f"), FVector::Dist(Here, Feet));
+	}
+}
+
 void AAesirCompanionAIController::SampleFollowTrail()
 {
 	ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0);
@@ -347,6 +411,7 @@ void AAesirCompanionAIController::SampleFollowTrail()
 	{
 		FollowTrail.Reset();
 		TrailPlayer = Player;
+		FollowProgressAt = -1.;
 	}
 	if (Leader->IsMovingOnGround() &&
 		(FollowTrail.IsEmpty() || FVector::DistSquared(Feet, FollowTrail.Last()) >= FMath::Square(22.0)))
@@ -355,6 +420,7 @@ void AAesirCompanionAIController::SampleFollowTrail()
 		if (FollowTrail.Num() == MaxSamples) FollowTrail.RemoveAt(0, 1, EAllowShrinking::No);
 		FollowTrail.Add(Feet);
 	}
+	RecoverFollow(*Player);
 
 	const UPathFollowingComponent* Path = GetPathFollowingComponent();
 	if (bWaitingForPlayerCommand || !IsPlayerMove(Path, Player) ||

@@ -163,6 +163,10 @@ private:
 	void StartFollowTrail();
 	void StopFollowTrail();
 	void SampleFollowTrail();
+	bool NeedsFollowRepath(const FVector& Here, const FVector& Leader, double Now);
+	void RecoverFollow(ACharacter& Player);
+	double FollowProgressAt = -1.;
+	FVector FollowProgressPoint = FVector::ZeroVector;
 	static FVector YieldSide(const FVector& Offset, const FVector& Input, double Clearance);
 	void YieldToPlayer(ACharacter& Player);
 	double NextYieldAt = 0.;
