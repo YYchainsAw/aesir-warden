@@ -98,7 +98,7 @@ private:
 	void EndDiscovery();
 	enum class EDiscovery : uint8
 	{
-		None, Noticed, Walking, Studying, Waiting, Read, Reacting, Suggesting,
+		None, Noticed, Walking, Studying, Waiting, Read, Reacting, Suggesting, Guiding,
 		CampReady, CampDepart, CampLook, CampStoryReady, CampStory
 	};
 	EDiscovery Discovery = EDiscovery::None;
@@ -106,6 +106,11 @@ private:
 	TWeakObjectPtr<UPointLightComponent> DiscoveryLight;
 	TSet<int32> Discovered;
 	bool bSuggestedMissingClue = false;
+	int32 LastNoticedClue = INDEX_NONE;
+	double ClosestClueDistance = 0.0;
+	bool StartClueGuide(ACharacter& Player);
+	bool UpdateClueGuide(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now);
+	void LightClue(AAesirCompanionCharacter& Alice);
 	bool bCampFarewell = false;
 	bool bCampPromptExpired = false;
 	bool bHeardCampStory = false;

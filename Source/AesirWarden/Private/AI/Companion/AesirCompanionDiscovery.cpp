@@ -16,6 +16,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationSystem.h"
+#include "NavigationData.h"
 
 #define LOCTEXT_NAMESPACE "AesirCompanionDiscovery"
 
@@ -45,6 +46,14 @@ namespace
 			LOCTEXT("ChestPrompt", "[F]　和艾莉查看旧箱子"),
 			LOCTEXT("ChestRead", "艾莉　箱扣上有只渡鸦。谁把这些钱留在这儿了？") }
 	};
+
+	AActor* FindClueActor(UWorld* World, const FClue& Clue)
+	{
+		for (TActorIterator<AActor> It(World); It; ++It)
+			if (FVector::DistSquared(It->GetActorLocation(), Clue.Anchor) <= FMath::Square(12.0) &&
+				It->GetClass()->GetFName() == Clue.ActorClass) return *It;
+		return nullptr;
+	}
 
 	bool InReach(const ACharacter& Player, const AActor& Target, double Radius)
 	{
@@ -78,6 +87,11 @@ void AAesirCompanionAIController::RestoreDiscoveryCheckpoint(const FString& Opti
 	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
 	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice")) return;
 
+	EndDiscovery();
+	LastNoticedClue = INDEX_NONE;
+	NextDiscoveryAt = 0.0;
+	bSuggestedMissingClue = false;
+	bCampPromptExpired = false;
 	Discovered.Reset();
 	if (UGameplayStatics::ParseOption(Options, TEXT("AesirRavenWall")) == TEXT("1")) Discovered.Add(0);
 	if (UGameplayStatics::ParseOption(Options, TEXT("AesirRavenChest")) == TEXT("1")) Discovered.Add(1);
@@ -118,6 +132,21 @@ void AAesirCompanionAIController::EndDiscovery()
 	}
 }
 
+void AAesirCompanionAIController::LightClue(AAesirCompanionCharacter& Alice)
+{
+	const FClue& Clue = Clues[DiscoveryIndex];
+	auto* Light = NewObject<UPointLightComponent>(&Alice);
+	Light->SetMobility(EComponentMobility::Movable);
+	Light->SetCastShadows(false);
+	Light->SetLightColor(FLinearColor(1.f, 0.56f, 0.2f));
+	Light->SetAttenuationRadius(Clue.LightRadius);
+	Light->SetIntensityUnits(ELightUnits::Candelas);
+	Light->SetIntensity(Clue.LightCandelas);
+	Light->SetWorldLocation(DiscoveryTarget->GetActorLocation() + Clue.LightOffset);
+	Light->RegisterComponent();
+	DiscoveryLight = Light;
+}
+
 bool AAesirCompanionAIController::CanInspectDiscovery() const
 {
 	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
@@ -126,13 +155,15 @@ bool AAesirCompanionAIController::CanInspectDiscovery() const
 	const auto* Orders = GetPawn() ? GetPawn()->FindComponentByClass<UTacticalOrderComponent>() : nullptr;
 	const bool bCamp = (Discovery == EDiscovery::CampReady && !bCampFarewell) ||
 		(Discovery == EDiscovery::CampStoryReady && bCampFarewell && !bHeardCampStory);
-	return (bCamp || Discovery == EDiscovery::Waiting) && Target && Player && !PC->IsCompanionChatOpen() &&
+	const bool bLead = Discovery == EDiscovery::Suggesting && DiscoveryIndex != INDEX_NONE &&
+		GetMoveStatus() == EPathFollowingStatus::Idle && GetWorld()->GetTimeSeconds() - DiscoverySince < 6.0;
+	return (bCamp || bLead || Discovery == EDiscovery::Waiting) && Target && Player && !PC->IsCompanionChatOpen() &&
 		!bWaitingForPlayerCommand && !bFollowingPlayerCommand && IsExplorationAllowed() &&
 		(!CombatLesson.IsValid() || !CombatLesson->IsActive()) && (!Orders || !Orders->IsEncounterActive()) &&
 		(!ScopedCombatComponent.IsValid() || (!ScopedCombatComponent->IsExecutingCombatAbility() &&
 			!ScopedCombatComponent->HasPendingCombatDirective())) &&
 		Player->GetCharacterMovement()->IsMovingOnGround() &&
-		(bCamp ? (Player->GetVelocity().SizeSquared2D() < 100.0 && InReach(*Player, *Target, 620.0) &&
+		((bLead || bCamp) ? (Player->GetVelocity().SizeSquared2D() < 100.0 && (bLead || InReach(*Player, *Target, 620.0)) &&
 			FVector::DistSquared(GetPawn()->GetActorLocation(), Player->GetActorLocation()) < FMath::Square(520.0))
 		: (InReach(*Player, *Target, 380.0) &&
 			FVector::DistSquared2D(GetPawn()->GetActorLocation(), Target->GetActorLocation()) < FMath::Square(340.0))) &&
@@ -142,6 +173,17 @@ bool AAesirCompanionAIController::CanInspectDiscovery() const
 bool AAesirCompanionAIController::InspectDiscovery()
 {
 	if (!CanInspectDiscovery()) return false;
+	if (Discovery == EDiscovery::Suggesting)
+	{
+		ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0);
+		if (Player && StartClueGuide(*Player)) return true;
+		// Release any rejected detour before returning to the normal follow task.
+		EndDiscovery();
+		Discovery = EDiscovery::Suggesting;
+		DiscoverySince = GetWorld()->GetTimeSeconds();
+		DiscoveryHint = LOCTEXT("GuideBlocked", "艾莉　这条路过不去，我跟你走。");
+		return true;
+	}
 	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampStoryReady)
 	{
 		auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
@@ -165,6 +207,8 @@ bool AAesirCompanionAIController::InspectDiscovery()
 		return true;
 	}
 	Discovered.Add(DiscoveryIndex);
+	bSuggestedMissingClue = false;
+	LastNoticedClue = INDEX_NONE;
 	Discovery = EDiscovery::Read;
 	DiscoverySince = GetWorld()->GetTimeSeconds();
 	FText Finding = Clues[DiscoveryIndex].Finding;
@@ -248,6 +292,92 @@ bool AAesirCompanionAIController::UpdateCampFarewell(AAesirCompanionCharacter& A
 	return true;
 }
 
+bool AAesirCompanionAIController::StartClueGuide(ACharacter& Player)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+	if (!Alice || !Nav || !DiscoveryTarget.IsValid() || DiscoveryIndex == INDEX_NONE) return false;
+	const FClue& Clue = Clues[DiscoveryIndex];
+	FNavLocation Goal;
+	if (!Nav->ProjectPointToNavigation(Clue.Stand, Goal, FVector(65, 65, 85), &Alice->GetNavAgentPropertiesRef()) ||
+		FVector::Dist2D(Goal.Location, Clue.Anchor) > 305.0) return false;
+
+	PauseDefaultBehavior();
+	FAIMoveRequest Request(Goal.Location);
+	Request.SetAllowPartialPath(false);
+	Request.SetAcceptanceRadius(20.f);
+	Request.SetReachTestIncludesAgentRadius(false);
+	Request.SetProjectGoalLocation(false);
+	FNavPathSharedPtr Route;
+	const auto Result = Super::MoveTo(Request, &Route);
+	if (Result.Code != EPathFollowingRequestResult::RequestSuccessful) return false;
+	DiscoveryMove = Result.MoveId;
+	// A long detour can lead through an encounter or away from the player.
+	if (!Route.IsValid() || Route->IsPartial() || Route->GetLength() > 2450.0) return false;
+	Alice->StopExplorationGesture();
+	Discovery = EDiscovery::Guiding;
+	DiscoverySince = GetWorld()->GetTimeSeconds();
+	ClosestClueDistance = FVector::Dist2D(Player.GetActorLocation(), Clue.Stand);
+	DiscoveryHint = LOCTEXT("FollowMe", "艾莉　跟我来。");
+	LightClue(*Alice);
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GUIDE_START: clue=%d length=%.0f"), DiscoveryIndex, Route->GetLength());
+	return true;
+}
+
+bool AAesirCompanionAIController::UpdateClueGuide(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now)
+{
+	const AActor* Target = DiscoveryTarget.Get();
+	const double Distance = FVector::Dist2D(Player.GetActorLocation(), Clues[DiscoveryIndex].Stand);
+	const double Gap = FVector::Dist(Player.GetActorLocation(), Alice.GetActorLocation());
+	ClosestClueDistance = FMath::Min(ClosestClueDistance, Distance);
+	if (!Target || Now - DiscoverySince > 16.0 || Gap > 920.0 || Distance > ClosestClueDistance + 185.0)
+	{
+		EndDiscovery();
+		NextDiscoveryAt = Now + 1.5;
+		return false;
+	}
+	auto* Path = GetPathFollowingComponent();
+	if (DiscoveryMove.IsValid() && Path && Path->GetCurrentRequestId() == DiscoveryMove)
+	{
+		if (Gap > 560.0 && Path->GetStatus() == EPathFollowingStatus::Moving)
+		{
+			Path->PauseMove(DiscoveryMove);
+			DiscoveryHint = LOCTEXT("GuideWait", "艾莉　我在这儿等你。");
+		}
+		else if (Gap < 350.0 && Path->GetStatus() == EPathFollowingStatus::Paused)
+		{
+			Path->ResumeMove(DiscoveryMove);
+			DiscoveryHint = FText::GetEmpty();
+		}
+		else if (Path->GetStatus() == EPathFollowingStatus::Paused)
+			TurnTo(Alice, Player.GetActorLocation());
+		else if (Now - DiscoverySince > 2.0)
+			DiscoveryHint = FText::GetEmpty();
+		return true;
+	}
+
+	// Arrival never awards progress. Rejoin the normal examination and F interaction.
+	DiscoveryMove = FAIRequestID::InvalidRequest;
+	if (GetMoveStatus() != EPathFollowingStatus::Idle ||
+		FVector::Dist2D(Alice.GetActorLocation(), Target->GetActorLocation()) > 340.0)
+	{
+		EndDiscovery();
+		NextDiscoveryAt = Now + 2.0;
+		return false;
+	}
+	if (Distance > 430.0 || !InReach(Player, *Target, 660.0))
+	{
+		TurnTo(Alice, Player.GetActorLocation());
+		DiscoveryHint = LOCTEXT("ComeCloser", "艾莉　过来看看这个。");
+		return true;
+	}
+	Discovery = EDiscovery::Studying;
+	DiscoverySince = Now;
+	DiscoveryHint = FText::GetEmpty();
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GUIDE_ARRIVE: clue=%d"), DiscoveryIndex);
+	return true;
+}
+
 bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alice, ACharacter& Player,
 	double Now, bool bStill)
 {
@@ -256,9 +386,12 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 		return UpdateCampFarewell(Alice, Player, Now, bStill);
 	if (Discovery == EDiscovery::None && UpdateCampFarewell(Alice, Player, Now, bStill)) return true;
 	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	if (Discovery == EDiscovery::Guiding) return UpdateClueGuide(Alice, Player, Now);
 	if (Discovery == EDiscovery::Suggesting)
 	{
-		if (bStill && Now - DiscoverySince < 4.0 && GetMoveStatus() == EPathFollowingStatus::Idle &&
+		const bool bHasGuide = DiscoveryTarget.IsValid();
+		if (bStill && (bHasGuide || DiscoveryIndex == INDEX_NONE) &&
+			Now - DiscoverySince < (bHasGuide ? 6.0 : 4.0) && GetMoveStatus() == EPathFollowingStatus::Idle &&
 			FVector::DistSquared(Alice.GetActorLocation(), Player.GetActorLocation()) < FMath::Square(520.0))
 			return true;
 		EndDiscovery();
@@ -275,14 +408,7 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 				FVector::DistSquared(Alice.GetActorLocation(), Feet) > FMath::Square(640.0) ||
 				FVector::DistSquared2D(Feet, Clue.Anchor) > FMath::Square(655.0) ||
 				FMath::Abs(Player.GetActorLocation().Z - Clue.Anchor.Z) > 165.0) continue;
-			// Only query the streamed scene near an authored site.
-			for (TActorIterator<AActor> It(GetWorld()); It; ++It)
-			{
-				if (FVector::DistSquared(It->GetActorLocation(), Clue.Anchor) > FMath::Square(12.0) ||
-					It->GetClass()->GetFName() != Clue.ActorClass) continue;
-				DiscoveryTarget = *It;
-				break;
-			}
+			DiscoveryTarget = FindClueActor(GetWorld(), Clue);
 			if (!DiscoveryTarget.IsValid())
 			{
 				NextDiscoveryAt = Now + 2.0;
@@ -299,37 +425,42 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 				UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STORY_RECALL: clue=%d"), Index);
 			}
 			else DiscoveryHint = Clue.Notice;
-			auto* Light = NewObject<UPointLightComponent>(&Alice);
-			Light->SetMobility(EComponentMobility::Movable);
-			Light->SetCastShadows(false);
-			Light->SetLightColor(FLinearColor(1.f, 0.56f, 0.2f));
-			Light->SetAttenuationRadius(Clue.LightRadius);
-			Light->SetIntensityUnits(ELightUnits::Candelas);
-			Light->SetIntensity(Clue.LightCandelas);
-			Light->SetWorldLocation(DiscoveryTarget->GetActorLocation() + Clue.LightOffset);
-			Light->RegisterComponent();
-			DiscoveryLight = Light;
+			ClosestClueDistance = FVector::Dist2D(Feet, Clue.Stand);
+			LastNoticedClue = Index;
+			LightClue(Alice);
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_NOTICE: clue=%d target=%s"), Index, *DiscoveryTarget->GetName());
 			break;
 		}
 		if (Discovery == EDiscovery::None)
 		{
-			// One optional lead, in either visit order. Never take over navigation or
-			// count the second discovery just because the player stopped nearby.
-			if (!bStill || bSuggestedMissingClue || Discovered.Num() != 1 || StationarySince < 0.0 ||
-				Now - StationarySince < 6.0 || GetMoveStatus() != EPathFollowingStatus::Idle ||
+			// A player may have walked straight past the first clue. Offer to backtrack
+			// once per find, without leaving the party until explicitly invited.
+			if (!bStill || bSuggestedMissingClue || StationarySince < 0.0 ||
+				(Discovered.IsEmpty() && LastNoticedClue == INDEX_NONE) ||
+				Now - StationarySince < 4.5 || GetMoveStatus() != EPathFollowingStatus::Idle ||
 				Alice.GetVelocity().SizeSquared2D() >= 100.0 || Alice.IsPlayingExplorationGesture(false) ||
 				FVector::DistSquared(Alice.GetActorLocation(), Player.GetActorLocation()) >= FMath::Square(520.0))
 				return false;
-			const int32 Missing = Discovered.Contains(0) ? 1 : 0;
+			const int32 Missing = Discovered.IsEmpty() ? LastNoticedClue : (Discovered.Contains(0) ? 1 : 0);
 			const double Distance = FVector::Dist(Feet, Clues[Missing].Stand);
 			if (Distance < 500.0 || Distance > 1650.0 || !LineOfSightTo(&Player)) return false;
+			if (AActor* Site = FindClueActor(GetWorld(), Clues[Missing]))
+			{
+				DiscoveryTarget = Site;
+				DiscoveryIndex = Missing;
+			}
 			Discovery = EDiscovery::Suggesting;
 			DiscoverySince = Now;
 			bSuggestedMissingClue = true;
 			DiscoveryHint = Missing == 1
 				? LOCTEXT("LookForCoins", "艾莉　那么多银币，总得有个地方收着。看看石堆那边？")
 				: LOCTEXT("LookForRunes", "艾莉　箱扣上的渡鸦……我们找找石壁上有没有一样的记号。");
+			if (Discovered.IsEmpty())
+				DiscoveryHint = Missing == 1
+					? LOCTEXT("MissedChest", "艾莉　刚才那只箱子，想回去看看吗？")
+					: LOCTEXT("MissedWall", "艾莉　刚才墙上的字，你看清了吗？");
+			if (DiscoveryTarget.IsValid())
+				DiscoveryHint = FText::Format(LOCTEXT("GuideOffer", "{0}\n[F]　请艾莉带路"), DiscoveryHint);
 			const bool bPlayed = Alice.PlayExplorationGesture(TEXT("gesture.look_around"));
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_LEAD: clue=%d gesture=%d"), Missing, bPlayed);
 			return true;
@@ -368,13 +499,18 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 		NextDiscoveryAt = Now + 8.0;
 		return false;
 	}
-	if (!bStill && Discovery != EDiscovery::Noticed && FVector::Dist2D(Feet, Clues[DiscoveryIndex].Stand) > 470.0)
+	const FClue& Clue = Clues[DiscoveryIndex];
+	const double PlayerDistance = FVector::Dist2D(Feet, Clue.Stand);
+	ClosestClueDistance = FMath::Min(ClosestClueDistance, PlayerDistance);
+	// Let the player circle the object, but release the follower as soon as they
+	// leave it behind instead of keeping the BT paused to the edge of the site.
+	if (!bStill && ((Discovery != EDiscovery::Noticed && PlayerDistance > 470.0) ||
+		(PlayerDistance > 300.0 && PlayerDistance > ClosestClueDistance + 185.0)))
 	{
 		EndDiscovery();
-		NextDiscoveryAt = Now + 1.0;
+		NextDiscoveryAt = Now + 1.5;
 		return false;
 	}
-	const FClue& Clue = Clues[DiscoveryIndex];
 	const FVector Here = Alice.GetCharacterMovement()->GetActorFeetLocation();
 	const double Gap = FVector::Dist2D(Here, Clue.Stand);
 	if (Discovery == EDiscovery::Noticed)
