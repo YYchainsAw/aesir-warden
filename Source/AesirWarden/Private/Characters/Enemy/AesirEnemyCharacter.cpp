@@ -445,6 +445,27 @@ void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVar
 	}
 }
 
+static UAnimSequence* LoadBossReaction(const USkeletalMeshComponent* Mesh, const FString& Name)
+{
+	const auto* ReactionMesh = Mesh ? Mesh->GetSkeletalMeshAsset() : nullptr;
+	if (!ReactionMesh || !ReactionMesh->GetSkeleton()) return nullptr;
+	const FString Package = TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Execution/") + Name;
+	if (!FPackageName::DoesPackageExist(Package))
+		return nullptr;
+	auto* Clip = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Name));
+	return Clip && Clip->GetSkeleton() == ReactionMesh->GetSkeleton() && Clip->GetPlayLength() > 0.f ? Clip : nullptr;
+}
+
+bool AAesirEnemyCharacter::BeginUnpairedFall(float Duration)
+{
+	if (!IsDead() || ExecutionDeath || Duration <= 0.f) return false;
+	ExecutionDeath = LoadBossReaction(GetMesh(), TEXT("AS_Boss_Die_01"));
+	if (!ExecutionDeath) return false;
+	ExecutionFallTime = Duration;
+	PlayExecutionFall();
+	return true;
+}
+
 bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Variant, float PlayerDuration)
 {
 	const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
@@ -452,18 +473,7 @@ bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Vari
 		!IsDead() || !IsValid(Player) || !Mode->IsMatchPlayer(Player) || ExecutionDeath ||
 		PlayerDuration <= 0.f || (Variant != 1 && Variant != 2))
 		return false;
-	const USkeletalMesh* ReactionMesh = GetMesh() ? GetMesh()->GetSkeletalMeshAsset() : nullptr;
-	if (!ReactionMesh || !ReactionMesh->GetSkeleton())
-		return false;
-
-	auto LoadReaction = [ReactionMesh](const FString& Name) -> UAnimSequence*
-	{
-		const FString Package = TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Execution/") + Name;
-		if (!FPackageName::DoesPackageExist(Package))
-			return nullptr;
-		auto* Clip = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Name));
-		return Clip && Clip->GetSkeleton() == ReactionMesh->GetSkeleton() && Clip->GetPlayLength() > 0.f ? Clip : nullptr;
-	};
+	auto LoadReaction = [this](const FString& Name) { return LoadBossReaction(GetMesh(), Name); };
 	// A matched target includes the recoil and the fall on the player's
 	// timeline. Never substitute the other take, or play a second lead-in.
 	ExecutionDeath = LoadReaction(FString::Printf(TEXT("AS_Boss_Target_%02d"), Variant));

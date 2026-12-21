@@ -201,6 +201,12 @@ void UAesirCombatResultWidget::SetMatchResult(EAesirMatchResult Result)
 
 void UAesirCombatResultWidget::RefreshResult()
 {
+	if (DisplayedResult == EAesirMatchResult::Victory)
+	{
+		// Preserve the portrait behind the authored result page and its fade-in.
+		if (auto* Background = Cast<UBorder>(GetWidgetFromName(TEXT("Border_Background"))))
+			Background->SetBrushColor(FLinearColor(.008f, .018f, .039f, .48f));
+	}
 	if (TXT_Result)
 	{
 		if (auto* ActionSlot = Cast<UVerticalBoxSlot>(TXT_Result->Slot))

@@ -367,7 +367,7 @@ private:
 
 	bool AwaitResult(AAesirCombatPrototypeGameMode& Mode, AAesirCombatPrototypePlayerController& Controller)
 	{
-		if (Mode.GetMatchResult() == EAesirMatchResult::None) { return true; }
+		if (Mode.GetMatchResult() == EAesirMatchResult::None || Mode.IsPresentingVictory()) { return true; }
 		auto* Widget = Controller.GetCombatResultWidget();
 		if (Mode.GetMatchResult() != EAesirMatchResult::Victory || Director->GetFlowState() != EAesirLevelFlowState::Results ||
 			!Widget || Widget->GetDisplayedResult() != EAesirMatchResult::Victory || Widget->GetOwningPlayer() != &Controller ||

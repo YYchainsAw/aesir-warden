@@ -59,6 +59,7 @@ public:
 	/** Cosmetic reaction for the already defeated objective. Never applies damage. */
 	bool BeginExecutionReaction(ACharacter* Player, int32 Variant, float PlayerDuration);
 	void FinishExecutionReaction();
+	bool BeginUnpairedFall(float Duration);
 	static bool HasExecutionSpace(const AActor& Player, const ACharacter& Victim, int32 Variant);
 
 	UFUNCTION(BlueprintImplementableEvent, Category="Aesir|Targeting")
