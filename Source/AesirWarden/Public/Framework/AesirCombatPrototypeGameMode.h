@@ -35,6 +35,8 @@ public:
 	UFUNCTION(BlueprintPure, Category="Aesir|Match")
 	EAesirMatchResult GetMatchResult() const { return MatchResult; }
 	bool IsPresentingExecution() const { return bPresentingExecution; }
+	bool IsPresentingVictory() const { return bPresentingExecution || bPresentingFall || bPresentingAlice; }
+	bool IsPresentingAlice() const { return bPresentingAlice; }
 
 	/** Explicitly select the single objective; ordinary enemy deaths are irrelevant. */
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
@@ -87,6 +89,8 @@ private:
 	void StopMatchCombat();
 	void SampleExecution();
 	void HandleExecutionEnded(UAnimMontage* Montage, bool bInterrupted);
+	void FinishBossFall();
+	bool BeginAliceReaction();
 	void PresentMatchResult();
 	bool RequestReload(const FString& Options);
 	FName RetryGate;
@@ -104,6 +108,8 @@ private:
 	FTimerHandle ExecutionSampleTimer;
 	TWeakObjectPtr<UAnimMontage> ExecutionMontage;
 	bool bPresentingExecution = false;
+	bool bPresentingFall = false;
+	bool bPresentingAlice = false;
 	FDelegateHandle TravelFailureHandle;
 	uint64 PendingResultFrame = 0;
 	bool bPendingPlayerDeath = false;
