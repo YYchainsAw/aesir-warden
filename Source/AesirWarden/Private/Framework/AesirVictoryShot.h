@@ -15,7 +15,7 @@ namespace AesirVictory
 
 	inline FVector Eye(const FVector& Focus, const FVector& Forward, double Angle)
 	{
-		return Focus + Forward.RotateAngleAxis(Angle, FVector::UpVector) * 216. + FVector(0, 0, 16);
+		return Focus + Forward.RotateAngleAxis(Angle, FVector::UpVector) * 244. + FVector(0, 0, 16);
 	}
 
 	inline FRotator Aim(const FVector& Focus, const FVector& Eye, double Angle)

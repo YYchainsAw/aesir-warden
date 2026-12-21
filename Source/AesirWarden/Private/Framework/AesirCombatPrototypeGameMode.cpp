@@ -315,6 +315,9 @@ void AAesirCombatPrototypeGameMode::FinishCombat(EAesirMatchResult NewResult)
 			Boss->BeginUnpairedFall(AesirVictory::FallTime))
 		{
 			bPresentingFall = true;
+			// A falling opponent at sword range disappears behind the player's shoulders.
+			if (FVector::DistSquared2D(MatchPlayer->GetActorLocation(), Boss->GetActorLocation()) < FMath::Square(560.))
+				FAesirExecutionCamera::Begin(Cast<ACharacter>(MatchPlayer.Get()), Boss, AesirVictory::FallTime + .15f);
 			for (TActorIterator<AAesirLevelFlowDirector> It(GetWorld()); It; ++It)
 			{
 				It->HideGameplayHUD();
@@ -373,6 +376,7 @@ void AAesirCombatPrototypeGameMode::FinishBossFall()
 	}
 	if (bStaged)
 	{
+		if (bPresentingFall) FAesirExecutionCamera::End(Cast<ACharacter>(MatchPlayer.Get()));
 		bPresentingFall = false;
 		if (auto* Boss = Cast<AAesirEnemyCharacter>(MatchBoss.Get()))
 			Boss->FinishExecutionReaction();
@@ -410,7 +414,7 @@ bool AAesirCombatPrototypeGameMode::BeginAliceReaction()
 		const FVector Forward = (Player - Center).GetSafeNormal2D();
 		if (Forward.IsNearlyZero()) continue;
 		FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirVictory), false, Alice);
-		const FVector Focus = Center + FVector(0, 0, 36);
+		const FVector Focus = Center + FVector(0, 0, 49);
 		for (const double Angle : {-32., 32., -58., 58.})
 		{
 			const FVector Eye = AesirVictory::Eye(Focus, Forward, Angle);
@@ -431,12 +435,12 @@ bool AAesirCombatPrototypeGameMode::BeginAliceReaction()
 			Key->SetMobility(EComponentMobility::Movable);
 			Key->SetCastShadows(false);
 			Key->SetIntensityUnits(ELightUnits::Candelas);
-			Key->SetIntensity(490.f);
+			Key->SetIntensity(2350.f);
 			Key->SetAttenuationRadius(270.f);
 			Key->SetLightColor(FLinearColor(1.f, .74f, .46f));
-			Key->SetWorldLocation(FMath::Lerp(Focus, Eye, .55) + FVector(0, 0, 42));
+			Key->SetWorldLocation(Focus + Forward * 105. + FVector(0, 0, 48));
 			Key->RegisterComponent();
-			Alice->SetActorRotation(Forward.Rotation());
+			Alice->SetActorRotation(Forward.RotateAngleAxis(Angle * .36, FVector::UpVector).Rotation());
 			const bool bNod = Alice->PlayExplorationGesture(TEXT("gesture.enthusiastic_nod"), true) ||
 				Alice->PlayExplorationGesture(TEXT("gesture.nod"), true);
 			PC->SetViewTarget(Shot);

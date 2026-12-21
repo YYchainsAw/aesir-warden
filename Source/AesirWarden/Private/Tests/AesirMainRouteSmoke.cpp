@@ -34,6 +34,8 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirBossArenaPlatform.h"
+#include "NiagaraComponent.h"
 #include "Framework/Flow/AesirBossReveal.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirCampfireStart.h"
@@ -1122,7 +1124,21 @@ private:
 			if (!Mode || !PC || Age > 9.) return Finish(TEXT("Lost unpaired victory sequence."));
 			if (!bQueuedDeath)
 			{
-				if (Age < 2.) return true;
+				if (Age < 2.)
+				{
+					if (!bCapturedArena && Age >= .65)
+					{
+						int32 Fires = 0;
+						for (TActorIterator<AAesirBossArenaPlatform> It(World.Get()); It; ++It)
+							for (const auto* Hearth : TInlineComponentArray<UNiagaraComponent*>(*It))
+								if (Hearth->IsActive() && Hearth->GetAsset()) ++Fires;
+						if (Fires != 4) return Finish(TEXT("Expected all four arena fires on arrival."));
+						UE_LOG(LogAesirWarden, Display, TEXT("ARENA_HEARTHS_READY: active=%d"), Fires);
+						FScreenshotRequest::RequestScreenshot(TEXT("ArenaArrival"), false, false);
+						bCapturedArena = true;
+					}
+					return true;
+				}
 				// Simulate a fatal hit without a heavy execution after a real arena handoff.
 				auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss.Get());
 				if (!ASC) return Finish(TEXT("Missing Boss ability system."));
@@ -1764,7 +1780,7 @@ private:
 	EStage Stage = EStage::Menu;
 	int32 IntroTicks = 0;
 	double FallStarted = -1.;
-	bool bSawFall = false, bSawPortrait = false, bQueuedDeath = false;
+	bool bSawFall = false, bSawPortrait = false, bQueuedDeath = false, bCapturedArena = false;
 	bool bCapturedStrike = false;
 	float TutorialHealthBeforeHit = 0.0f;
 	double LessonCompletedAt = -1.0;
