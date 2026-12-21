@@ -937,6 +937,17 @@ void AAesirLevelFlowDirector::SetFlowState(EAesirLevelFlowState NewState)
 	}
 	const EAesirLevelFlowState PreviousState = CurrentState;
 	CurrentState = NewState;
+	// Keep registration and policy warm-up intact for the drop gate's opening shot.
+	if (const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>())
+	{
+		if (AActor* Boss = Mode->GetMatchBoss(); Boss && Boss->ActorHasTag(TEXT("Aesir.MatchBoss")))
+		{
+			if (NewState == EAesirLevelFlowState::MainMenu || NewState == EAesirLevelFlowState::Exploration)
+				Boss->SetActorHiddenInGame(true);
+			else if (NewState == EAesirLevelFlowState::BossIntro || NewState == EAesirLevelFlowState::BossCombat)
+				Boss->SetActorHiddenInGame(false);
+		}
+	}
 	UE_LOG(LogAesirWarden, Display, TEXT("Level flow: %s -> %s"),
 		*UEnum::GetValueAsString(PreviousState), *UEnum::GetValueAsString(NewState));
 	OnFlowStateChanged.Broadcast(PreviousState, NewState);

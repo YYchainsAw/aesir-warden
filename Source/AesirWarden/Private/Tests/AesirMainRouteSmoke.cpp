@@ -21,6 +21,7 @@
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Characters/Enemy/AesirFengMaoGuard.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/Button.h"
@@ -1045,6 +1046,32 @@ private:
 		return true;
 	}
 
+	bool FightRoadGuard(APlayerController* PC)
+	{
+		auto* Hero = CastChecked<AAesirPlayerCharacter>(Player.Get());
+		auto* Guard = RoadGuard.Get();
+		if (Guard && !Guard->IsDead())
+		{
+			if (World->GetTimeSeconds() - RoadFightAt > 20.)
+				return Finish(TEXT("A road guard failed to close or could not be defeated."));
+			const FVector Delta = Guard->GetActorLocation() - Hero->GetActorLocation();
+			PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(),
+				FRotator(-8., Delta.Rotation().Yaw, 0.), World->GetDeltaSeconds(), 8.f));
+			if (Delta.Size2D() < 195. && World->GetTimeSeconds() >= NextSwing)
+			{
+				if (Delta.Size2D() > 135.) Hero->AddMovementInput(Delta.GetSafeNormal2D());
+				Hero->DoLightAttack();
+				NextSwing = World->GetTimeSeconds() + .42;
+			}
+			return true;
+		}
+		if (!Guard) return Finish(TEXT("A road guard unloaded mid-fight."));
+		RoadGuard.Reset();
+		UE_LOG(LogAesirWarden, Display, TEXT("ROAD_GUARD_DEFEATED count=%d hp=%.0f"), ++RoadKills, Hero->GetGASHealth());
+		if (!PlanWalk(CliffFloor, false)) return Finish(TEXT("Cannot resume walk after guard."));
+		return true;
+	}
+
 	bool FightGuard(APlayerController* PC)
 	{
 		const double Now = World->GetTimeSeconds();
@@ -1064,6 +1091,24 @@ private:
 			HeroStartingHP = HeroHP->GetCurrentHealth();
 			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_START enemy=%.1f player=%.1f"), GuardStartingHP, HeroStartingHP);
 		}
+		// Observe the actual slot montages on the live guard before returning fire.
+		if (bGuardComboProbe && GuardStep < 5)
+		{
+			static const FName Sequence[] = { TEXT("AM_FengMao_Primary_A"), TEXT("AM_FengMao_Primary_B"),
+				TEXT("AM_FengMao_Primary_C"), TEXT("AM_FengMao_Primary_D"), TEXT("AM_FengMao_Ultimate_V2") };
+			const auto* Anim = Enemy->GetMesh()->GetAnimInstance();
+			const auto* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
+			if (!Montage) return true;
+			if (GuardStep > 0 && Montage->GetFName() == Sequence[GuardStep - 1]) return true;
+			if (Montage->GetFName() != Sequence[GuardStep] ||
+				!FMath::IsNearlyEqual(Montage->RateScale * Anim->Montage_GetPlayRate(Montage), .5f))
+				return Finish(TEXT("Unexpected Feng Mao attack order or speed."));
+			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_COMBO_STEP %s half-speed hp=%.1f"), *Montage->GetName(), HeroHP->GetCurrentHealth());
+			++GuardStep;
+			if (GuardStep == 5) UltimateStartHP = HeroHP->GetCurrentHealth();
+			return true;
+		}
+		if (bGuardComboProbe && HeroHP->GetCurrentHealth() >= UltimateStartHP) return true;
 		// Wait for a real incoming hit. Attack only through normal player inputs.
 		if (HeroHP->GetCurrentHealth() >= HeroStartingHP)
 		{
@@ -1106,7 +1151,7 @@ private:
 		{
 			return Finish(TEXT("Follow walk timed out or used incompatible checkpoint options."));
 		}
-		if (Now - StartedAt > (bWalkRoute ? 205.0 : 95.0) + (bCheckpoints ? 240.0 : 0.0))
+		if (Now - StartedAt > ((bWalkRoute || bRoadProbe) ? 275.0 : 95.0) + (bCheckpoints ? 240.0 : 0.0))
 		{
 			return Finish(TEXT("Timed out waiting for the authored route."));
 		}
@@ -1364,6 +1409,7 @@ private:
 			{
 				return Finish(TEXT("The route entered BossIntro before the character was observed descending."));
 			}
+			if (!Boss.IsValid() || Boss->IsHidden()) return Finish(TEXT("Boss missing at the reveal."));
 			Stage = EStage::BossIntro;
 			UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_INTRO: physical cliff descent reached BossIntro."));
 			return true;
@@ -1509,7 +1555,7 @@ private:
 				}
 				UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_TUTORIAL: lesson completed via %s."),
 					bSkipPressed ? TEXT("practice restart and skip") : TEXT("opponent defeat"));
-				if (bWalkRoute)
+				if (bWalkRoute || bRoadProbe)
 				{
 					if (!PlanWalk(CliffFloor, false)) { return Finish(TEXT("Could not start the continuous walk to the cliff.")); }
 					Stage = EStage::CliffWalking;
@@ -1519,6 +1565,12 @@ private:
 				Stage = EStage::CliffStreaming;
 				return true;
 			}
+			if (!bGuardProbe && bTutorialDamageApplied && Tutorial->GetChallengeOpponent())
+			{
+				Tutorial->GetChallengeOpponent()->GetAbilitySystemComponent()->SetNumericAttributeBase(
+					UAesirAttributeSet::GetHealthAttribute(), 0.f);
+				return true;
+			}
 			if (bGuardProbe && bGuardReleased && !Tutorial->IsGuardChallengeQueued()) return FightGuard(Controller);
 			if (bGuardProbe && Tutorial->IsActive())
 			{
@@ -1526,7 +1578,8 @@ private:
 				if (GuardQueuedAt < 0.0)
 				{
 					GuardQueuedAt = World->GetTimeSeconds();
-					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Pressed, 0));
+					if (!Tutorial->IsGuardChallengeQueued())
+						Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Pressed, 0));
 					return true;
 				}
 				if (!bGuardReleased)
@@ -1631,12 +1684,26 @@ private:
 
 		case EStage::CliffWalking:
 		{
+			if (Boss.IsValid() && !Boss->IsHidden()) return Finish(TEXT("Boss visible on the exploration route."));
+			if (!RoadGuard.IsExplicitlyNull()) return FightRoadGuard(Controller);
+			for (TActorIterator<AAesirFengMaoGuard> It(World.Get()); It; ++It)
+			{
+				if (It->IsDead() || It->GetDistanceTo(Player.Get()) > 410.f) continue;
+				if (!It->IsReady()) return Finish(TEXT("Road guard has no active behavior tree or attacks."));
+				RoadGuard = *It;
+				RoadFightAt = World->GetTimeSeconds();
+				Player->GetCharacterMovement()->StopMovementImmediately();
+				UE_LOG(LogAesirWarden, Display, TEXT("ROAD_GUARD_ENGAGE location=%s"), *It->GetActorLocation().ToCompactString());
+				FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("RoadGuard%d"), RoadKills + 1), true, false);
+				return true;
+			}
 			bool bHold = false;
 			if (bPresenceSmoke && !CheckFollow(bHold)) return false;
 			const EWalkStatus Status = FollowWalk();
 			if (Status == EWalkStatus::Stalled) { return Finish(TEXT("The player stalled during the walk to the cliff.")); }
 			if (Status == EWalkStatus::Arrived)
 			{
+				if (bRoadProbe && RoadKills != 3) return Finish(TEXT("Expected three Feng Mao encounters before the cliff."));
 				Controller->SetControlRotation(FRotator(0.0, 90.0, 0.0));
 				Stage = EStage::Cliff;
 			}
@@ -1748,6 +1815,10 @@ private:
 	bool bSentFollow = false;
 	double WaitStartedAt = -1.0;
 	FVector WaitPosition = FVector::ZeroVector;
+	const bool bRoadProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirRoadProbe"));
+	TWeakObjectPtr<AAesirFengMaoGuard> RoadGuard;
+	double RoadFightAt = 0.;
+	int32 RoadKills = 0;
 	const bool bWalkRoute;
 	FVector PreviousPlayer = FVector::ZeroVector;
 	FVector PreviousAlice = FVector::ZeroVector;
@@ -1771,7 +1842,10 @@ private:
 	bool bPracticeCaptured = false;
 	bool bRehearsePressed = false;
 	bool bSkipPressed = false;
-	const bool bGuardProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuardProbe"));
+	const bool bGuardComboProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuardComboProbe"));
+	const bool bGuardProbe = bGuardComboProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirGuardProbe"));
+	int32 GuardStep = 0;
+	float UltimateStartHP = 0.f;
 	double GuardQueuedAt = -1.0, GuardHitAt = -1.0, NextSwing = 0.0;
 	float GuardStartingHP = -1.f, HeroStartingHP = -1.f;
 	int32 GuardSwings = 0;

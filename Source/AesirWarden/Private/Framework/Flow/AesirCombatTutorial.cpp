@@ -8,6 +8,7 @@
 #include "Abilities/AesirAttributeSet.h"
 #include "Abilities/GameplayAbilityTypes.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Characters/Enemy/AesirFengMaoGuard.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
@@ -206,7 +207,9 @@ bool AAesirCombatTutorial::PrepareOpponent()
 		}
 	}
 
-	return ConfigureOpponent(Enemy);
+	if (!ConfigureOpponent(Enemy)) return false;
+	if (Enemy->IsA<AAesirFengMaoGuard>()) Challenge = EChallenge::Queued;
+	return true;
 }
 
 float AAesirCombatTutorial::GetRoundHealth() const
@@ -237,27 +240,36 @@ bool AAesirCombatTutorial::ConfigureOpponent(AAesirEnemyCharacter* Enemy)
 		return false;
 	}
 
-	Enemy->AutoPossessAI = EAutoPossessAI::Disabled;
-	if (AAIController* ExistingController = Cast<AAIController>(Enemy->GetController()))
+	// The original trainer is driven by the lesson. Feng Mao retains his behavior tree.
+	if (auto* Guard = Cast<AAesirFengMaoGuard>(Enemy))
 	{
-		ExistingController->StopMovement();
-		ExistingController->UnPossess();
-		ExistingController->Destroy();
+		if (!Guard->IsReady()) return false;
+		Guard->LeashRadius = OpponentLeashRadius;
 	}
-	EnemyASC->CancelAllAbilities();
-	Combat->CancelAttack();
+	else
+	{
+		Enemy->AutoPossessAI = EAutoPossessAI::Disabled;
+		if (AAIController* ExistingController = Cast<AAIController>(Enemy->GetController()))
+		{
+			ExistingController->StopMovement();
+			ExistingController->UnPossess();
+			ExistingController->Destroy();
+		}
+		EnemyASC->CancelAllAbilities();
+		Combat->CancelAttack();
 
-	UCharacterMovementComponent* Movement = Enemy->GetCharacterMovement();
-	Movement->StopMovementImmediately();
-	Movement->bRunPhysicsWithNoController = true;
-	// A pawn spawned without an AI controller may have skipped its initial movement mode.
-	if (Movement->MovementMode == MOVE_None)
-	{
-		Movement->SetDefaultMovementMode();
+		UCharacterMovementComponent* Movement = Enemy->GetCharacterMovement();
+		Movement->StopMovementImmediately();
+		Movement->bRunPhysicsWithNoController = true;
+		// A pawn spawned without an AI controller may have skipped its initial movement mode.
+		if (Movement->MovementMode == MOVE_None)
+		{
+			Movement->SetDefaultMovementMode();
+		}
+		Movement->bUseControllerDesiredRotation = false;
+		Movement->bOrientRotationToMovement = false;
+		Movement->MaxWalkSpeed = Challenge == EChallenge::Fighting ? OpponentWalkSpeed * 1.4f : OpponentWalkSpeed;
 	}
-	Movement->bUseControllerDesiredRotation = false;
-	Movement->bOrientRotationToMovement = false;
-	Movement->MaxWalkSpeed = Challenge == EChallenge::Fighting ? OpponentWalkSpeed * 1.4f : OpponentWalkSpeed;
 
 	EnemyASC->SetNumericAttributeBase(UAesirAttributeSet::GetMaxHealthAttribute(), GetRoundHealth());
 	EnemyASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), GetRoundHealth());
@@ -351,6 +363,8 @@ void AAesirCombatTutorial::ResetPractice()
 {
 	bWaitForRelease = true;
 	bLandedHit = false;
+	if (auto* Guard = Cast<AAesirFengMaoGuard>(Opponent.Get()))
+		Guard->ResetGuard(Challenge != EChallenge::Fighting);
 	if (Challenge == EChallenge::Fighting)
 	{
 		NextAttackAt = GetWorld()->GetTimeSeconds() + 0.95;
@@ -499,7 +513,12 @@ void AAesirCombatTutorial::Tick(float DeltaSeconds)
 				LessonPlayer->IsEvading() && PlayerHealth->IsInvulnerable(), PlayerHealth->GetCurrentHealth());
 		}
 	}
-	UpdateOpponent(DeltaSeconds);
+	if (Opponent->IsA<AAesirFengMaoGuard>())
+	{
+		if (!bPracticedDefense && HealthAtSwingStart <= 0.f && Opponent->IsAttacking())
+			HealthAtSwingStart = PlayerHealth->GetCurrentHealth();
+	}
+	else UpdateOpponent(DeltaSeconds);
 	if (bInArena && GetWorld()->GetTimeSeconds() >= NextTipAt)
 	{
 		ShowTip();
@@ -648,7 +667,7 @@ void AAesirCombatTutorial::ShowTip()
 		FText Tip;
 		if (Challenge == EChallenge::Fighting)
 		{
-			Tip = FText::Format(LOCTEXT("GuardFight", "桥头守卫  {0} / {1}　躲开挥击，趁收招反击。"),
+			Tip = FText::Format(LOCTEXT("GuardFight", "桥头守卫  2/2　{0} / {1}　躲开挥击，趁收招反击。"),
 				FText::AsNumber(FMath::CeilToInt(Opponent->GetGASHealth())), FText::AsNumber(FMath::RoundToInt(GuardHealth)));
 		}
 		else if (!bLandedHit)
@@ -664,14 +683,14 @@ void AAesirCombatTutorial::ShowTip()
 		}
 		else
 		{
-			Tip = FText::Format(LOCTEXT("FinishFight", "防守成功！用{0}反击，击败对手后过桥。"),
+			Tip = FText::Format(LOCTEXT("FinishFight", "防守成功！用{0}反击，击败对手。"),
 				FormatAction(LightAttackAction, LOCTEXT("LightAttack", "轻击")));
 		}
 		if (ChallengeKey.IsValid())
 		{
 			Tip = FText::Format(IsGuardChallengeQueued()
-				? LOCTEXT("GuardCancel", "{0}　[{1}] 取消追加守卫")
-				: LOCTEXT("GuardEnable", "{0}　[{1}] 追加守卫"),
+				? LOCTEXT("GuardCancel", "{0}　[{1}] 跳过第二轮")
+				: LOCTEXT("GuardEnable", "{0}　[{1}] 开启第二轮"),
 				Tip, TutorialKeyLabel(ChallengeKey));
 		}
 		if (RetryKey.IsValid() || SkipKey.IsValid())
@@ -700,6 +719,7 @@ void AAesirCombatTutorial::HandleOpponentHealthChanged(float CurrentHealth, floa
 	{
 		bLandedHit = true;
 		NextAttackAt = GetWorld()->GetTimeSeconds() + FirstCounterDelay;
+		if (auto* Guard = Cast<AAesirFengMaoGuard>(Opponent.Get())) Guard->AllowCounter(FirstCounterDelay);
 		ShowTip();
 	}
 }
@@ -731,8 +751,27 @@ void AAesirCombatTutorial::SpawnGuard()
 {
 	AAesirEnemyCharacter* First = Opponent.Get();
 	AAesirPlayerCharacter* Player = LessonPlayer.Get();
-	const FRotator Facing = (Player->GetActorLocation() - OpponentHome).GetSafeNormal2D().Rotation();
-	const FTransform SpawnTransform(Facing, OpponentHome, First->GetActorScale3D());
+	FVector SpawnPoint = OpponentHome;
+	if (First->IsA<AAesirFengMaoGuard>())
+	{
+		// Bring the reinforcement in from the side, clear of the player's previous swing.
+		const auto* Capsule = First->GetCapsuleComponent();
+		const FCollisionQueryParams Query(SCENE_QUERY_STAT(GuardArrival), false, First);
+		for (float Side : {1.f, -1.f})
+		{
+			const FVector Offset = OpponentHome + GetActorRightVector() * (Side * 260.f);
+			FHitResult Floor;
+			if (!GetWorld()->LineTraceSingleByChannel(Floor, Offset, Offset - FVector::UpVector * 185.f, ECC_Pawn, Query) ||
+				Floor.ImpactNormal.Z < .72f) continue;
+			const FVector Point = Floor.ImpactPoint + FVector::UpVector * (Capsule->GetScaledCapsuleHalfHeight() + 5.f);
+			if (FVector::Dist2D(Point, Player->GetActorLocation()) < 220.f ||
+				GetWorld()->OverlapBlockingTestByChannel(Point, FQuat::Identity, ECC_Pawn, Capsule->GetCollisionShape(), Query)) continue;
+			SpawnPoint = Point;
+			break;
+		}
+	}
+	const FRotator Facing = (Player->GetActorLocation() - SpawnPoint).GetSafeNormal2D().Rotation();
+	const FTransform SpawnTransform(Facing, SpawnPoint, First->GetActorScale3D());
 	// Reuse the class, not the dead actor's ASC, status tags or delegates.
 	auto* Guard = GetWorld()->SpawnActorDeferred<AAesirEnemyCharacter>(
 		First->GetClass(), SpawnTransform, this, nullptr,
@@ -740,7 +779,7 @@ void AAesirCombatTutorial::SpawnGuard()
 		ESpawnActorScaleMethod::OverrideRootScale);
 	if (Guard)
 	{
-		Guard->AutoPossessAI = EAutoPossessAI::Disabled;
+		if (!Guard->IsA<AAesirFengMaoGuard>()) Guard->AutoPossessAI = EAutoPossessAI::Disabled;
 		Guard->FinishSpawning(SpawnTransform);
 	}
 	UnbindLesson();
