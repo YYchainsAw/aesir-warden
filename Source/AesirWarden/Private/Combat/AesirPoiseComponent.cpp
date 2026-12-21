@@ -41,6 +41,11 @@ bool UAesirPoiseComponent::IsCounterWindowOpen() const
 	return CounterWindowEnd > 0.0 && GetWorld() && GetWorld()->GetTimeSeconds() < CounterWindowEnd;
 }
 
+float UAesirPoiseComponent::GetCounterWindowRemaining() const
+{
+	return IsCounterWindowOpen() ? static_cast<float>(CounterWindowEnd - GetWorld()->GetTimeSeconds()) : 0.f;
+}
+
 bool UAesirPoiseComponent::ApplyPoiseDamage(float PoiseDamage)
 {
 	if (PoiseDamage <= 0.0f || bIsBroken)

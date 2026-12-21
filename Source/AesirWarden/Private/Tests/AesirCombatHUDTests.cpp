@@ -11,6 +11,8 @@
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
+#include "Tags/AesirGameplayTags.h"
 #include "Combat/AesirPoiseComponent.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
@@ -181,6 +183,7 @@ private:
 	AAesirEnemyCharacter* Boss = nullptr;
 	AAesirPlayerCharacter* PreviousPlayer = nullptr;
 	float InitialCooldownRatio = 0.0f;
+	FText InitialOpening;
 	int32 Frames = 0;
 	int32 Stage = 0;
 };
@@ -288,6 +291,68 @@ bool FExerciseHUD::Update()
 		Test->TestFalse(TEXT("Possession change releases the former pawn's HUD delegate"), PreviousPlayer->GetAbilitySystemComponent()->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetHealthAttribute()).IsBoundToObject(HUD));
 		const int32 ObserverCount = ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetHealthAttribute()).RemoveAll(HUD);
 		Test->TestEqual(TEXT("The current pawn has one HUD health observer after remove/readd and rebind"), ObserverCount, 1);
+		return true;
+	}
+	if (Mode == TEXT("CounterWindow"))
+	{
+		if (!Boss)
+		{
+			Boss = Fixture->CreateBoss();
+			if (!Test->TestNotNull(TEXT("Boss for counter timing"), Boss)) return true;
+			HUD->SetBossTarget(Boss, FText::FromString(TEXT("Warden")));
+		}
+		auto* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
+		auto* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
+		auto* Prompt = Widget<UTextBlock>(HUD, TEXT("Txt_BossTelegraph"));
+		auto* Callout = Widget<UTextBlock>(HUD, TEXT("Txt_CombatCallout"));
+		auto* Feedback = Fixture->World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
+		if (!Test->TestTrue(TEXT("The actual combat HUD exposes both feedback channels"),
+			Combat && Poise && Prompt && Feedback && Callout)) return true;
+
+		if (Stage == 0)
+		{
+			Test->TestTrue(TEXT("Opening is accepted"), Poise->OpenCounterWindow(1.55f));
+			HUD->RefreshHUDSources();
+			InitialOpening = Prompt->GetText();
+			Test->TestTrue(TEXT("Reaction countdown uses the warning row without replacing the name"),
+				Prompt->IsVisible() && InitialOpening.ToString().Contains(TEXT("削韧")) &&
+				InitialOpening.ToString().Contains(TEXT("秒")) && BossName->GetText().ToString() == TEXT("Warden"));
+			Stage = 1;
+			return false;
+		}
+		if (Stage == 1)
+		{
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Countdown advances with the world clock"),
+				Poise->GetCounterWindowRemaining() < 1.55f && !InitialOpening.EqualTo(Prompt->GetText()));
+			Combat->OnAttackTelegraphStarted.Broadcast(EAesirAttackType::UnblockableArea, EAesirGuardInteraction::Unblockable);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("An incoming strike preempts a still-open counter bonus"),
+				Prompt->IsVisible() && Prompt->GetText().ToString().Contains(TEXT("不可格挡")));
+			Combat->OnAttackTelegraphEnded.Broadcast();
+			Boss->GetAbilitySystemComponent()->AddLooseGameplayTag(AesirGameplayTags::State_Blocking);
+			HUD->RefreshHUDSources();
+			Test->TestFalse(TEXT("No attack invitation while the boss guards"), Prompt->IsVisible());
+			Boss->GetAbilitySystemComponent()->RemoveLooseGameplayTag(AesirGameplayTags::State_Blocking);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Remaining bonus is shown when unguarded"), Prompt->IsVisible());
+			Poise->ApplyPoiseDamage(10.f);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("A confirmed hit removes the bonus and countdown"),
+				!Prompt->IsVisible() && Poise->GetCounterWindowRemaining() == 0.f);
+			Feedback->OnCombatCallout.Broadcast(FText::FromString(TEXT("Guard")), FLinearColor::White, 1.f);
+			Feedback->OnCombatCallout.Broadcast(NSLOCTEXT("AesirCombatFeedback", "ExecutionReady", "重击命中 · 处决首领"),
+				FLinearColor::White, 1.f);
+			Test->TestTrue(TEXT("Execution notification never overwrites central guard feedback"),
+				Callout->IsVisible() && Callout->GetText().ToString() == TEXT("Guard"));
+			Poise->OpenCounterWindow(0.05f);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Short windows are visible before expiry"), Prompt->IsVisible());
+			Stage = 2;
+			return false;
+		}
+		HUD->RefreshHUDSources();
+		Test->TestTrue(TEXT("Unspent window expires cleanly"), !Prompt->IsVisible() && !Poise->IsCounterWindowOpen());
 		return true;
 	}
 	if (Mode == TEXT("BossTarget"))
@@ -493,7 +558,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FAesirCombatHUDLiveDataTest, "Aesir.HUD.Live",
 
 void FAesirCombatHUDLiveDataTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
 {
-	for (const TCHAR* Mode : { TEXT("PlayerVitals"), TEXT("HiddenAndRebind"), TEXT("BossTarget"), TEXT("ConfiguredAbility") })
+	for (const TCHAR* Mode : { TEXT("PlayerVitals"), TEXT("HiddenAndRebind"), TEXT("BossTarget"), TEXT("CounterWindow"), TEXT("ConfiguredAbility") })
 	{
 		OutBeautifiedNames.Add(Mode);
 		OutTestCommands.Add(Mode);
