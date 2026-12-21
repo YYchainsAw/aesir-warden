@@ -41,6 +41,8 @@ public:
 	void RestoreDiscoveryCheckpoint(const FString& Options);
 	bool HeardCampStory() const { return bHeardCampStory; }
 	int32 GetDiscoveryCount() const { return Discovered.Num(); }
+	bool HasRavenCoin() const;
+	float SpendRavenCoin(float RemainingPoise);
 	FAesirVictoryExchange GetVictoryExchange() const;
 	FText GetVictoryLine() const { return GetVictoryExchange().Opening; }
 
@@ -110,7 +112,8 @@ private:
 	TWeakObjectPtr<UInstancedStaticMeshComponent> DiscoverySeal;
 	TWeakObjectPtr<UMaterialInstanceDynamic> SealMaterial;
 	void RevealClue(AAesirCompanionCharacter& Alice, const ACharacter& Player);
-	void AnimateClue(double Age);
+	void AnimateClue(double Age, const ACharacter& Player);
+	bool bRavenCoinSpent = false;
 	TSet<int32> Discovered;
 	bool bSuggestedMissingClue = false;
 	int32 LastNoticedClue = INDEX_NONE;

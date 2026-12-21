@@ -3,6 +3,8 @@
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Combat/AesirCombatStateComponent.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/Engine.h"
@@ -149,7 +151,7 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 			Controller->RevealClue(*Companion, *PlayerPawn);
 			TestTrue(TEXT("The same inspection cannot duplicate the rune"), Controller->DiscoverySeal.Get() == Rune);
 			const double InitialHeight = Rune->GetComponentLocation().Z;
-			Controller->AnimateClue(.9);
+			Controller->AnimateClue(.9, *PlayerPawn);
 			TestTrue(TEXT("The inscription rises from its source"), Rune->GetComponentLocation().Z > InitialHeight + 30.);
 			TestTrue(TEXT("One rune has no wing strokes"), Rune->GetInstanceCount() > 0 && Rune->GetInstanceCount() < 15);
 		}
@@ -185,6 +187,10 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		// The second site always produces the same seal, whichever came first.
 		for (int32 Last : {0, 1})
 		{
+			Controller->RestoreDiscoveryCheckpoint(Last == 0 ? TEXT("?AesirRavenChest=1") : TEXT("?AesirRavenWall=1"));
+			TestEqual(TEXT("One clue never buys a strike"), Controller->SpendRavenCoin(50.f), 0.f);
+			Controller->Discovered.Add(Last);
+			TestTrue(TEXT("Either clue can unlock the coin"), Controller->HasRavenCoin());
 			Controller->DiscoveryIndex = Last;
 			Controller->DiscoveryTarget = PlayerPawn;
 			Controller->Discovery = EDiscovery::Read;
@@ -195,14 +201,59 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 				FTransform Folded, Open;
 				const int32 Wing = Complete->GetInstanceCount() - 4;
 				const bool bFolded = Complete->GetInstanceTransform(Wing, Folded);
-				Controller->AnimateClue(1.25);
+				Controller->AnimateClue(1.25, *PlayerPawn);
 				TestTrue(TEXT("Raven spreads its wings during the reaction"), bFolded &&
 					Complete->GetInstanceTransform(Wing, Open) && Open.GetLocation().Y > Folded.GetLocation().Y + 12.);
+				Controller->AnimateClue(3.5, *PlayerPawn);
+				const FVector Shoulder = PlayerPawn->GetActorLocation() + PlayerPawn->GetActorRightVector() * 36. + FVector::UpVector * 46.;
+				TestTrue(TEXT("The folded coin arrives at the player"), Complete->GetComponentLocation().Equals(Shoulder, .1)
+					&& Complete->GetComponentScale().X < .25);
 			}
 			else AddError(TEXT("Missing two-clue reward"));
-			Controller->RestoreDiscoveryCheckpoint(TEXT("?AesirRavenWall=1?AesirRavenChest=1"));
+			FString Unused;
+			Controller->AppendDiscoveryCheckpoint(Unused);
+			Controller->RestoreDiscoveryCheckpoint(Unused);
+			TestTrue(TEXT("A carried coin survives a retry"), Controller->HasRavenCoin());
 			TestTrue(TEXT("Retry restores discoveries without replaying the seal"),
 				!Controller->DiscoverySeal.IsValid() && Controller->GetDiscoveryCount() == 2);
+		}
+		// Resolve both directions of a confirmed team hit against a real poise component.
+		auto* Support = Instance->GetSubsystem<UCompanionCombatSubsystem>();
+		auto* Target = World->SpawnActor<AActor>(Spawn);
+		if (TestNotNull(TEXT("Combat support"), Support) && TestNotNull(TEXT("Poise target"), Target))
+		{
+			auto* HP = NewObject<UAesirHealthComponent>(Target);
+			HP->RegisterComponent();
+			HP->SynchronizeHealthFromGAS(100.f, 100.f);
+			NewObject<UAesirCombatStateComponent>(Target)->RegisterComponent();
+			auto* Poise = NewObject<UAesirPoiseComponent>(Target);
+			Poise->RegisterComponent();
+			Support->BeginLocalBossEncounter(Target);
+			Poise->OpenCounterWindow(1.f);
+			Support->ResolveTeamHit(false);
+			TestTrue(TEXT("A reserved counter cannot spend the coin"), Controller->HasRavenCoin() && Poise->IsCounterWindowOpen());
+			Poise->ResetPoise();
+			Poise->ApplyPoiseDamage(Poise->GetMaxPoise() - 17.f);
+			Support->ResolveTeamHit(true);
+			TestTrue(TEXT("No coin lost to overkill"), Controller->HasRavenCoin() && Poise->IsBroken());
+			Poise->ResetPoise();
+			Support->ResolveTeamHit(false);
+			TestEqual(TEXT("Raven strike earns eight bonus poise damage"), Poise->GetMaxPoise() - Poise->GetCurrentPoise(), 26.f);
+			FString Spent;
+			Controller->AppendDiscoveryCheckpoint(Spent);
+			Controller->RestoreDiscoveryCheckpoint(FString());
+			Controller->RestoreDiscoveryCheckpoint(Spent);
+			TestTrue(TEXT("Retry preserves the clues but not a consumed coin"),
+				!Controller->HasRavenCoin() && Controller->GetDiscoveryCount() == 2);
+			Support->ResolveTeamHit(true);
+			TestEqual(TEXT("Later combos return to eighteen poise damage"), Poise->GetMaxPoise() - Poise->GetCurrentPoise(), 44.f);
+			Poise->ResetPoise();
+			Poise->ApplyPoiseDamage(Poise->GetMaxPoise() - 22.f);
+			Controller->RestoreDiscoveryCheckpoint(TEXT("?AesirRavenChest=1?AesirRavenWall=1"));
+			Support->ResolveTeamHit(true);
+			TestTrue(TEXT("Arrow-first can spend a coin to break the last four points"), Poise->IsBroken() && !Controller->HasRavenCoin());
+			Support->EndLocalBossEncounter();
+			Target->Destroy();
 		}
 		// Recreate the actual authored wall without depending on the Main map.
 		Controller->RestoreDiscoveryCheckpoint(FString());

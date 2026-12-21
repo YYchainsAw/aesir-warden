@@ -1074,6 +1074,7 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 	if (NewState == EAesirLevelFlowState::MainMenu)
 	{
 		Discovered.Reset();
+		bRavenCoinSpent = false;
 		LastNoticedClue = INDEX_NONE;
 		NextDiscoveryAt = 0.0;
 		bSuggestedMissingClue = false;
@@ -1135,6 +1136,7 @@ void AAesirCompanionAIController::ReleaseBindings()
 {
 	ClearGestures();
 	Discovered.Reset();
+	bRavenCoinSpent = false;
 	bSuggestedMissingClue = false;
 	bCampFarewell = bCampPromptExpired = bHeardCampStory = false;
 	StopFollowTrail();
