@@ -11,6 +11,9 @@
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Tags/AesirGameplayTags.h"
+#include "Internationalization/TextKey.h"
 #include "Blueprint/WidgetTree.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
@@ -737,18 +740,52 @@ void UAesirCombatHUDWidget::RefreshBossVitals()
 		const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
 		const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
 		FText Name = bBossPinned && !PinnedBossName.IsEmpty() ? PinnedBossName : LOCTEXT("Boss", "首领");
-		const auto* Poise = Pawn ? Pawn->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
-		if (Poise && Poise->IsCounterWindowOpen())
-		{
-			Name = UAesirCombatComponent::IsExecutionTarget(Pawn)
-				? LOCTEXT("BossOpeningFinisher", "破绽 · 重击处决")
-				: LOCTEXT("BossCounterOpening", "破绽 · 首击双倍削韧");
-		}
-		else if (Actions && Actions->IsPhaseTwo())
+		if (Actions && Actions->IsPhaseTwo())
 			Name = FText::Format(LOCTEXT("BossPhaseTwo", "{0}  ·  第二阶段"), Name);
 		if (!BossNameText->GetText().EqualTo(Name)) BossNameText->SetText(Name);
 	}
 	RefreshBossPoise();
+	RefreshBossOpportunity();
+}
+
+void UAesirCombatHUDWidget::RefreshBossOpportunity()
+{
+	// The attack warning owns this row until its notify ends. In particular,
+	// don't replace a return cut with a low-health execution hint.
+	if (bBossTelegraphActive || !BossTelegraphText.IsValid()) return;
+	const auto* Boss = Cast<AAesirEnemyCharacter>(DisplayedBoss.Get());
+	const auto* Combat = BossCombat.Get();
+	const auto* Poise = Boss ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+	const float Remaining = Poise ? Poise->GetCounterWindowRemaining() : 0.f;
+	const bool bThreat = Combat && (Combat->IsDamageWindowActive() ||
+		(Combat->IsAttacking() && !(Poise && Poise->IsInCounterRecovery())));
+	if (!Boss || bThreat || Boss->IsDodging() || Boss->IsDefending() ||
+		(BossASC.IsValid() && BossASC->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable)))
+	{
+		HideBossPrompt();
+		return;
+	}
+
+	const bool bFinish = UAesirCombatComponent::IsExecutionTarget(Boss);
+	if (Remaining > 0.f)
+	{
+		// Round up to the next tenth so a live window never shows 0.0.
+		FNumberFormattingOptions Format;
+		Format.SetMinimumFractionalDigits(1).SetMaximumFractionalDigits(1);
+		const FText Time = FText::AsNumber(FMath::CeilToInt(Remaining * 10.f) / 10.0, &Format);
+		SetBossPrompt(FText::Format(bFinish
+			? LOCTEXT("TimedFinisher", "破绽 · 重击处决　{0} 秒")
+			: LOCTEXT("TimedCounter", "破绽 · 首击双倍削韧　{0} 秒"), Time),
+			bFinish ? AesirHUD::Amber : FLinearColor(0.42f, 1.f, 0.83f));
+	}
+	else if (bFinish)
+	{
+		SetBossPrompt(LOCTEXT("FinishAvailable", "重击命中可处决"), AesirHUD::Amber);
+	}
+	else
+	{
+		HideBossPrompt();
+	}
 }
 
 void UAesirCombatHUDWidget::RefreshBossPoise()
@@ -821,12 +858,7 @@ void UAesirCombatHUDWidget::NativeTick(const FGeometry& MyGeometry, float DeltaS
 void UAesirCombatHUDWidget::HandleBossTelegraphStarted(
 	EAesirAttackType AttackType, EAesirGuardInteraction GuardInteraction)
 {
-	UTextBlock* Telegraph = BossTelegraphText.Get();
-	if (!IsValid(Telegraph))
-	{
-		return;
-	}
-
+	bBossTelegraphActive = true;
 	const auto* Pawn = Cast<APawn>(DisplayedBoss.Get());
 	const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
 	const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
@@ -851,13 +883,26 @@ void UAesirCombatHUDWidget::HandleBossTelegraphStarted(
 		Color = AesirHUD::Steel;
 		break;
 	}
-	Telegraph->SetText(Instruction);
-	Telegraph->SetColorAndOpacity(FSlateColor(Color));
+	SetBossPrompt(Instruction, Color);
+}
+
+void UAesirCombatHUDWidget::SetBossPrompt(const FText& Text, FLinearColor Color)
+{
+	UTextBlock* Telegraph = BossTelegraphText.Get();
+	if (!Telegraph) return;
+	if (!Telegraph->GetText().EqualTo(Text)) Telegraph->SetText(Text);
+	if (Telegraph->GetColorAndOpacity() != FSlateColor(Color)) Telegraph->SetColorAndOpacity(FSlateColor(Color));
 	Telegraph->SetVisibility(ESlateVisibility::HitTestInvisible);
 	if (UBorder* Panel = BossTelegraphPanel.Get()) Panel->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void UAesirCombatHUDWidget::HandleBossTelegraphEnded()
+{
+	bBossTelegraphActive = false;
+	HideBossPrompt();
+}
+
+void UAesirCombatHUDWidget::HideBossPrompt()
 {
 	if (UTextBlock* Telegraph = BossTelegraphText.Get(); IsValid(Telegraph))
 	{
@@ -965,6 +1010,12 @@ void UAesirCombatHUDWidget::HandleCombatCallout(const FText& CalloutText, FLinea
 	{
 		return;
 	}
+
+	// This notification is now persistent on the boss row. Keep the center
+	// clear for perfect guard/evade feedback, regardless of display language.
+	static const FTextId ReadyId{FTextKey(TEXT("AesirCombatFeedback")), FTextKey(TEXT("ExecutionReady"))};
+	if (DisplayedBoss.IsValid() && BossTelegraphText.IsValid() && FTextInspector::GetTextId(CalloutText) == ReadyId)
+		return;
 
 	Callout->SetText(CalloutText);
 	Callout->SetColorAndOpacity(FSlateColor(Color));

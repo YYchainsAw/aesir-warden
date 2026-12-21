@@ -114,6 +114,9 @@ private:
 	void RefreshPlayerVitals();
 	void RefreshBossVitals();
 	void RefreshBossPoise();
+	void RefreshBossOpportunity();
+	void SetBossPrompt(const FText& Text, FLinearColor Color);
+	void HideBossPrompt();
 	void RefreshRouteHint();
 	void RefreshAliceStatus();
 	void RebuildAbilitySlots();
@@ -142,6 +145,7 @@ private:
 	double MarkerEnteredAt = 0.0;
 	FText PinnedBossName;
 	bool bBossPinned = false;
+	bool bBossTelegraphActive = false;
 	bool bHealthInitialized = false;
 	bool bAbilitySlotsBuilt = false;
 	float LastHealth = -1.0f;

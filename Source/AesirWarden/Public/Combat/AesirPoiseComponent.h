@@ -39,6 +39,7 @@ public:
 	// The opening outlasts the forced recovery. Landing a punish releases both.
 	bool IsInCounterRecovery() const;
 	bool IsCounterWindowOpen() const;
+	float GetCounterWindowRemaining() const;
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Poise")
 	bool IsBroken() const
