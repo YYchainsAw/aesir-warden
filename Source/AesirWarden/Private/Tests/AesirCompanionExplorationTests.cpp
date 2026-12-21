@@ -4,6 +4,7 @@
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/DecalActor.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -156,6 +157,53 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		Controller->Discovered.Add(0);
 		Controller->bSuggestedMissingClue = false;
 		TestFalse(TEXT("No missing clue remains after both finds"), UpdateClue(40.0));
+		// Recreate the actual authored wall without depending on the Main map.
+		Controller->RestoreDiscoveryCheckpoint(FString());
+		auto* Wall = World->SpawnActor<ADecalActor>(FVector(3377, 24, 2719), FRotator::ZeroRotator, Spawn);
+		PlayerPawn->SetActorLocation(FVector(3520, 125, 2630));
+		Companion->SetActorLocation(FVector(3500, 300, 2630));
+		TestTrue(TEXT("Passing a wall records a sighting without collecting it"),
+			Wall && UpdateClue(41.0, false) && Controller->Discovery == EDiscovery::Noticed &&
+			Controller->LastNoticedClue == 0 && Controller->GetDiscoveryCount() == 0);
+		PlayerPawn->SetActorLocation(FVector(3860, 125, 2630));
+		TestFalse(TEXT("Leaving the wall frees Alice before the edge of the site"), UpdateClue(41.7, false));
+		TestTrue(TEXT("The old prompt is gone"), Controller->GetDiscoveryHint().IsEmpty());
+		PlayerPawn->SetActorLocation(FVector(4450, -555, 2700));
+		Companion->SetActorLocation(FVector(4270, -555, 2700));
+		Controller->StationarySince = 42.0;
+		TestTrue(TEXT("First missed site can be revisited by invitation"),
+			UpdateClue(47.0) && Controller->Discovery == EDiscovery::Suggesting &&
+			Controller->DiscoveryTarget.Get() == Wall && Controller->GetDiscoveryHint().ToString().Contains(TEXT("[F]")));
+		TestFalse(TEXT("No navigation data means no guide movement"), Controller->StartClueGuide(*PlayerPawn));
+		TestFalse(TEXT("Ignoring the offer never forces a walk"), UpdateClue(47.2, false));
+		TestFalse(TEXT("Passing the same site cannot spam offers"), UpdateClue(53.0));
+
+		// Model a completed move, with the player still a few steps behind.
+		auto ArriveAtWall = [&]()
+		{
+			Controller->Discovery = EDiscovery::Guiding;
+			Controller->DiscoveryTarget = Wall;
+			Controller->DiscoveryIndex = 0;
+			Controller->DiscoverySince = 54.0;
+			Controller->ClosestClueDistance = 650.0;
+			Companion->SetActorLocation(FVector(3490, 123, 2630));
+			PlayerPawn->SetActorLocation(FVector(4100, 123, 2630));
+		};
+		ArriveAtWall();
+		TestTrue(TEXT("Guide looks back and waits"), UpdateClue(55.0) && Controller->Discovery == EDiscovery::Guiding);
+		PlayerPawn->SetActorLocation(FVector(4310, 123, 2630));
+		TestFalse(TEXT("Turning away releases the guide"), UpdateClue(55.5, false));
+		ArriveAtWall();
+		PlayerPawn->SetActorLocation(FVector(3690, 123, 2630));
+		TestTrue(TEXT("Catching up starts examination"), UpdateClue(56.0) && Controller->Discovery == EDiscovery::Studying);
+		TestEqual(TEXT("A guide never completes a clue for the player"), Controller->GetDiscoveryCount(), 0);
+		ArriveAtWall();
+		TestFalse(TEXT("Standing still cannot strand Alice indefinitely"), UpdateClue(70.1));
+		ArriveAtWall();
+		Controller->RestoreDiscoveryCheckpoint(TEXT("?AesirRavenWall=1?AesirRavenChest=1"));
+		TestTrue(TEXT("Restoring clears the guide, not just the text"), Controller->Discovery == EDiscovery::None &&
+			!Controller->DiscoveryTarget.IsValid() && Controller->LastNoticedClue == INDEX_NONE &&
+			!Controller->bSuggestedMissingClue && Controller->GetDiscoveryCount() == 2);
 		PlayerPawn->SetActorLocation(OriginalPlayer);
 		Companion->SetActorLocation(OriginalCompanion);
 

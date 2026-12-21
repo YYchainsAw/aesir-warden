@@ -1018,6 +1018,8 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 	if (NewState == EAesirLevelFlowState::MainMenu)
 	{
 		Discovered.Reset();
+		LastNoticedClue = INDEX_NONE;
+		NextDiscoveryAt = 0.0;
 		bSuggestedMissingClue = false;
 		bCampFarewell = bCampPromptExpired = bHeardCampStory = false;
 	}
