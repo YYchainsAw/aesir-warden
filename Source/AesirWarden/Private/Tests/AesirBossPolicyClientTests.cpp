@@ -48,6 +48,7 @@ struct FBossPolicyClientTestAccess
 		Client->PendingObservation = FAesirBossObservation();
 		Client->PendingObservation.Sequence = 13;
 		Client->PendingObservation.bValid = true;
+		Client->PendingObservation.bLightAttackAvailable = true;
 	}
 
 	static void Respond(UAesirBossPolicyClientComponent* Client, const FHttpRequestPtr& Request,
@@ -461,6 +462,10 @@ bool FAesirBossPolicyClientTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("Invalid actions never enter the shared executor"), Fixture.Telemetry->GetDecisionRecords().Num(), 0);
 			TestEqual(TEXT("An invalid action cannot change the telemetry model identity"), Fixture.Telemetry->GetEpisodeSummary().PolicyIdentifier, FString(TEXT("original-test-model")));
 		}
+		Fixture.Client->Start(Fixture.Target);
+		Fixture.Inject(InvalidAction(static_cast<int32>(EAesirBossAction::Disengage)));
+		TestEqual(TEXT("A valid id absent from the request mask counts as a fault"), Fixture.Failures(), 1);
+		TestEqual(TEXT("A masked retreat cannot reach execution"), Fixture.Telemetry->GetDecisionRecords().Num(), 0);
 		Fixture.Client->Start(Fixture.Target);
 		Fixture.Inject(InvalidAction(-1.0));
 		Fixture.Inject(InvalidAction(9.0));
