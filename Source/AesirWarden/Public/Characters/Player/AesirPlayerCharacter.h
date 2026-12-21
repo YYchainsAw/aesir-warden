@@ -554,4 +554,8 @@ private:
 	float BaseCameraArmLength = 400.0f;
 	FVector BaseCameraSocketOffset = FVector::ZeroVector;
 	float LockOnManualPitchHoldRemaining = 0.0f;
+	void FrameMeleeCamera(float DeltaTime, FMinimalViewInfo& View);
+	FVector CameraWallOffset = FVector::ZeroVector;
+	float CameraShoulderBlend = 0.f;
+	float CameraFocusDepth = 0.f;
 };
