@@ -1,6 +1,7 @@
 #include "Services/Companion/CompanionCombatSubsystem.h"
 
 #include "AesirWarden.h"
+#include "AI/Companion/AesirCompanionAIController.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
@@ -165,18 +166,27 @@ void UCompanionCombatSubsystem::ResolveTeamHit(bool bArrowFirst)
 	// Never consume the player's perfect-counter multiplier.
 	if (!HP || HP->IsDead() || !Poise || Poise->IsBroken() || Poise->IsCounterWindowOpen()) return;
 	UWorld* World = PoiseBurstWorld.Get();
-	const bool bBroken = Poise->ApplyPoiseDamage(TeamPoiseDamage);
+	const auto* Alice = Cast<AAesirCompanionCharacter>(PoiseBurstExecutor->GetOwner());
+	auto* AI = Alice ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+	const float Bonus = AI ? AI->SpendRavenCoin(Poise->GetCurrentPoise() - TeamPoiseDamage) : 0.f;
+	const bool bBroken = Poise->ApplyPoiseDamage(TeamPoiseDamage + Bonus);
 	if (!bBroken && CanShowPoiseBurst())
 	{
 		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
 			FX->SpawnGuardImpact(Boss->GetActorLocation() + FVector(0,0,43), Boss->GetActorForwardVector(), true);
 		if (!UAesirCombatComponent::IsExecutionTarget(Boss))
-			AliceBattleLine(World, bArrowFirst
+		{
+			const FText Lead = bArrowFirst
 				? LOCTEXT("ArrowLead", "艾莉先手 · 合击削韧")
-				: LOCTEXT("SwordLead", "击破印记 · 合击削韧"), 1.f);
+				: LOCTEXT("SwordLead", "击破印记 · 合击削韧");
+			if (Bonus > 0.f)
+				AliceBattleLine(World, FText::Format(LOCTEXT("CoinStrike", "{0} · 银币 +{1}"), Lead, FText::AsNumber(Bonus)), 1.5f);
+			else
+				AliceBattleLine(World, Lead, 1.f);
+		}
 	}
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_HIT: poise=%.0f break=%d lead=%s"),
-		TeamPoiseDamage, bBroken, bArrowFirst ? TEXT("arrow") : TEXT("sword"));
+		TeamPoiseDamage + Bonus, bBroken, bArrowFirst ? TEXT("arrow") : TEXT("sword"));
 }
 
 bool UCompanionCombatSubsystem::IsThreatToPlayer(EAesirAttackType Type, const APawn& Player) const

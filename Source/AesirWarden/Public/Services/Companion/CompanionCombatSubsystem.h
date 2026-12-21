@@ -81,6 +81,7 @@ public:
 private:
 	friend class FCompanionCombatTransportTest;
 	friend class FCompanionTeamworkTest;
+	friend class FCompanionExplorationExecutionTest;
 	friend class FCompanionLinkCueTest;
 	friend class FCompanionChatInputTest;
 	friend class UCompanionChatSubsystem;

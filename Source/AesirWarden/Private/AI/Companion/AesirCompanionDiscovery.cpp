@@ -38,6 +38,7 @@ namespace
 		FText Prompt;
 		FText Finding;
 	};
+	constexpr float RavenPoiseBonus = 8.f;
 	const FClue Clues[] = {
 		{ {3377, 24, 2719}, {3490, 123, 2535}, {0, 115, 12}, 210.f, 4800.f, TEXT("DecalActor"),
 			LOCTEXT("WallNotice", "艾莉　等等，墙上有字。"),
@@ -74,6 +75,21 @@ namespace
 	}
 }
 
+bool AAesirCompanionAIController::HasRavenCoin() const
+{
+	return !bRavenCoinSpent && Discovered.Contains(0) && Discovered.Contains(1);
+}
+
+float AAesirCompanionAIController::SpendRavenCoin(float RemainingPoise)
+{
+	// If the sword and arrow can already break the guard, keep the coin for another hit.
+	if (!HasRavenCoin() || RemainingPoise <= 0.f) return 0.f;
+	bRavenCoinSpent = true;
+	const float Bonus = FMath::Min(RavenPoiseBonus, RemainingPoise);
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RAVEN_COIN_SPENT: bonus=%.1f"), Bonus);
+	return Bonus;
+}
+
 void AAesirCompanionAIController::AppendDiscoveryCheckpoint(FString& Options) const
 {
 	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
@@ -82,6 +98,7 @@ void AAesirCompanionAIController::AppendDiscoveryCheckpoint(FString& Options) co
 	// Preserve the identity of a lone clue, not just the count.
 	if (Discovered.Contains(0)) Options += TEXT("?AesirRavenWall=1");
 	if (Discovered.Contains(1)) Options += TEXT("?AesirRavenChest=1");
+	if (bRavenCoinSpent) Options += TEXT("?AesirRavenSpent=1");
 	if (bHeardCampStory) Options += TEXT("?AesirCampStory=1");
 }
 
@@ -98,6 +115,8 @@ void AAesirCompanionAIController::RestoreDiscoveryCheckpoint(const FString& Opti
 	Discovered.Reset();
 	if (UGameplayStatics::ParseOption(Options, TEXT("AesirRavenWall")) == TEXT("1")) Discovered.Add(0);
 	if (UGameplayStatics::ParseOption(Options, TEXT("AesirRavenChest")) == TEXT("1")) Discovered.Add(1);
+	bRavenCoinSpent = Discovered.Num() == UE_ARRAY_COUNT(Clues) &&
+		UGameplayStatics::ParseOption(Options, TEXT("AesirRavenSpent")) == TEXT("1");
 	bHeardCampStory = UGameplayStatics::ParseOption(Options, TEXT("AesirCampStory")) == TEXT("1");
 	bCampFarewell = bHeardCampStory;
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CHECKPOINT_RESTORED story=%d clues=%d"), bHeardCampStory, Discovered.Num());
@@ -238,12 +257,12 @@ void AAesirCompanionAIController::RevealClue(AAesirCompanionCharacter& Alice, co
 	Mesh->SetWorldRotation(TowardPlayer.Rotation());
 	DiscoverySeal = Mesh;
 	SealMaterial = Material;
-	AnimateClue(0.);
+	AnimateClue(0., Player);
 	Mesh->RegisterComponent();
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CLUE_SEAL: site=%d complete=%d"), DiscoveryIndex, Discovered.Num() == UE_ARRAY_COUNT(Clues));
 }
 
-void AAesirCompanionAIController::AnimateClue(double Age)
+void AAesirCompanionAIController::AnimateClue(double Age, const ACharacter& Player)
 {
 	if (!DiscoveryTarget.IsValid() || !Discovered.Contains(DiscoveryIndex)) return;
 	const bool bWall = DiscoveryIndex == 0;
@@ -266,9 +285,14 @@ void AAesirCompanionAIController::AnimateClue(double Age)
 	auto* Mesh = DiscoverySeal.Get();
 	auto* Material = SealMaterial.Get();
 	if (!Mesh || !Material) return;
-	Mesh->SetWorldLocation(Anchor + Mesh->GetForwardVector() * (bWall ? 30. : 0.) +
-		FVector::UpVector * ((bWall ? 3. : 47.) + 54. * Rise + 2. * FMath::Sin(Age * 3.)));
-	Mesh->SetWorldScale3D(FVector((.1 + .9 * Rise) * FMath::Max(.005, Fade)));
+	// The completed seal flies from either site to the player's shoulder. Collection
+	// already happened on F so leaving before the flourish ends is safe.
+	const double Flight = bComplete ? FMath::SmoothStep(2.05, 3.5, Age) : 0.;
+	const FVector Source = Anchor + Mesh->GetForwardVector() * (bWall ? 30. : 0.) +
+		FVector::UpVector * ((bWall ? 3. : 47.) + 54. * Rise + 2. * FMath::Sin(Age * 3.));
+	const FVector Shoulder = Player.GetActorLocation() + Player.GetActorRightVector() * 36. + FVector::UpVector * 46.;
+	Mesh->SetWorldLocation(FMath::Lerp(Source, Shoulder, Flight) + FVector::UpVector * (180. * Flight * (1. - Flight)));
+	Mesh->SetWorldScale3D(FVector((.1 + .9 * Rise) * (1. - .84 * Flight) * FMath::Max(.005, Fade)));
 	Material->SetVectorParameterValue(TEXT("Tint"), Color);
 	Material->SetScalarParameterValue(TEXT("Glow"), (5.f + Pulse * 2.f) * float(Fade));
 	if (bComplete || Mesh->GetInstanceCount() == 0)
@@ -349,8 +373,17 @@ bool AAesirCompanionAIController::InspectDiscovery()
 		Finding = DiscoveryIndex == 1
 			? LOCTEXT("ChestLast", "艾莉　箱扣上也有渡鸦。这些银币是过桥人留下的。")
 			: LOCTEXT("WallLast", "艾莉　“过桥，留银币一枚。”难怪箱扣上也有渡鸦。");
-	DiscoveryHint = FText::Format(LOCTEXT("Finding", "渡鸦的印记　{0} / {1}\n{2}"),
-		FText::AsNumber(Discovered.Num()), FText::AsNumber(UE_ARRAY_COUNT(Clues)), Finding);
+	if (HasRavenCoin())
+	{
+		DiscoveryHint = FText::Format(LOCTEXT("CoinFound", "2 / 2　获得渡鸦银币 · 下次合击削韧 +{0}\n{1}"),
+			FText::AsNumber(RavenPoiseBonus), Finding);
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RAVEN_COIN: site=%d"), DiscoveryIndex);
+	}
+	else
+	{
+		DiscoveryHint = FText::Format(LOCTEXT("Finding", "渡鸦的印记　{0} / {1}\n{2}"),
+			FText::AsNumber(Discovered.Num()), FText::AsNumber(UE_ARRAY_COUNT(Clues)), Finding);
+	}
 	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()))
 	{
 		Alice->PlayExplorationGesture(TEXT("gesture.nod"), true);
@@ -615,7 +648,7 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 	}
 	if (bInspected)
 	{
-		AnimateClue(Age);
+		AnimateClue(Age, Player);
 		// Keep the original reading deadline. A missing animation or an interruption
 		// must never delay follow, repeat the finding or queue a future reaction.
 		if (Discovery == EDiscovery::Read && Age >= 1.2 && !Alice.IsPlayingExplorationGesture(false) &&
