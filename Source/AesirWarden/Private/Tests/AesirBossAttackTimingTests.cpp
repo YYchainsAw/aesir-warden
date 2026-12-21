@@ -24,22 +24,79 @@ bool FAesirPhaseTwoPacingTest::RunTest(const FString&)
 	Base.DistanceToTarget = 170.f;
 	Base.bDodgeAvailable = Base.bDisengageAvailable = Base.bUnblockableAreaSkillAvailable = true;
 	auto Sample = Base;
-	UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(Sample, 11.f, 12.f);
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, true, 11.f, 12.f);
 	TestTrue(TEXT("No approach or attack leaves original choices intact"), Sample.bDodgeAvailable && Sample.bUnblockableAreaSkillAvailable);
 	Base.bLightAttackAvailable = true;
 	Sample = Base;
-	UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(Sample, 11.f, 12.f);
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, true, 11.f, 12.f);
 	TestTrue(TEXT("Retreats share recovery"), !Sample.bDodgeAvailable && !Sample.bDisengageAvailable);
 	TestTrue(TEXT("Area recovery preserves valid attacks only"), !Sample.bUnblockableAreaSkillAvailable &&
 		Sample.bLightAttackAvailable && !Sample.bHeavyAttackAvailable);
 	Sample = Base;
-	UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(Sample, 10.f, 10.f);
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, true, 10.f, 10.f);
 	TestTrue(TEXT("Cooldown boundary reopens choices"), Sample.bDodgeAvailable && Sample.bUnblockableAreaSkillAvailable);
 	Sample.DistanceToTarget = 650.f;
 	Sample.bPursueAvailable = true;
-	UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(Sample, 0.f, 0.f);
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, true, 0.f, 0.f);
 	TestTrue(TEXT("Close distance instead of retreating or slamming empty ground"),
 		Sample.bPursueAvailable && !Sample.bDodgeAvailable && !Sample.bDisengageAvailable && !Sample.bUnblockableAreaSkillAvailable);
+	TestFalse(TEXT("A distant second-phase target is outside stationary sword reach"), Sample.bLightAttackAvailable);
+
+	Base.bPursueAvailable = Base.bHeavyAttackAvailable = Base.bGapCloserSkillAvailable = Base.bDefendAvailable = true;
+	Base.DistanceToTarget = 465.f;
+	Sample = Base;
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 11.f, 12.f);
+	TestTrue(TEXT("An opening retreat cannot immediately chain into a distant dodge"),
+		!Sample.bDodgeAvailable && !Sample.bDisengageAvailable && Sample.bPursueAvailable);
+	TestTrue(TEXT("Keep midrange cuts, defense and the phase-one area proposal"),
+		Sample.bLightAttackAvailable && Sample.bHeavyAttackAvailable && Sample.bDefendAvailable && Sample.bUnblockableAreaSkillAvailable);
+	Sample = Base;
+	Sample.DistanceToTarget = 330.f;
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 11.f, 12.f);
+	TestTrue(TEXT("Close pressure still permits an opening-phase escape"), Sample.bDodgeAvailable && Sample.bDisengageAvailable);
+	Sample = Base;
+	Sample.DistanceToTarget = 937.f;
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 10.f, 12.f);
+	TestTrue(TEXT("Outside stationary reach keep the warped strike, pursuit and recovered evasion"),
+		!Sample.bLightAttackAvailable && !Sample.bHeavyAttackAvailable && Sample.bGapCloserSkillAvailable &&
+		Sample.bPursueAvailable && Sample.bDodgeAvailable && Sample.bDisengageAvailable);
+	Sample = Base;
+	Sample.DistanceToTarget = 937.f;
+	Sample.bPursueAvailable = false;
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 11.f, 12.f);
+	TestTrue(TEXT("Unavailable pursuit cannot force a gap closer"), Sample.bDodgeAvailable && Sample.bLightAttackAvailable);
+
+	// Exercise the eight usable actions in every combination, including GAS busy.
+	for (int32 Mask = 0; Mask < 256; ++Mask)
+	{
+		Base.bLightAttackAvailable = (Mask & 1) != 0;
+		Base.bHeavyAttackAvailable = (Mask & 2) != 0;
+		Base.bDefendAvailable = (Mask & 4) != 0;
+		Base.bDodgeAvailable = (Mask & 8) != 0;
+		Base.bPursueAvailable = (Mask & 16) != 0;
+		Base.bDisengageAvailable = (Mask & 32) != 0;
+		Base.bGapCloserSkillAvailable = (Mask & 64) != 0;
+		Base.bUnblockableAreaSkillAvailable = (Mask & 128) != 0;
+		for (bool bPhaseTwo : {false, true})
+		{
+			for (float Distance : {170.f, 460.f, 750.f})
+			{
+				Sample = Base;
+				Sample.DistanceToTarget = Distance;
+				UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, bPhaseTwo, 11.f, 12.f);
+				const int32 Remaining = Sample.bLightAttackAvailable | Sample.bHeavyAttackAvailable << 1 |
+					Sample.bDefendAvailable << 2 | Sample.bDodgeAvailable << 3 | Sample.bPursueAvailable << 4 |
+					Sample.bDisengageAvailable << 5 | Sample.bGapCloserSkillAvailable << 6 |
+					Sample.bUnblockableAreaSkillAvailable << 7;
+				if ((Remaining & ~Mask) != 0 || Sample.bUseAbilityAvailable || (Remaining == 0) != (Mask == 0))
+				{
+					AddError(FString::Printf(TEXT("Invalid options %d -> %d at %.0f cm, phase two %d"),
+						Mask, Remaining, Distance, int32(bPhaseTwo)));
+					return false;
+				}
+			}
+		}
+	}
 	return true;
 }
 

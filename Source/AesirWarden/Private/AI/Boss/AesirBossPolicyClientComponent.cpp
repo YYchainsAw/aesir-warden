@@ -139,8 +139,8 @@ float UAesirBossPolicyClientComponent::ResolveRequestTimeoutSeconds() const
 	return RequestTimeoutSeconds;
 }
 
-void UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(
-	FAesirBossObservation& Observation, float RetreatAt, float AreaAt)
+void UAesirBossPolicyClientComponent::ApplyDecisionPacing(
+	FAesirBossObservation& Observation, bool bPhaseTwo, float RetreatAt, float AreaAt)
 {
 	// Preserve a usable alternative. Never manufacture an available action
 	// or turn a valid observation into an empty mask while GAS is busy.
@@ -149,12 +149,27 @@ void UAesirBossPolicyClientComponent::ApplyPhaseTwoCooldowns(
 	const bool bCanStrike = bClose && (Observation.bLightAttackAvailable || Observation.bHeavyAttackAvailable);
 	if (!bCanClose && !bCanStrike) return;
 
-	if (Observation.WorldTimeSeconds < RetreatAt || (!bClose && bCanClose))
+	// Only the gap closer warps toward the target. Do not commit to a long
+	// stationary blade sequence across the arena when pursuit is available.
+	const bool bBeyondReach = Observation.DistanceToTarget > 530.f;
+	if (bBeyondReach && Observation.bPursueAvailable)
+	{
+		Observation.bLightAttackAvailable = false;
+		Observation.bHeavyAttackAvailable = false;
+	}
+
+	// In phase one keep point-blank evasions and the initial retreat.
+	// Once that retreat creates space, avoid immediately backing away again.
+	const bool bRetreatCooling = Observation.WorldTimeSeconds < RetreatAt;
+	const bool bHoldGround = bPhaseTwo
+		? bRetreatCooling || (!bClose && bCanClose)
+		: bRetreatCooling && !bClose && Observation.bPursueAvailable;
+	if (bHoldGround)
 	{
 		Observation.bDodgeAvailable = false;
 		Observation.bDisengageAvailable = false;
 	}
-	if (Observation.WorldTimeSeconds < AreaAt || (Observation.DistanceToTarget > 530.f && bCanClose))
+	if (bPhaseTwo && (Observation.WorldTimeSeconds < AreaAt || (bBeyondReach && bCanClose)))
 		Observation.bUnblockableAreaSkillAvailable = false;
 }
 
@@ -208,8 +223,8 @@ void UAesirBossPolicyClientComponent::RequestDecision()
 	// The service and telemetry see the same mask. Keep the model in
 	// charge of the choice, including which attack to use after a dodge.
 	const auto* Actions = Controller->GetBossActionComponent();
-	if (IsValid(Actions) && Actions->IsPhaseTwo())
-		ApplyPhaseTwoCooldowns(Observation, RetreatReadyAt, AreaReadyAt);
+	if (IsValid(Actions))
+		ApplyDecisionPacing(Observation, Actions->IsPhaseTwo(), RetreatReadyAt, AreaReadyAt);
 	PendingObservation = Observation;
 
 	TArray<TSharedPtr<FJsonValue>> ObservationValues;
@@ -410,6 +425,15 @@ void UAesirBossPolicyClientComponent::HandleDecisionResponse(
 			return;
 		}
 		ActionId = static_cast<int32>(ActionValue);
+		// Check the exact mask sent to the model. GAS still validates the
+		// current world state separately when this response is executed.
+		constexpr int32 ActionCount = static_cast<int32>(EAesirBossAction::UnblockableAreaSkill) + 1;
+		constexpr int32 MaskStart = FAesirBossObservation::FeatureCount - ActionCount;
+		if (PendingObservation.ToFeatureVector()[MaskStart + ActionId] < 0.5f)
+		{
+			RegisterFailure(TEXT("masked_action"));
+			return;
+		}
 	}
 	else if (Root->HasField(TEXT("action_id")) &&
 		!Root->HasTypedField<EJson::Null>(TEXT("action_id")))
