@@ -124,6 +124,7 @@ private:
 		CliffWalking,
 		Cliff,
 		BossIntro,
+		FallProbe,
 		Result,
 		Travel,
 		RetryLesson,
@@ -1113,6 +1114,41 @@ private:
 		}
 		if (!World.IsValid()) { return Finish(TEXT("The Main world was lost outside result travel.")); }
 		if (Stage == EStage::Result) { return ClickResult(); }
+		if (Stage == EStage::FallProbe)
+		{
+			auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+			auto* PC = Cast<AAesirCombatPrototypePlayerController>(World->GetFirstPlayerController());
+			const double Age = World->GetTimeSeconds() - FallStarted;
+			if (!Mode || !PC || Age > 9.) return Finish(TEXT("Lost unpaired victory sequence."));
+			if (!bQueuedDeath)
+			{
+				if (Age < 2.) return true;
+				// Simulate a fatal hit without a heavy execution after a real arena handoff.
+				auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss.Get());
+				if (!ASC) return Finish(TEXT("Missing Boss ability system."));
+				bQueuedDeath = true;
+				ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.f);
+				return true;
+			}
+			const auto* Widget = PC->GetCombatResultWidget();
+			if (Mode->IsPresentingExecution()) return Finish(TEXT("Unexpected paired execution."));
+			if (Mode->IsPresentingVictory())
+			{
+				if (Widget && Widget->IsInViewport()) return Finish(TEXT("Result obscured victory shot."));
+				if (Mode->IsPresentingAlice()) bSawPortrait = true;
+				else if (Age >= 2.95 && !bSawFall)
+				{
+					bSawFall = true;
+					FScreenshotRequest::RequestScreenshot(TEXT("UnpairedFall"), false, false);
+				}
+				return true;
+			}
+			if (!Widget || !Widget->IsInViewport()) return true;
+			if (!bSawFall || !bSawPortrait || Widget->GetDisplayedResult() != EAesirMatchResult::Victory)
+				return Finish(TEXT("Missing fall, Alice reaction or victory result."));
+			UE_LOG(LogAesirWarden, Display, TEXT("UNPAIRED_VICTORY_PASS: fall=1 alice=1 victory=1"));
+			return Finish();
+		}
 		if (!Flow.IsValid())
 		{
 			for (TActorIterator<AAesirCampfireStart> It(World.Get()); It; ++It) { Flow = *It; break; }
@@ -1297,6 +1333,12 @@ private:
 				const auto* AI = Cast<AAesirCompanionAIController>(Alice->GetController());
 				if (!AI || !AI->GetDiscoveryHint().IsEmpty() || AI->CanInspectDiscovery())
 					return Finish(TEXT("Investigation survived arena entry."));
+			}
+			if (!bCheckpoints && FParse::Param(FCommandLine::Get(), TEXT("AesirFallProbe")))
+			{
+				FallStarted = World->GetTimeSeconds();
+				Stage = EStage::FallProbe;
+				return true;
 			}
 			return bCheckpoints ? CheckArena() : Finish();
 		}
@@ -1721,6 +1763,8 @@ private:
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
 	int32 IntroTicks = 0;
+	double FallStarted = -1.;
+	bool bSawFall = false, bSawPortrait = false, bQueuedDeath = false;
 	bool bCapturedStrike = false;
 	float TutorialHealthBeforeHit = 0.0f;
 	double LessonCompletedAt = -1.0;

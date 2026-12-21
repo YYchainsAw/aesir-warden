@@ -28,7 +28,7 @@ bool FAesirBossArenaTest::RunTest(const FString&)
 	int32 Pieces = 0;
 	for (auto* Group : Groups)
 	{
-		TestNotNull(Group->GetName(), Group->GetStaticMesh());
+		TestTrue(Group->GetName(), Group->GetStaticMesh() != nullptr);
 		TestTrue(TEXT("Visible batch has geometry"), Group->GetInstanceCount() > 0);
 		TestTrue(TEXT("Art never changes pathfinding or camera collisions"),
 			!Group->CanEverAffectNavigation() && Group->GetCollisionEnabled() == ECollisionEnabled::NoCollision);
