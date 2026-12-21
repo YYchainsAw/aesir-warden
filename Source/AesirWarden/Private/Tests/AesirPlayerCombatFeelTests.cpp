@@ -520,6 +520,51 @@ bool FAesirGuardCounterTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirEvadeFollowUpTest,
+	"Aesir.Player.CombatFeel.RollFollowUp",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirEvadeFollowUpTest::RunTest(const FString&)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	FCombatWorld Fixture;
+	if (!Fixture.SpawnCombatComponent() || !Fixture.AnimInstance) return false;
+	auto* Player = Fixture.World->SpawnActor<AAesirPlayerCharacter>(FVector(500, 0, 0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Player"), Player)) return false;
+	Player->GetMesh()->SetSkeletalMesh(Fixture.AnimInstance->GetSkelMeshComponent()->GetSkeletalMeshAsset());
+	Player->GetMesh()->SetAnimInstanceClass(UAnimInstance::StaticClass());
+	Player->GetMesh()->InitAnim(true);
+	Player->HealthComponent->SynchronizeHealthFromGAS(Player->GetGASHealth(), Player->GetGASMaxHealth());
+	Player->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+	auto* Roll = Fixture.MakeAttackMontage();
+	Player->RollMontages.Add(EAesirEvadeDirection::Right, Roll);
+	Player->CombatComponent->LightAttackMontages = {Fixture.MakeAttackMontage()};
+	Player->CombatComponent->HeavyAttackMontages = {Fixture.MakeAttackMontage()};
+	Player->RequestEvade(EAesirEvadeDirection::Right, true);
+	if (!TestTrue(TEXT("Directional roll starts"), Player->IsEvading())) return false;
+	auto* Anim = Player->GetMesh()->GetAnimInstance();
+	Player->DoLightAttack();
+	Player->TryLinkEvadeAttack();
+	TestTrue(TEXT("Early input does not truncate travel"), Player->IsEvading());
+	Fixture.AdvanceWorldTime(Player->ActionInputBufferDuration + .03f);
+	Anim->Montage_SetPosition(Roll, Roll->GetPlayLength() - .04f);
+	Player->TryLinkEvadeAttack();
+	TestTrue(TEXT("Stale taps do not cut the recovery"), Player->IsEvading());
+	Player->SetDamageInvulnerable(true);
+	Player->DoHeavyAttack();
+	Player->TryLinkEvadeAttack();
+	TestTrue(TEXT("Ordinary heavy cannot cut protection"), Player->IsEvading());
+	Player->SetDamageInvulnerable(false);
+	Player->TryLinkEvadeAttack();
+	TestFalse(TEXT("Recent attack releases the roll"), Player->IsEvading());
+	TestTrue(TEXT("The last input starts a heavy"), Player->CombatComponent->IsAttacking() &&
+		Player->CombatComponent->CurrentAttackType == EAesirAttackType::Heavy);
+	TestFalse(TEXT("Only one attack starts"), Player->TryConsumeBufferedPlayerAction());
+	TestFalse(TEXT("No perfect dodge bonus on an ordinary roll"), Player->HasEvadeCounterWindow());
+	Player->CombatComponent->CancelAttack(0.f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirPerfectEvadeTest,
 	"Aesir.Player.CombatFeel.PerfectEvade",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)

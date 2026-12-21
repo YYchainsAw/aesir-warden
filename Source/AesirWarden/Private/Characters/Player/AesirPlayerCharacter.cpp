@@ -755,16 +755,7 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 		SetDamageInvulnerable(false);
 	}
 
-	// A timely light input can cut the dodge recovery. Waiting for the entire
-	// dash would make the counter slower than the next swing of a heavy combo.
-	if (BufferedPlayerAction == EAesirBufferedPlayerAction::LightAttack && ActiveEvadeMontage &&
-		HasEvadeCounterWindow() && GetWorld()->GetTimeSeconds() >= EvadeCounterDeadline - EvadeCounterDuration + 0.14f)
-	{
-		UAnimMontage* Dash = ActiveEvadeMontage;
-		if (UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
-			Anim->Montage_Stop(0.08f, Dash);
-		HandleEvadeMontageEnded(Dash, false);
-	}
+	if (ActiveEvadeMontage) TryLinkEvadeAttack();
 	UpdateCameraFades(DeltaSeconds);
 	UpdateFacingMode();
 	UpdateMeleeStep(DeltaSeconds);
@@ -1706,6 +1697,46 @@ void AAesirPlayerCharacter::HandleLockOnInput()
 	}
 }
 
+void AAesirPlayerCharacter::TryLinkEvadeAttack()
+{
+	const bool bLight = BufferedPlayerAction == EAesirBufferedPlayerAction::LightAttack;
+	if ((!bLight && BufferedPlayerAction != EAesirBufferedPlayerAction::HeavyAttack) ||
+		!ActiveEvadeMontage || bIsHitStunned || IsGASDead() || !GetWorld()) return;
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (BufferedPlayerActionExpireTime < Now) return;
+	UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	UAnimMontage* Evade = ActiveEvadeMontage;
+	if (!Anim) return;
+
+	if (bLight && HasEvadeCounterWindow())
+	{
+		// A perfect dodge can still counter during the protected part of the move.
+		if (Now < EvadeCounterDeadline - EvadeCounterDuration + 0.14f) return;
+	}
+	else
+	{
+		// Match the actual roll, including its natural blend out. A fresh input can
+		// replace the get-up only after protection ends and most travel has finished.
+		if (!HealthComponent || HealthComponent->IsInvulnerable() || !GetCharacterMovement()->IsMovingOnGround()) return;
+		const auto* Instance = Anim->GetMontageInstanceForID(EvadeInstanceId);
+		if (!Instance || !Instance->IsPlaying() || Instance->Montage != Evade ||
+			(Anim->GetCurrentActiveMontage() && Anim->GetCurrentActiveMontage() != Evade)) return;
+		const float Rate = Instance->GetPlayRate() * Evade->RateScale;
+		const float Position = Instance->GetPosition();
+		const float Length = Evade->GetPlayLength();
+		if (Rate <= 0.f || Length <= 0.f || Position < .70f * Length) return;
+		const AActor* Target = TargetingComponent ? TargetingComponent->GetCurrentTarget() : nullptr;
+		const auto* Poise = IsValid(Target) ? Target->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+		const float Remaining = (Length - Position) / Rate;
+		if (Remaining > (Poise && Poise->IsCounterWindowOpen() ? .20f : .12f)) return;
+		UE_LOG(LogTemp, Verbose, TEXT("PLAYER_EVADE_LINK heavy=%d remaining=%.3f"), !bLight, Remaining);
+	}
+
+	Anim->Montage_Stop(0.08f, Evade);
+	HandleEvadeMontageEnded(Evade, false);
+}
+
 void AAesirPlayerCharacter::HandleEvadeInput()
 {
 	// A short directional tap can be released before the first legal cancel frame.
@@ -1910,6 +1941,9 @@ bool AAesirPlayerCharacter::TryPlayEvadeMontage(const TMap<EAesirEvadeDirection,
 			AesirGameplayTags::State_Dodging,
 			1);
 	}
+
+	const auto* Instance = AnimInstance->GetActiveInstanceForMontage(Montage);
+	EvadeInstanceId = Instance ? Instance->GetInstanceID() : INDEX_NONE;
 
 	// The Greystone dash and roll assets ship without montage notify windows.
 	// Authored windows, if present, still own their timing.

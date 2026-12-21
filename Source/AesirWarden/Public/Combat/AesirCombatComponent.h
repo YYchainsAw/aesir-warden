@@ -136,6 +136,7 @@ private:
 	friend class FAesirRecoveryCancelGatingTest;
 	friend class FAesirGuardCounterTest;
 	friend class FAesirPerfectEvadeTest;
+	friend class FAesirEvadeFollowUpTest;
 	friend class FAesirExecutionTest;
 #endif
 

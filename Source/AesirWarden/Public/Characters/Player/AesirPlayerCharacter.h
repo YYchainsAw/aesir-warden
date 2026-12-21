@@ -156,6 +156,7 @@ private:
 	friend class FAesirGuardCounterTest;
 	friend class FAesirMeleeStepTest;
 	friend class FAesirPerfectEvadeTest;
+	friend class FAesirEvadeFollowUpTest;
 #endif
 
 	enum class EAesirBufferedPlayerAction : uint8
@@ -227,6 +228,8 @@ private:
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
 	void HandleEvadeInput();
+	void TryLinkEvadeAttack();
+	int32 EvadeInstanceId = INDEX_NONE;
 	void RequestEvade(EAesirEvadeDirection Direction, bool bDirectRoll = false);
 	bool bBufferedRoll = false;
 	EAesirEvadeDirection DetermineEvadeDirection(bool bDirectRoll = false) const;
