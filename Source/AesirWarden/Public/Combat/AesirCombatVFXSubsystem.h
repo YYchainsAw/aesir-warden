@@ -26,6 +26,7 @@ public:
 	UAesirCombatVFXSubsystem();
 
 	void SpawnBossPhaseShift(AActor* Boss);
+	void SpawnBossReveal(AActor* Boss, const FVector& Tip);
 	void StartBossWarning(AActor* Attacker, bool bUnblockable);
 	void StopBossWarning(AActor* Attacker);
 	void SpawnPoiseBreak(AActor* Actor, const FVector& Location);
