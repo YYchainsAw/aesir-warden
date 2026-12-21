@@ -765,6 +765,44 @@ private:
 		return true;
 	}
 
+	bool ProbeGuide(APlayerController* PC)
+	{
+		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+		if (!AI || AI->GetDiscoveryCount() != 1) return Finish(TEXT("Guide requires a single previous discovery."));
+		const double Now = World->GetTimeSeconds();
+		LastWalkProgressAt = FPlatformTime::Seconds();
+		if (GuideWaitAt < 0.)
+		{
+			Player->GetCharacterMovement()->StopMovementImmediately();
+			GuideWaitAt = Now;
+		}
+		if (GuidePressedAt < 0.)
+		{
+			if (Now - GuideWaitAt > 16.) return Finish(TEXT("No second clue invitation during rest."));
+			if (!AI->CanInspectDiscovery()) return true;
+			if (GuideReadyAt < 0.)
+			{
+				GuideReadyAt = Now;
+			}
+			if (Now - GuideReadyAt < .8) return true;
+			FScreenshotRequest::RequestScreenshot(TEXT("GuideOffer"), true, false);
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Pressed, 0));
+			GuidePressedAt = Now;
+			return true;
+		}
+		if (!bReleasedGuide)
+		{
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Released, 0));
+			bReleasedGuide = true;
+		}
+		if (Now - GuidePressedAt < 1.5) return true;
+		if (!AI->IsGuidingToClue()) return Finish(TEXT("Alice did not accept the guide request."));
+		bGuideAccepted = true;
+		FScreenshotRequest::RequestScreenshot(TEXT("GuideStart"), true, false);
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GUIDE_ACCEPTED: progress=1"));
+		return true;
+	}
+
 	bool CheckDiscovery(APlayerController* PC)
 	{
 		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
@@ -1328,6 +1366,9 @@ private:
 
 		case EStage::TutorialWalking:
 		{
+			if (bGuideProbe && DiscoveryStop == 1 && !bGuideAccepted &&
+				FVector::Dist2D(Player->GetActorLocation(), DiscoveryStops[1]) < 1180.)
+				return ProbeGuide(Controller);
 			if (DiscoveryStarted >= 0.0) return CheckDiscovery(Controller);
 			if (bPresenceSmoke && RouteCaptureAt < 0.0)
 			{
@@ -1592,7 +1633,10 @@ private:
 	double CampProbeStart = -1.0;
 	double CampReady = -1.0;
 	double CampPressed = -1.0;
-	const bool bDiscoverySmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	const bool bGuideProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuideProbe"));
+	const bool bDiscoverySmoke = bGuideProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	double GuideWaitAt = -1., GuideReadyAt = -1., GuidePressedAt = -1.;
+	bool bReleasedGuide = false, bGuideAccepted = false;
 	const bool bCheckDiscoveryInterruption = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoveryInterrupt"));
 	bool bInterruptionDone = false;
 	double InterruptionStart = -1.0;

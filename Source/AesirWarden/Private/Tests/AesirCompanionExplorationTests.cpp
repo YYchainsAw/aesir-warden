@@ -62,6 +62,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionExplorationExecutionTest,
 
 bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 {
+	const auto Yield = &AAesirCompanionAIController::YieldSide;
+	const FVector Forward = FVector::ForwardVector;
+	TestTrue(TEXT("Make way toward the near side"), Yield(FVector(95, -23, 0), Forward, 102).Y < 0.);
+	TestTrue(TEXT("Leave a clear path alone"), Yield(FVector(95, 132, 0), Forward, 102).IsZero());
+	TestTrue(TEXT("Do not sidestep behind the player"), Yield(FVector(-105, 0, 0), Forward, 102).IsZero());
+	TestTrue(TEXT("No input means no forced movement"), Yield(FVector(98, 0, 0), FVector::ZeroVector, 102).IsZero());
+	TestTrue(TEXT("Do not cross floor levels"), Yield(FVector(90, 0, 95), Forward, 102).IsZero());
 	// InitializeStandalone creates a transient game World and its context, with no map/assets or navigation.
 	UGameInstance* Instance = NewObject<UGameInstance>(GEngine);
 	Instance->AddToRoot();

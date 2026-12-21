@@ -17,6 +17,7 @@
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
@@ -260,6 +261,7 @@ void AAesirCompanionAIController::StopFollowTrail()
 	if (UPathFollowingComponent* Path = GetPathFollowingComponent(); Path && Path->PostProcessMove.IsBoundToObject(this))
 		Path->PostProcessMove.Unbind();
 	FollowTrail.Reset();
+	NextYieldAt = 0.;
 	TrailPlayer.Reset();
 	RestoreFollowMovement();
 }
@@ -272,6 +274,58 @@ void AAesirCompanionAIController::RestoreFollowMovement()
 	NormalWalkSpeed.Reset();
 }
 
+FVector AAesirCompanionAIController::YieldSide(const FVector& Offset, const FVector& Input, double Clearance)
+{
+	// Use intended movement, since velocity is often already zero against a capsule.
+	const FVector Forward = Input.GetSafeNormal2D();
+	const double Ahead = FVector::DotProduct(Forward, Offset);
+	if (Ahead <= 0. || Ahead > Clearance + 65. || FMath::Abs(Offset.Z) > 65.) return FVector::ZeroVector;
+	const FVector Side = FVector::CrossProduct(FVector::UpVector, Forward);
+	const double Lateral = FVector::DotProduct(Side, Offset);
+	if (FMath::Abs(Lateral) >= Clearance) return FVector::ZeroVector;
+	return Lateral < 0. ? -Side : Side;
+}
+
+void AAesirCompanionAIController::YieldToPlayer(ACharacter& Player)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetCharacter());
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (!Alice || Now < NextYieldAt || bWaitingForPlayerCommand || bFollowingPlayerCommand ||
+		Discovery != EDiscovery::None || ApproachId.IsValid() || GetMoveStatus() != EPathFollowingStatus::Idle ||
+		(CombatLesson.IsValid() && CombatLesson->IsActive()) || !Alice->GetCharacterMovement()->IsMovingOnGround() ||
+		!Player.GetCharacterMovement()->IsMovingOnGround()) return;
+
+	const FVector Start = Alice->GetCharacterMovement()->GetActorFeetLocation();
+	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	const double Clearance = Player.GetCapsuleComponent()->GetScaledCapsuleRadius() +
+		Alice->GetCapsuleComponent()->GetScaledCapsuleRadius() + 8.;
+	const FVector Side = YieldSide(Start - Feet, Player.GetLastMovementInputVector(), Clearance);
+	if (Side.IsNearlyZero()) return;
+	auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+	if (!Nav) return;
+	NextYieldAt = Now + .35;
+	const double Offset = FVector::DotProduct(Start - Feet, Side);
+	for (const double Sign : {1., -1.})
+	{
+		const FVector Spot = Start + Side * (Sign * (Clearance + 45.) - Offset);
+		FNavLocation Goal;
+		FVector Hit;
+		if (!Nav->ProjectPointToNavigation(Spot, Goal, FVector(35,35,55), &Alice->GetNavAgentPropertiesRef()) ||
+			FMath::Abs(FVector::DotProduct(Goal.Location - Feet, Side)) < Clearance + 12. ||
+			FMath::PointDistToSegment(Feet, Start, Goal.Location) < Clearance - 12. ||
+			UNavigationSystemV1::NavigationRaycast(this, Start, Goal.Location, Hit, nullptr, this)) continue;
+		FAIMoveRequest Request(Goal.Location);
+		Request.SetAllowPartialPath(false);
+		Request.SetReachTestIncludesAgentRadius(false);
+		Request.SetAcceptanceRadius(10.f);
+		Request.SetProjectGoalLocation(false);
+		if (Super::MoveTo(Request).Code != EPathFollowingRequestResult::RequestSuccessful) continue;
+		Alice->StopExplorationGesture();
+		UE_LOG(LogAesirWarden, Verbose, TEXT("ALICE_YIELD: move=%.0f"), FVector::Dist2D(Start, Goal.Location));
+		return;
+	}
+}
+
 void AAesirCompanionAIController::SampleFollowTrail()
 {
 	ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0);
@@ -282,6 +336,8 @@ void AAesirCompanionAIController::SampleFollowTrail()
 		RestoreFollowMovement();
 		return;
 	}
+
+	YieldToPlayer(*Player);
 
 	// Retain a short trail even during wait, so a subsequent follow can retrace the turn.
 	const UCharacterMovementComponent* Leader = Player->GetCharacterMovement();

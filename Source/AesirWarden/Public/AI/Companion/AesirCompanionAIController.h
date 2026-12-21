@@ -31,6 +31,7 @@ class AESIRWARDEN_API AAesirCompanionAIController : public AAIController
 public:
 	const FText& GetDiscoveryHint() const { return DiscoveryHint; }
 	bool CanInspectDiscovery() const;
+	bool IsGuidingToClue() const { return Discovery == EDiscovery::Guiding; }
 	bool CanGreetAlice() const;
 	bool GreetAlice();
 	bool InspectDiscovery();
@@ -153,6 +154,9 @@ private:
 	void StartFollowTrail();
 	void StopFollowTrail();
 	void SampleFollowTrail();
+	static FVector YieldSide(const FVector& Offset, const FVector& Input, double Clearance);
+	void YieldToPlayer(ACharacter& Player);
+	double NextYieldAt = 0.;
 	void SteerAlongTrail(UPathFollowingComponent* Path, FVector& Move);
 	void RestoreFollowMovement();
 	void ResetExplorationCommand(bool bResumeDefaultBehavior);
