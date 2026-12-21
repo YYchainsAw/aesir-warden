@@ -9,6 +9,8 @@
 struct FCompanionAgentDirective;
 struct FCompanionChatReply;
 class UPointLightComponent;
+class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
 class AAesirCombatTutorial;
 class AAesirCompanionCharacter;
 class AAesirBossEntrance;
@@ -105,6 +107,10 @@ private:
 	EDiscovery Discovery = EDiscovery::None;
 	TWeakObjectPtr<AActor> DiscoveryTarget;
 	TWeakObjectPtr<UPointLightComponent> DiscoveryLight;
+	TWeakObjectPtr<UInstancedStaticMeshComponent> DiscoverySeal;
+	TWeakObjectPtr<UMaterialInstanceDynamic> SealMaterial;
+	void RevealClue(AAesirCompanionCharacter& Alice, const ACharacter& Player);
+	void AnimateClue(double Age);
 	TSet<int32> Discovered;
 	bool bSuggestedMissingClue = false;
 	int32 LastNoticedClue = INDEX_NONE;

@@ -7,6 +7,9 @@
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Components/PointLightComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
@@ -118,6 +121,9 @@ void AAesirCompanionAIController::EndDiscovery()
 	if (DiscoveryMove.IsValid() && Path && Path->GetCurrentRequestId() == DiscoveryMove)
 		Path->AbortMove(*this, FPathFollowingResultFlags::ForcedScript, DiscoveryMove);
 	DiscoveryMove = FAIRequestID::InvalidRequest;
+	if (DiscoverySeal.IsValid()) DiscoverySeal->DestroyComponent();
+	DiscoverySeal.Reset();
+	SealMaterial.Reset();
 	if (DiscoveryLight.IsValid()) DiscoveryLight->DestroyComponent();
 	DiscoveryLight.Reset();
 	DiscoveryTarget.Reset();
@@ -145,6 +151,133 @@ void AAesirCompanionAIController::LightClue(AAesirCompanionCharacter& Alice)
 	Light->SetWorldLocation(DiscoveryTarget->GetActorLocation() + Clue.LightOffset);
 	Light->RegisterComponent();
 	DiscoveryLight = Light;
+}
+
+// The wall holds the central rune, the hoard its coin rim. The second discovery
+// completes the wings regardless of the order in which the two sites were read.
+namespace
+{
+	void DrawRavenSeal(TArray<FTransform>& Lines, bool bWall, bool bComplete, double Age)
+	{
+		Lines.Reset(48);
+		auto Stroke = [&Lines](FVector2D A, FVector2D B, double Width)
+		{
+			const FVector Mid(0., (A.X + B.X) * .5, (A.Y + B.Y) * .5);
+			const FVector Span(0., B.X - A.X, B.Y - A.Y);
+			Lines.Emplace(Span.Rotation(), Mid, FVector(Span.Size() + .35, Width, Width) * .01);
+		};
+		if (bWall || bComplete)
+		{
+			Stroke({0, -18}, {0, 19}, 1.8);
+			Stroke({0, 19}, {9, 13}, 1.8);
+			Stroke({9, 13}, {0, 7}, 1.8);
+			for (double S : {-1., 1.})
+			{
+				Stroke({S * 8, 1}, {0, -8}, 1.6);
+				Stroke({0, -8}, {S * 6, -17}, 1.5);
+			}
+		}
+		if (!bWall || bComplete)
+		{
+			constexpr int32 Sides = 24;
+			auto Rim = [](int32 I)
+			{
+				const double Angle = I * UE_DOUBLE_TWO_PI / Sides;
+				return FVector2D(23. * FMath::Cos(Angle), 23. * FMath::Sin(Angle));
+			};
+			for (int32 I = 0; I < Sides; ++I) Stroke(Rim(I), Rim(I + 1), 1.1);
+			if (!bComplete)
+				for (double S : {-1., 1.})
+				{
+					Stroke({0, 12}, {S * 9, 0}, 1.6);
+					Stroke({S * 9, 0}, {0, -12}, 1.6);
+				}
+		}
+		if (bComplete)
+		{
+			const double Spread = FMath::SmoothStep(.32, 1.15, Age);
+			const double Lift = 9. * FMath::Sin((Age - .35) * 3.2) * Spread;
+			for (double S : {-1., 1.})
+			{
+				const FVector2D Wrist(S * (13. + 16. * Spread), 13. + Lift * .35);
+				Stroke({S * 5, 1}, Wrist, 1.8);
+				for (int32 I = 0; I < 4; ++I)
+				{
+					const FVector2D Root = Wrist - FVector2D(I * 3.5 * S, I * 4.);
+					Stroke(Root, {Root.X + S * (6. + (20. - I * 3.) * Spread),
+						Root.Y + Lift + Spread * (9. - I * 5.)}, 1.7);
+				}
+			}
+		}
+	}
+}
+
+void AAesirCompanionAIController::RevealClue(AAesirCompanionCharacter& Alice, const ACharacter& Player)
+{
+	if (Discovery != EDiscovery::Read || DiscoverySeal.IsValid() || !DiscoveryTarget.IsValid() ||
+		!Discovered.Contains(DiscoveryIndex) ||
+		GetNetMode() == NM_DedicatedServer) return;
+
+	// Both assets already ship with the encounter. No geometry, decal material
+	// or collision on the streamed actors themselves needs to be modified.
+	auto* Piece = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	auto* Glow = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Aesir/VFX/M_AesirCombatGlow.M_AesirCombatGlow"));
+	if (!Piece || !Glow) return;
+	auto* Mesh = NewObject<UInstancedStaticMeshComponent>(&Alice, NAME_None, RF_Transient);
+	auto* Material = UMaterialInstanceDynamic::Create(Glow, Mesh);
+	if (!Material) return;
+	Mesh->SetMobility(EComponentMobility::Movable);
+	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetCanEverAffectNavigation(false);
+	Mesh->SetCastShadow(false);
+	Mesh->SetReceivesDecals(false);
+	Mesh->SetVisibleInRayTracing(false);
+	Mesh->SetStaticMesh(Piece);
+	Mesh->SetMaterial(0, Material);
+	const FVector TowardPlayer = (Player.GetActorLocation() - DiscoveryTarget->GetActorLocation()).GetSafeNormal2D();
+	Mesh->SetWorldRotation(TowardPlayer.Rotation());
+	DiscoverySeal = Mesh;
+	SealMaterial = Material;
+	AnimateClue(0.);
+	Mesh->RegisterComponent();
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CLUE_SEAL: site=%d complete=%d"), DiscoveryIndex, Discovered.Num() == UE_ARRAY_COUNT(Clues));
+}
+
+void AAesirCompanionAIController::AnimateClue(double Age)
+{
+	if (!DiscoveryTarget.IsValid() || !Discovered.Contains(DiscoveryIndex)) return;
+	const bool bWall = DiscoveryIndex == 0;
+	const bool bComplete = Discovered.Num() == UE_ARRAY_COUNT(Clues);
+	const double Rise = FMath::SmoothStep(0., .85, Age);
+	const double Fade = 1. - FMath::SmoothStep(3.2, 4.35, Age);
+	const float Pulse = float(.5 + .5 * FMath::Sin(Age * 5.));
+	const FLinearColor Tint = bWall ? FLinearColor(.18f, .77f, 1.f) : FLinearColor(1.f, .64f, .21f);
+	const FLinearColor Color = FMath::Lerp(Tint, FLinearColor(1.f, .91f, .57f),
+		bComplete ? float(FMath::SmoothStep(.5, 1.3, Age)) : 0.f);
+	const FVector Anchor = DiscoveryTarget->GetActorLocation();
+	if (auto* Light = DiscoveryLight.Get())
+	{
+		const FClue& Clue = Clues[DiscoveryIndex];
+		Light->SetWorldLocation(Anchor + Clue.LightOffset + FVector::UpVector * (bWall ? 82. * Rise : -35. * Rise));
+		Light->SetLightColor(Color);
+		Light->SetIntensity(Clue.LightCandelas * (.85f + Pulse * .5f) * float(Fade));
+	}
+
+	auto* Mesh = DiscoverySeal.Get();
+	auto* Material = SealMaterial.Get();
+	if (!Mesh || !Material) return;
+	Mesh->SetWorldLocation(Anchor + Mesh->GetForwardVector() * (bWall ? 30. : 0.) +
+		FVector::UpVector * ((bWall ? 3. : 47.) + 54. * Rise + 2. * FMath::Sin(Age * 3.)));
+	Mesh->SetWorldScale3D(FVector((.1 + .9 * Rise) * FMath::Max(.005, Fade)));
+	Material->SetVectorParameterValue(TEXT("Tint"), Color);
+	Material->SetScalarParameterValue(TEXT("Glow"), (5.f + Pulse * 2.f) * float(Fade));
+	if (bComplete || Mesh->GetInstanceCount() == 0)
+	{
+		TArray<FTransform> Lines;
+		DrawRavenSeal(Lines, bWall, bComplete, Age);
+		if (Mesh->GetInstanceCount() == 0) Mesh->AddInstances(Lines, false, false, false);
+		else Mesh->BatchUpdateInstancesTransforms(0, Lines, false, false, true);
+	}
 }
 
 bool AAesirCompanionAIController::CanInspectDiscovery() const
@@ -219,7 +352,11 @@ bool AAesirCompanionAIController::InspectDiscovery()
 	DiscoveryHint = FText::Format(LOCTEXT("Finding", "渡鸦的印记　{0} / {1}\n{2}"),
 		FText::AsNumber(Discovered.Num()), FText::AsNumber(UE_ARRAY_COUNT(Clues)), Finding);
 	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()))
+	{
 		Alice->PlayExplorationGesture(TEXT("gesture.nod"), true);
+		if (ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0))
+			RevealClue(*Alice, *Player);
+	}
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_READ: clue=%d count=%d"), DiscoveryIndex, Discovered.Num());
 	return true;
 }
@@ -478,6 +615,7 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 	}
 	if (bInspected)
 	{
+		AnimateClue(Age);
 		// Keep the original reading deadline. A missing animation or an interruption
 		// must never delay follow, repeat the finding or queue a future reaction.
 		if (Discovery == EDiscovery::Read && Age >= 1.2 && !Alice.IsPlayingExplorationGesture(false) &&
