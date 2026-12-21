@@ -838,33 +838,17 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 	if (!IsValid(OwnerController) || !GetFollowCamera())
 		return;
 
-	FVector TargetCenter;
-	FVector TargetExtent;
-	Target->GetActorBounds(
-		true,
-		TargetCenter,
-		TargetExtent);
-
-	FVector FocusPoint = TargetCenter + FVector(0.0f, 0.0f, TargetExtent.Z * 0.15f);
-	const float Dist2D = FVector::Dist2D(GetActorLocation(), Target->GetActorLocation());
-	if (LockOnCloseDistanceBlendCm > 1.0f && Dist2D < LockOnCloseDistanceBlendCm)
-	{
-		const float Alpha = FMath::Clamp(Dist2D / LockOnCloseDistanceBlendCm, 0.25f, 1.0f);
-		const FVector MidPoint = 0.5f * (GetActorLocation() + FVector(0.0f, 0.0f, 80.0f) + FocusPoint);
-		FocusPoint = FMath::Lerp(MidPoint, FocusPoint, Alpha);
-	}
-
-	const FVector CameraLocation =
-		GetFollowCamera()->GetComponentLocation();
-
-	const FRotator LookAtRot =
-		(FocusPoint - CameraLocation).Rotation();
+	// Aim from the fighters' roots. Feeding the displaced spring arm or
+	// swinging weapon bounds back into control rotation causes wall jitter.
+	const auto* PC = Cast<APlayerController>(OwnerController);
+	if (!PC || !PC->IsLocalController() || PC->GetViewTarget() != this) return;
 	const FRotator CurrentControl = OwnerController->GetControlRotation();
-	const FRotator YawInterp = FMath::RInterpTo(
-		CurrentControl,
-		FRotator(CurrentControl.Pitch, LookAtRot.Yaw, 0.0f),
-		DeltaSeconds,
-		LockOnCameraRotationSpeed);
+	const float Gap = DirectionToTarget.Size2D();
+	const double TargetYaw = Gap > 1.f ? DirectionToTarget.Rotation().Yaw : CurrentControl.Yaw;
+	const double YawDelta = FMath::FindDeltaAngleDegrees(CurrentControl.Yaw, TargetYaw);
+	const double MaxStep = 240. * DeltaSeconds;
+	const double NewYaw = CurrentControl.Yaw + FMath::Clamp(
+		YawDelta * (1. - FMath::Exp(-LockOnCameraRotationSpeed * DeltaSeconds)), -MaxStep, MaxStep);
 
 	float NewPitch = FMath::Clamp(
 		FMath::UnwindDegrees(CurrentControl.Pitch),
@@ -872,14 +856,17 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 		LockOnMaxPitch);
 	if (LockOnManualPitchHoldRemaining <= 0.0f)
 	{
+		const float Height = Target->GetActorLocation().Z - GetActorLocation().Z;
+		const float Slope = FMath::RadiansToDegrees(FMath::Atan2(Height, Gap + BaseCameraArmLength));
+		const float Close = 1.f - FMath::SmoothStep(100.f, LockOnCloseDistanceBlendCm, Gap);
 		const float DesiredPitch = FMath::Clamp(
-			FMath::UnwindDegrees(LookAtRot.Pitch) + LockOnPitchOffsetDegrees,
+			LockOnPitchOffsetDegrees - 7.f - Close * 4.f + Slope,
 			LockOnMinPitch,
 			LockOnMaxPitch);
 		NewPitch = FMath::FInterpTo(NewPitch, DesiredPitch, DeltaSeconds, LockOnCameraPitchInterpSpeed);
 	}
 
-	OwnerController->SetControlRotation(FRotator(NewPitch, YawInterp.Yaw, 0.0f));
+	OwnerController->SetControlRotation(FRotator(NewPitch, NewYaw, 0.0f));
 }
 
 void AAesirPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)

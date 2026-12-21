@@ -167,6 +167,7 @@ void AAesirPlayerCharacter::TickBladeCamera(float DeltaSeconds)
 void AAesirPlayerCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& View)
 {
 	Super::CalcCamera(DeltaTime, View);
+	FrameMeleeCamera(DeltaTime, View);
 	if (GreetingBlend > 0.f && ChargeFocus <= 0.f)
 	{
 		const FRotator Offset = ((GreetingFocus - View.Location).Rotation() - View.Rotation).GetNormalized();
