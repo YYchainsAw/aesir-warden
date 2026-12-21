@@ -154,7 +154,9 @@ private:
 	friend class FAesirHitReactDirectionalSelectionTest;
 	friend class FAesirBufferedEvadeDirectionTest;
 	friend class FAesirGuardCounterTest;
+	friend class FAesirMeleeStepTest;
 	friend class FAesirPerfectEvadeTest;
+	friend class FAesirEvadeFollowUpTest;
 #endif
 
 	enum class EAesirBufferedPlayerAction : uint8
@@ -215,10 +217,19 @@ private:
 	void HandleRecoveryCancelWindowOpened();
 	void HandleComboStepStarted(EAesirAttackType AttackType, int32 ComboIndex);
 	void StopActiveHitReactMontage(float BlendOutTime = 0.12f);
+	static float MeleeStepDistance(float Distance, float Facing, bool bOpening);
+	void BeginMeleeStep();
+	void UpdateMeleeStep(float DeltaSeconds);
+	TWeakObjectPtr<AActor> MeleeStepTarget;
+	float MeleeStepLength = 0.f;
+	float MeleeStepAge = 0.f;
+
 	AActor* ResolveAttackAssistTarget() const;
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
 	void HandleEvadeInput();
+	void TryLinkEvadeAttack();
+	int32 EvadeInstanceId = INDEX_NONE;
 	void RequestEvade(EAesirEvadeDirection Direction, bool bDirectRoll = false);
 	bool bBufferedRoll = false;
 	EAesirEvadeDirection DetermineEvadeDirection(bool bDirectRoll = false) const;
@@ -543,4 +554,8 @@ private:
 	float BaseCameraArmLength = 400.0f;
 	FVector BaseCameraSocketOffset = FVector::ZeroVector;
 	float LockOnManualPitchHoldRemaining = 0.0f;
+	void FrameMeleeCamera(float DeltaTime, FMinimalViewInfo& View);
+	FVector CameraWallOffset = FVector::ZeroVector;
+	float CameraShoulderBlend = 0.f;
+	float CameraFocusDepth = 0.f;
 };

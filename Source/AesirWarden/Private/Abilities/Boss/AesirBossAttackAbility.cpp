@@ -358,7 +358,10 @@ void UAesirBossAttackAbility::ActivateAbility(
 	{
 		const float End = AesirBossAttackTiming::LastWindowEnd(*Instance->Montage);
 		if (End > 0.0f)
+		{
 			ComboPosition = End + AesirBossAttackTiming::LinkDelay(AttackAction);
+			if (bCustom && !bPhaseTwo) BladeRecoveryAt = End;
+		}
 	}
 	const float HeavyLead = bPhaseTwo
 		? FMath::Max(HeavyFacingLockLead, AesirBossAttackTiming::PhaseLockLead) : HeavyFacingLockLead;
@@ -445,8 +448,8 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		if (FacingController.IsValid()) FacingController->LockActionFacing();
 	}
 
-	// Pay off defending the single-swing follow-up, never a cancelled windup
-	// or the pause between strikes in a fallback multi-hit montage.
+	// Wait for the last trace. Crossing half health before this point
+	// still permits a link, but never link after advertising a punish.
 	if (bBladeWindowStarted && BladeRecoveryAt > 0.f && Instance->GetPosition() >= BladeRecoveryAt &&
 		Instance->IsActive() && IsValid(ActiveCombatComponent) && !ActiveCombatComponent->IsDamageWindowActive())
 	{
@@ -454,9 +457,11 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		const auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
 		AActor* Boss = ActorInfo->AvatarActor.Get();
 		auto* Poise = IsValid(Boss) ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
-		constexpr float Duration = 1.55f;
-		if (Actions && Actions->IsPhaseTwo() && Poise && Poise->OpenCounterWindow(Duration))
+		const float Duration = Actions ? AesirBossAttackTiming::OpeningDuration(
+			AttackAction, Actions->IsPhaseTwo(), ComboPosition < 0.f, false) : 0.f;
+		if (Duration > 0.f && Poise && Poise->OpenCounterWindow(Duration))
 		{
+			ComboPosition = -1.f;
 			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING variant=%s instance=%d duration=%.2f"),
 				*BladeVariant, AttackInstanceId, Duration);
 		}
@@ -478,15 +483,15 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 	FAesirBossComboSample Sample;
 	if (!Actions->PrepareFollowThrough(AttackAction, Sample))
 	{
-		// A committed heavy or slam with no follow-through leaves a
-		// punishable recovery, even when the player dodged out of the arc.
-		if ((AttackAction == EAesirBossAction::HeavyAttack || AttackAction == EAesirBossAction::UnblockableAreaSkill) &&
-			(Sample.Result == TEXT("Cooldown") || Sample.Result == TEXT("OutsideArc")))
+		// No opening between cuts or when a valid follow-through is pending.
+		const float Duration = AesirBossAttackTiming::OpeningDuration(AttackAction, true, false,
+			Sample.Result == TEXT("Cooldown") || Sample.Result == TEXT("OutsideArc"));
+		if (bBladeWindowStarted && Duration > 0.f)
 		{
 			AActor* Boss = ActorInfo->AvatarActor.Get();
 			auto* Poise = IsValid(Boss) ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
-			if (Poise && !Poise->IsCounterWindowOpen() && Poise->OpenCounterWindow(1.35f))
-				UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING recovery=%s duration=1.35"), *Sample.Result);
+			if (Poise && !Poise->IsCounterWindowOpen() && Poise->OpenCounterWindow(Duration))
+				UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING recovery=%s duration=%.2f"), *Sample.Result, Duration);
 		}
 		if (IsValid(Telemetry) && Sample.Result != TEXT("InvalidState"))
 			Telemetry->RecordPhaseCombo(AttackAction, OpenerStartedAt, Sample);

@@ -81,6 +81,8 @@ public:
 private:
 	friend class FCompanionCombatTransportTest;
 	friend class FCompanionTeamworkTest;
+	friend class FCompanionExplorationExecutionTest;
+	friend class FCompanionLinkCueTest;
 	friend class FCompanionChatInputTest;
 	friend class UCompanionChatSubsystem;
 
@@ -174,11 +176,13 @@ private:
 	bool IsThreatToPlayer(EAesirAttackType Type, const APawn& Player) const;
 	bool HasPlayerOrder() const;
 	void RespondToTell();
-	void CancelRescue();
+	void EndRescueShot(bool bReleased = false);
+	void OnRescueBlendOut(UAnimMontage* Shot, bool bInterrupted, int32 ShotId);
 	UFUNCTION()
 	void OnRescueRelease(FName Name, const FBranchingPointNotifyPayload& Payload);
 	void ObserveArrowHit(const FString& Id, AActor* Target);
-	void ResolveTeamHit();
+	float PrimeTeamMark(const FString& Id, double Now);
+	void ResolveTeamHit(bool bArrowFirst);
 	void ClearTeamMark();
 	TWeakObjectPtr<UAesirCombatComponent> EncounterWeapon;
 	FDelegateHandle TellStartedHandle;

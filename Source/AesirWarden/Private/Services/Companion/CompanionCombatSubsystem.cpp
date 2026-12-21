@@ -30,6 +30,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "TimerManager.h"
 
 #define LOCTEXT_NAMESPACE "AesirCompanionCombat"
 
@@ -441,7 +442,7 @@ FText UCompanionCombatSubsystem::GetPoiseBurstStatus() const
 void UCompanionCombatSubsystem::TogglePoiseBurst()
 {
 	if (!CanShowPoiseBurst() || !PoiseBurstDirectiveId.IsEmpty()) { return; }
-	CancelRescue();
+	EndRescueShot();
 	ClearTeamMark();
 	DeferAutonomousBasicAttack();
 	if (bPoiseBurstArmed)
@@ -588,13 +589,14 @@ void UCompanionCombatSubsystem::ObserveBossDamage(const FOnAttributeChangeData& 
 		if (bArrowFirst)
 		{
 			NextTeamStrikeAt = Now + 7.;
-			TeamStrikeUntil = RecentArrowUntil = -1.;
+			TeamStrikeUntil = -1.;
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_ARROW_FIRST: confirmed"));
 		}
 		// One confirmed player contact consumes the mark. Resolve outside the
 		// incoming GAS effect so a lethal hit or encounter teardown wins.
 		ClearTeamMark();
-		TeamHitTimer = PoiseBurstWorld->GetTimerManager().SetTimerForNextTick(this, &ThisClass::ResolveTeamHit);
+		TeamHitTimer = PoiseBurstWorld->GetTimerManager().SetTimerForNextTick(
+			FTimerDelegate::CreateUObject(this, &ThisClass::ResolveTeamHit, bArrowFirst));
 	}
 	else if (Now >= NextTeamStrikeAt) TeamStrikeUntil = Now + 2.6;
 }
@@ -616,7 +618,7 @@ void UCompanionCombatSubsystem::ObserveArcherShot(const CompanionCombat::FDirect
 	{
 		if (Result == TEXT("accepted"))
 		{
-			CancelRescue();
+			EndRescueShot();
 			DeferAutonomousBasicAttack();
 		}
 		return;
@@ -648,7 +650,7 @@ void UCompanionCombatSubsystem::ObserveArcherShot(const CompanionCombat::FDirect
 void UCompanionCombatSubsystem::ObserveArcherHealth(float Health, float, float Delta)
 {
 	if (Delta >= 0.f || !CanShowPoiseBurst()) return;
-	CancelRescue();
+	EndRescueShot();
 	if (Health <= 0.f) return;
 	FollowShotUntil = 0.0;
 	bShiftAfterVolley = false;
@@ -677,7 +679,8 @@ void UCompanionCombatSubsystem::DeferAutonomousBasicAttack()
 {
 	FollowShotUntil = 0.0;
 	bShiftAfterVolley = false;
-	TeamStrikeUntil = RecentArrowUntil = -1.0;
+	TeamStrikeUntil = -1.0;
+	if (RecentArrowUntil >= 0.) ClearTeamMark();
 	if (const UWorld* World = PoiseBurstWorld.Get())
 	{
 		NextAutonomousAttackAt = World->GetTimeSeconds() + AutonomousAttackInterval;

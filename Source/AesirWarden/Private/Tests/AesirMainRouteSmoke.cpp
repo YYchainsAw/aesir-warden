@@ -34,6 +34,9 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirBossArenaPlatform.h"
+#include "NiagaraComponent.h"
+#include "Framework/Flow/AesirBossReveal.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirCampfireStart.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
@@ -123,6 +126,7 @@ private:
 		CliffWalking,
 		Cliff,
 		BossIntro,
+		FallProbe,
 		Result,
 		Travel,
 		RetryLesson,
@@ -765,6 +769,44 @@ private:
 		return true;
 	}
 
+	bool ProbeGuide(APlayerController* PC)
+	{
+		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+		if (!AI || AI->GetDiscoveryCount() != 1) return Finish(TEXT("Guide requires a single previous discovery."));
+		const double Now = World->GetTimeSeconds();
+		LastWalkProgressAt = FPlatformTime::Seconds();
+		if (GuideWaitAt < 0.)
+		{
+			Player->GetCharacterMovement()->StopMovementImmediately();
+			GuideWaitAt = Now;
+		}
+		if (GuidePressedAt < 0.)
+		{
+			if (Now - GuideWaitAt > 16.) return Finish(TEXT("No second clue invitation during rest."));
+			if (!AI->CanInspectDiscovery()) return true;
+			if (GuideReadyAt < 0.)
+			{
+				GuideReadyAt = Now;
+			}
+			if (Now - GuideReadyAt < .8) return true;
+			FScreenshotRequest::RequestScreenshot(TEXT("GuideOffer"), true, false);
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Pressed, 0));
+			GuidePressedAt = Now;
+			return true;
+		}
+		if (!bReleasedGuide)
+		{
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Released, 0));
+			bReleasedGuide = true;
+		}
+		if (Now - GuidePressedAt < 1.5) return true;
+		if (!AI->IsGuidingToClue()) return Finish(TEXT("Alice did not accept the guide request."));
+		bGuideAccepted = true;
+		FScreenshotRequest::RequestScreenshot(TEXT("GuideStart"), true, false);
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GUIDE_ACCEPTED: progress=1"));
+		return true;
+	}
+
 	bool CheckDiscovery(APlayerController* PC)
 	{
 		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
@@ -1074,6 +1116,55 @@ private:
 		}
 		if (!World.IsValid()) { return Finish(TEXT("The Main world was lost outside result travel.")); }
 		if (Stage == EStage::Result) { return ClickResult(); }
+		if (Stage == EStage::FallProbe)
+		{
+			auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+			auto* PC = Cast<AAesirCombatPrototypePlayerController>(World->GetFirstPlayerController());
+			const double Age = World->GetTimeSeconds() - FallStarted;
+			if (!Mode || !PC || Age > 9.) return Finish(TEXT("Lost unpaired victory sequence."));
+			if (!bQueuedDeath)
+			{
+				if (Age < 2.)
+				{
+					if (!bCapturedArena && Age >= .65)
+					{
+						int32 Fires = 0;
+						for (TActorIterator<AAesirBossArenaPlatform> It(World.Get()); It; ++It)
+							for (const auto* Hearth : TInlineComponentArray<UNiagaraComponent*>(*It))
+								if (Hearth->IsActive() && Hearth->GetAsset()) ++Fires;
+						if (Fires != 4) return Finish(TEXT("Expected all four arena fires on arrival."));
+						UE_LOG(LogAesirWarden, Display, TEXT("ARENA_HEARTHS_READY: active=%d"), Fires);
+						FScreenshotRequest::RequestScreenshot(TEXT("ArenaArrival"), false, false);
+						bCapturedArena = true;
+					}
+					return true;
+				}
+				// Simulate a fatal hit without a heavy execution after a real arena handoff.
+				auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss.Get());
+				if (!ASC) return Finish(TEXT("Missing Boss ability system."));
+				bQueuedDeath = true;
+				ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.f);
+				return true;
+			}
+			const auto* Widget = PC->GetCombatResultWidget();
+			if (Mode->IsPresentingExecution()) return Finish(TEXT("Unexpected paired execution."));
+			if (Mode->IsPresentingVictory())
+			{
+				if (Widget && Widget->IsInViewport()) return Finish(TEXT("Result obscured victory shot."));
+				if (Mode->IsPresentingAlice()) bSawPortrait = true;
+				else if (Age >= 2.95 && !bSawFall)
+				{
+					bSawFall = true;
+					FScreenshotRequest::RequestScreenshot(TEXT("UnpairedFall"), false, false);
+				}
+				return true;
+			}
+			if (!Widget || !Widget->IsInViewport()) return true;
+			if (!bSawFall || !bSawPortrait || Widget->GetDisplayedResult() != EAesirMatchResult::Victory)
+				return Finish(TEXT("Missing fall, Alice reaction or victory result."));
+			UE_LOG(LogAesirWarden, Display, TEXT("UNPAIRED_VICTORY_PASS: fall=1 alice=1 victory=1"));
+			return Finish();
+		}
 		if (!Flow.IsValid())
 		{
 			for (TActorIterator<AAesirCampfireStart> It(World.Get()); It; ++It) { Flow = *It; break; }
@@ -1227,6 +1318,18 @@ private:
 				{
 					return Finish(TEXT("BossIntro did not hold player input and Boss combat."));
 				}
+				if (!bCapturedStrike && bDiscoverySmoke)
+				{
+					auto* Enemy = Cast<ACharacter>(Boss.Get());
+					auto* Anim = Enemy && Enemy->GetMesh() ? Enemy->GetMesh()->GetAnimInstance() : nullptr;
+					auto* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
+					// Allow the strike emitters a few frames to become visible.
+					if (Montage && Anim->Montage_GetPosition(Montage) >= Montage->GetPlayLength() * (AesirBossReveal::Strike + .014f))
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("BossRevealStrike"), false, false);
+						bCapturedStrike = true;
+					}
+				}
 				++IntroTicks;
 				return true;
 			}
@@ -1246,6 +1349,12 @@ private:
 				const auto* AI = Cast<AAesirCompanionAIController>(Alice->GetController());
 				if (!AI || !AI->GetDiscoveryHint().IsEmpty() || AI->CanInspectDiscovery())
 					return Finish(TEXT("Investigation survived arena entry."));
+			}
+			if (!bCheckpoints && FParse::Param(FCommandLine::Get(), TEXT("AesirFallProbe")))
+			{
+				FallStarted = World->GetTimeSeconds();
+				Stage = EStage::FallProbe;
+				return true;
 			}
 			return bCheckpoints ? CheckArena() : Finish();
 		}
@@ -1328,6 +1437,9 @@ private:
 
 		case EStage::TutorialWalking:
 		{
+			if (bGuideProbe && DiscoveryStop == 1 && !bGuideAccepted &&
+				FVector::Dist2D(Player->GetActorLocation(), DiscoveryStops[1]) < 1180.)
+				return ProbeGuide(Controller);
 			if (DiscoveryStarted >= 0.0) return CheckDiscovery(Controller);
 			if (bPresenceSmoke && RouteCaptureAt < 0.0)
 			{
@@ -1592,7 +1704,10 @@ private:
 	double CampProbeStart = -1.0;
 	double CampReady = -1.0;
 	double CampPressed = -1.0;
-	const bool bDiscoverySmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	const bool bGuideProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuideProbe"));
+	const bool bDiscoverySmoke = bGuideProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	double GuideWaitAt = -1., GuideReadyAt = -1., GuidePressedAt = -1.;
+	bool bReleasedGuide = false, bGuideAccepted = false;
 	const bool bCheckDiscoveryInterruption = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoveryInterrupt"));
 	bool bInterruptionDone = false;
 	double InterruptionStart = -1.0;
@@ -1664,6 +1779,9 @@ private:
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
 	int32 IntroTicks = 0;
+	double FallStarted = -1.;
+	bool bSawFall = false, bSawPortrait = false, bQueuedDeath = false, bCapturedArena = false;
+	bool bCapturedStrike = false;
 	float TutorialHealthBeforeHit = 0.0f;
 	double LessonCompletedAt = -1.0;
 	bool bTutorialHitApplied = false;

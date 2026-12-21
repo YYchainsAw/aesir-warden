@@ -1,6 +1,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Combat/AesirExecutionCamera.h"
+#include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/BoxComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -64,18 +66,18 @@ bool FAesirExecutionCameraTest::RunTest(const FString&)
 	FAesirExecutionCamera::End(Player);
 	TestTrue(TEXT("End restores the original view once"), PC->GetViewTarget() == Previous);
 
-	auto BlockSide = [World](double Y)
+	auto BlockSpace = [World](const FVector& Location, const FVector& Extent)
 	{
 		auto* Wall = World->SpawnActor<AActor>();
 		auto* Box = NewObject<UBoxComponent>(Wall);
 		Wall->SetRootComponent(Box);
-		Box->SetBoxExtent(FVector(600, 30, 500));
-		Box->SetWorldLocation(FVector(0, Y, 0));
+		Box->SetBoxExtent(Extent);
+		Box->SetWorldLocation(Location);
 		Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 		Box->SetCollisionResponseToAllChannels(ECR_Block);
 		Box->RegisterComponent();
 	};
-	BlockSide(150.0);
+	BlockSpace(FVector(0, 150, 0), FVector(600, 30, 500));
 	FAesirExecutionCamera::Begin(Player, Boss, 2.f);
 	Shot = Cast<AAesirExecutionShot>(PC->GetViewTarget());
 	if (!TestNotNull(TEXT("A blocked angle falls back to the opposite side"), Shot)) return false;
@@ -89,9 +91,15 @@ bool FAesirExecutionCameraTest::RunTest(const FString&)
 	if (!TestNotNull(TEXT("A second shot can begin"), Shot)) return false;
 	Shot->Tick(0.2f);
 	TestTrue(TEXT("Duration guard recovers even without an End call"), PC->GetViewTarget() == Player);
-	BlockSide(-150.0);
+	BlockSpace(FVector(0, -150, 0), FVector(600, 30, 500));
 	FAesirExecutionCamera::Begin(Player, Boss, 2.f);
 	TestTrue(TEXT("Blocked viewpoints leave the player camera alone"), PC->GetViewTarget() == Player);
+	const float Feet = Boss->GetActorLocation().Z - Boss->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	BlockSpace(FVector(180, 0, Feet - 10), FVector(260, 100, 10));
+	TestTrue(TEXT("Open ground supports the long fall"), AAesirEnemyCharacter::HasExecutionSpace(*Player, *Boss, 1));
+	BlockSpace(FVector(270, 0, Feet + 48), FVector(10, 100, 48));
+	TestFalse(TEXT("A low wall blocks the long fall"), AAesirEnemyCharacter::HasExecutionSpace(*Player, *Boss, 1));
+	TestTrue(TEXT("Short take fits in front of the wall"), AAesirEnemyCharacter::HasExecutionSpace(*Player, *Boss, 2));
 	return true;
 }
 

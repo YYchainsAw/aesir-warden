@@ -419,6 +419,26 @@ void UAesirCombatVFXSubsystem::TrackNiagara(UNiagaraComponent& Component, float 
 	TrackedNiagara.Add({&Component, SwingOwner, Lifetime});
 }
 
+void UAesirCombatVFXSubsystem::SpawnBossReveal(AActor* Boss, const FVector& Tip)
+{
+	if (!IsLiveVisualOwner(Boss) || !CanSpawnNiagara()) return;
+	const FVector Origin = Tip + FVector::UpVector * 480. - Boss->GetActorRightVector() * 130.;
+	if (auto* Bolt = CreateNiagaraBurst(LightningSystem, Origin, FRotator::ZeroRotator, 1.f))
+	{
+		Bolt->SetVariablePosition(TEXT("User.PositionTarget"), Tip);
+		TrackNiagara(*Bolt, .44f);
+		ActivateNiagara(*Bolt, TEXT("BossRevealBolt"));
+	}
+	SpawnMetalImpact(Tip, -FVector::UpVector, FLinearColor(.39f, .78f, 1.f), .65f, TEXT("BossRevealTip"));
+	if (auto* Dust = CreateNiagaraBurst(DirtImpactSystem, GroundMarkPosition(*Boss), FRotator::ZeroRotator, .57f))
+	{
+		Dust->SetEmitterEnable(TEXT("NE_PostProcess"), false);
+		SetExposedColor(*Dust, TEXT("User.Dust Color"), FLinearColor(.25f, .37f, .48f));
+		TrackNiagara(*Dust, .9f);
+		ActivateNiagara(*Dust, TEXT("BossRevealDust"));
+	}
+}
+
 void UAesirCombatVFXSubsystem::SpawnBossPhaseShift(AActor* Boss)
 {
 	if (!IsLiveVisualOwner(Boss))

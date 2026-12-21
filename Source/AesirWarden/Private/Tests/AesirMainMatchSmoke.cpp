@@ -774,6 +774,22 @@ private:
 
 	bool VerifyResult(AAesirCombatPrototypeGameMode* GameMode, AAesirCombatPrototypePlayerController* Controller)
 	{
+		if (GameMode->IsPresentingVictory() && !GameMode->IsPresentingExecution())
+		{
+			if (GameMode->GetMatchResult() != EAesirMatchResult::Victory || ResultEvents ||
+				Controller->GetCombatResultWidget())
+				return Finish(TEXT("Victory shot overlapped a result page or a non-victory state."));
+			if (GameMode->IsPresentingAlice() && bProbeVictory)
+			{
+				if (AliceShotAt < 0.) AliceShotAt = World->GetTimeSeconds();
+				if (!bCapturedPortrait && World->GetTimeSeconds() - AliceShotAt >= .6)
+				{
+					FScreenshotRequest::RequestScreenshot(TEXT("VictoryPortrait"), false, false);
+					bCapturedPortrait = true;
+				}
+			}
+			return true;
+		}
 		if (GameMode->IsPresentingExecution())
 		{
 			if (ResultEvents != 0) return Finish(TEXT("Results appeared before the execution ended."));
@@ -792,6 +808,7 @@ private:
 		}
 		if (bProbeExecution && !bCapturedExecution) return Finish(TEXT("Missing execution presentation."));
 		if (GameMode->GetMatchResult() == EAesirMatchResult::None) { return true; }
+		if (bProbeVictory && !bCapturedPortrait) return Finish(TEXT("Victory probe did not see the Alice reaction."));
 		SparringPlayer.ReleaseGuard();
 		if (IsSparRun() && Expected == EAesirMatchResult::None)
 		{
@@ -1139,6 +1156,9 @@ private:
 	bool bDefensePressed = false;
 	bool bCounterPressed = false;
 	bool bProbeEvade = false;
+	const bool bProbeVictory = FParse::Param(FCommandLine::Get(), TEXT("AesirVictoryProbe"));
+	bool bCapturedPortrait = false;
+	double AliceShotAt = -1.;
 	bool bProbeExecution = false;
 	bool bExecutionPressed = false;
 	float ExecutionFraction = 0.20f;

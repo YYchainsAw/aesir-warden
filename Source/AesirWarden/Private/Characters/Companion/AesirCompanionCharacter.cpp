@@ -225,8 +225,9 @@ bool AAesirCompanionCharacter::PlayExplorationClip(const FString& Id, float Rate
 		CompanionCombat->IsExecutingCombatAbility() || CompanionCombat->HasPendingCombatDirective()) return false;
 	if (!GetCharacterMovement()->IsMovingOnGround())
 	{
-		// Match resolution disables movement. Allow the reply nod without unlocking the pawn.
-		if (GetCharacterMovement()->MovementMode != MOVE_None || Id != TEXT("gesture.nod")) return false;
+		// Match resolution disables movement. Allow only the two victory gestures while immobilized.
+		if (GetCharacterMovement()->MovementMode != MOVE_None ||
+			(Id != TEXT("gesture.nod") && Id != TEXT("gesture.enthusiastic_nod"))) return false;
 		const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 		if (!Mode || Mode->GetMatchResult() != EAesirMatchResult::Victory) return false;
 	}

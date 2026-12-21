@@ -755,18 +755,10 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 		SetDamageInvulnerable(false);
 	}
 
-	// A timely light input can cut the dodge recovery. Waiting for the entire
-	// dash would make the counter slower than the next swing of a heavy combo.
-	if (BufferedPlayerAction == EAesirBufferedPlayerAction::LightAttack && ActiveEvadeMontage &&
-		HasEvadeCounterWindow() && GetWorld()->GetTimeSeconds() >= EvadeCounterDeadline - EvadeCounterDuration + 0.14f)
-	{
-		UAnimMontage* Dash = ActiveEvadeMontage;
-		if (UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr)
-			Anim->Montage_Stop(0.08f, Dash);
-		HandleEvadeMontageEnded(Dash, false);
-	}
+	if (ActiveEvadeMontage) TryLinkEvadeAttack();
 	UpdateCameraFades(DeltaSeconds);
 	UpdateFacingMode();
+	UpdateMeleeStep(DeltaSeconds);
 	UpdateAttackFacing(DeltaSeconds);
 
 	if (CombatStateComponent &&
@@ -846,33 +838,17 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 	if (!IsValid(OwnerController) || !GetFollowCamera())
 		return;
 
-	FVector TargetCenter;
-	FVector TargetExtent;
-	Target->GetActorBounds(
-		true,
-		TargetCenter,
-		TargetExtent);
-
-	FVector FocusPoint = TargetCenter + FVector(0.0f, 0.0f, TargetExtent.Z * 0.15f);
-	const float Dist2D = FVector::Dist2D(GetActorLocation(), Target->GetActorLocation());
-	if (LockOnCloseDistanceBlendCm > 1.0f && Dist2D < LockOnCloseDistanceBlendCm)
-	{
-		const float Alpha = FMath::Clamp(Dist2D / LockOnCloseDistanceBlendCm, 0.25f, 1.0f);
-		const FVector MidPoint = 0.5f * (GetActorLocation() + FVector(0.0f, 0.0f, 80.0f) + FocusPoint);
-		FocusPoint = FMath::Lerp(MidPoint, FocusPoint, Alpha);
-	}
-
-	const FVector CameraLocation =
-		GetFollowCamera()->GetComponentLocation();
-
-	const FRotator LookAtRot =
-		(FocusPoint - CameraLocation).Rotation();
+	// Aim from the fighters' roots. Feeding the displaced spring arm or
+	// swinging weapon bounds back into control rotation causes wall jitter.
+	const auto* PC = Cast<APlayerController>(OwnerController);
+	if (!PC || !PC->IsLocalController() || PC->GetViewTarget() != this) return;
 	const FRotator CurrentControl = OwnerController->GetControlRotation();
-	const FRotator YawInterp = FMath::RInterpTo(
-		CurrentControl,
-		FRotator(CurrentControl.Pitch, LookAtRot.Yaw, 0.0f),
-		DeltaSeconds,
-		LockOnCameraRotationSpeed);
+	const float Gap = DirectionToTarget.Size2D();
+	const double TargetYaw = Gap > 1.f ? DirectionToTarget.Rotation().Yaw : CurrentControl.Yaw;
+	const double YawDelta = FMath::FindDeltaAngleDegrees(CurrentControl.Yaw, TargetYaw);
+	const double MaxStep = 240. * DeltaSeconds;
+	const double NewYaw = CurrentControl.Yaw + FMath::Clamp(
+		YawDelta * (1. - FMath::Exp(-LockOnCameraRotationSpeed * DeltaSeconds)), -MaxStep, MaxStep);
 
 	float NewPitch = FMath::Clamp(
 		FMath::UnwindDegrees(CurrentControl.Pitch),
@@ -880,14 +856,17 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 		LockOnMaxPitch);
 	if (LockOnManualPitchHoldRemaining <= 0.0f)
 	{
+		const float Height = Target->GetActorLocation().Z - GetActorLocation().Z;
+		const float Slope = FMath::RadiansToDegrees(FMath::Atan2(Height, Gap + BaseCameraArmLength));
+		const float Close = 1.f - FMath::SmoothStep(100.f, LockOnCloseDistanceBlendCm, Gap);
 		const float DesiredPitch = FMath::Clamp(
-			FMath::UnwindDegrees(LookAtRot.Pitch) + LockOnPitchOffsetDegrees,
+			LockOnPitchOffsetDegrees - 7.f - Close * 4.f + Slope,
 			LockOnMinPitch,
 			LockOnMaxPitch);
 		NewPitch = FMath::FInterpTo(NewPitch, DesiredPitch, DeltaSeconds, LockOnCameraPitchInterpSpeed);
 	}
 
-	OwnerController->SetControlRotation(FRotator(NewPitch, YawInterp.Yaw, 0.0f));
+	OwnerController->SetControlRotation(FRotator(NewPitch, NewYaw, 0.0f));
 }
 
 void AAesirPlayerCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
@@ -1508,6 +1487,7 @@ void AAesirPlayerCharacter::HandleRecoveryCancelWindowOpened()
 
 void AAesirPlayerCharacter::HandleComboStepStarted(EAesirAttackType, int32 ComboIndex)
 {
+	BeginMeleeStep();
 	bPowerWindowPlayed = false;
 	if (CombatComponent && CombatComponent->IsPlayerMove(TEXT("Charge_Attack-To-Attack")))
 	{
@@ -1519,6 +1499,81 @@ void AAesirPlayerCharacter::HandleComboStepStarted(EAesirAttackType, int32 Combo
 		AttackAssistTarget = ResolveAttackAssistTarget();
 		AttackFacingAssistTimeRemaining = AttackFacingAssistDuration;
 	}
+}
+
+float AAesirPlayerCharacter::MeleeStepDistance(float Distance, float Facing, bool bOpening)
+{
+	if (Facing < .72f || Distance > (bOpening ? 275.f : 225.f)) return 0.f;
+	return FMath::Clamp(Distance - 150.f, 0.f, bOpening ? 82.f : 40.f);
+}
+
+void AAesirPlayerCharacter::BeginMeleeStep()
+{
+	MeleeStepTarget.Reset();
+	if (!TargetingComponent || !TargetingComponent->IsLockedOn() || !CombatComponent ||
+		!GetCharacterMovement()->IsMovingOnGround() ||
+		CombatComponent->IsPlayerMove(TEXT("Plunge_Attack_End")) ||
+		CombatComponent->IsPlayerMove(TEXT("Charge_Attack-To-Attack"))) return;
+
+	AActor* Boss = TargetingComponent->GetCurrentTarget();
+	const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	if (!IsValid(Boss) || !Mode || Mode->GetMatchBoss() != Boss ||
+		Mode->GetMatchResult() != EAesirMatchResult::None) return;
+	const auto* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
+	const bool bOpening = Poise && Poise->IsCounterWindowOpen();
+	const FVector Delta = Boss->GetActorLocation() - GetActorLocation();
+	MeleeStepLength = MeleeStepDistance(Delta.Size2D(),
+		FVector::DotProduct(GetActorForwardVector(), Delta.GetSafeNormal2D()), bOpening);
+	if (MeleeStepLength <= 0.f) return;
+	MeleeStepAge = 0.f;
+	MeleeStepTarget = Boss;
+}
+
+void AAesirPlayerCharacter::UpdateMeleeStep(float DeltaSeconds)
+{
+	if (!MeleeStepTarget.IsValid() || DeltaSeconds <= 0.f) return;
+	auto* Boss = Cast<AAesirEnemyCharacter>(MeleeStepTarget.Get());
+	auto* Movement = GetCharacterMovement();
+	EAesirAttackType Type;
+	EAesirGuardInteraction Guard;
+	// A step belongs to this windup only. It cannot resume on a return strike.
+	if (!Boss || Boss->IsDead() || Boss->IsDodging() || IsGASDead() || bIsHitStunned ||
+		IsEvading() || !Movement || !Movement->IsMovingOnGround() ||
+		!TargetingComponent->IsLockedOn() || TargetingComponent->GetCurrentTarget() != Boss ||
+		!CombatComponent->GetActiveTelegraph(Type, Guard) || CombatComponent->IsDamageWindowActive())
+	{
+		MeleeStepTarget.Reset();
+		return;
+	}
+
+	const FVector Delta = Boss->GetActorLocation() - GetActorLocation();
+	const FVector Direction = Delta.GetSafeNormal2D();
+	if (Delta.Size2D() <= 150.f || FMath::Abs(Delta.Z) > 75.f ||
+		FVector::DotProduct(Direction, GetActorForwardVector()) < .72 ||
+		FVector::DotProduct(Direction, GetLastMovementInputVector()) < -.25)
+	{
+		MeleeStepTarget.Reset();
+		return;
+	}
+
+	constexpr float Duration = .14f;
+	const float Previous = FMath::SmoothStep(0.f, Duration, MeleeStepAge);
+	MeleeStepAge += DeltaSeconds;
+	const float Fraction = FMath::SmoothStep(0.f, Duration, MeleeStepAge) - Previous;
+	const FVector Offset = Direction * FMath::Min<double>(Delta.Size2D() - 150., MeleeStepLength * Fraction);
+	FFindFloorResult Floor;
+	Movement->FindFloor(GetActorLocation() + Offset, Floor, false);
+	if (!Floor.IsWalkableFloor() || Floor.FloorDist > 12.f)
+	{
+		MeleeStepTarget.Reset();
+		return;
+	}
+
+	FHitResult Hit;
+	AddActorWorldOffset(Offset, true, &Hit);
+	if (Previous == 0.f)
+		UE_LOG(LogTemp, Log, TEXT("PLAYER_MELEE_STEP distance=%.1f planned=%.1f"), Delta.Size2D(), MeleeStepLength);
+	if (Hit.bBlockingHit || MeleeStepAge >= Duration) MeleeStepTarget.Reset();
 }
 
 AActor* AAesirPlayerCharacter::ResolveAttackAssistTarget() const
@@ -1627,6 +1682,46 @@ void AAesirPlayerCharacter::HandleLockOnInput()
 			RestoreDefaultCombatState();
 		}
 	}
+}
+
+void AAesirPlayerCharacter::TryLinkEvadeAttack()
+{
+	const bool bLight = BufferedPlayerAction == EAesirBufferedPlayerAction::LightAttack;
+	if ((!bLight && BufferedPlayerAction != EAesirBufferedPlayerAction::HeavyAttack) ||
+		!ActiveEvadeMontage || bIsHitStunned || IsGASDead() || !GetWorld()) return;
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (BufferedPlayerActionExpireTime < Now) return;
+	UAnimInstance* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	UAnimMontage* Evade = ActiveEvadeMontage;
+	if (!Anim) return;
+
+	if (bLight && HasEvadeCounterWindow())
+	{
+		// A perfect dodge can still counter during the protected part of the move.
+		if (Now < EvadeCounterDeadline - EvadeCounterDuration + 0.14f) return;
+	}
+	else
+	{
+		// Match the actual roll, including its natural blend out. A fresh input can
+		// replace the get-up only after protection ends and most travel has finished.
+		if (!HealthComponent || HealthComponent->IsInvulnerable() || !GetCharacterMovement()->IsMovingOnGround()) return;
+		const auto* Instance = Anim->GetMontageInstanceForID(EvadeInstanceId);
+		if (!Instance || !Instance->IsPlaying() || Instance->Montage != Evade ||
+			(Anim->GetCurrentActiveMontage() && Anim->GetCurrentActiveMontage() != Evade)) return;
+		const float Rate = Instance->GetPlayRate() * Evade->RateScale;
+		const float Position = Instance->GetPosition();
+		const float Length = Evade->GetPlayLength();
+		if (Rate <= 0.f || Length <= 0.f || Position < .70f * Length) return;
+		const AActor* Target = TargetingComponent ? TargetingComponent->GetCurrentTarget() : nullptr;
+		const auto* Poise = IsValid(Target) ? Target->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+		const float Remaining = (Length - Position) / Rate;
+		if (Remaining > (Poise && Poise->IsCounterWindowOpen() ? .20f : .12f)) return;
+		UE_LOG(LogTemp, Verbose, TEXT("PLAYER_EVADE_LINK heavy=%d remaining=%.3f"), !bLight, Remaining);
+	}
+
+	Anim->Montage_Stop(0.08f, Evade);
+	HandleEvadeMontageEnded(Evade, false);
 }
 
 void AAesirPlayerCharacter::HandleEvadeInput()
@@ -1833,6 +1928,9 @@ bool AAesirPlayerCharacter::TryPlayEvadeMontage(const TMap<EAesirEvadeDirection,
 			AesirGameplayTags::State_Dodging,
 			1);
 	}
+
+	const auto* Instance = AnimInstance->GetActiveInstanceForMontage(Montage);
+	EvadeInstanceId = Instance ? Instance->GetInstanceID() : INDEX_NONE;
 
 	// The Greystone dash and roll assets ship without montage notify windows.
 	// Authored windows, if present, still own their timing.
@@ -2059,6 +2157,7 @@ void AAesirPlayerCharacter::HandleEvadeMontageEnded(UAnimMontage* Montage, bool 
 
 void AAesirPlayerCharacter::HandleAttackStateChanged(bool bIsAttacking)
 {
+	if (!bIsAttacking) MeleeStepTarget.Reset();
 	if (!CombatStateComponent)
 		return;
 
