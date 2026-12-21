@@ -14,6 +14,7 @@
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Tags/AesirGameplayTags.h"
 #include "Combat/AesirPoiseComponent.h"
+#include "Components/Border.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/ProgressBar.h"
@@ -293,6 +294,43 @@ bool FExerciseHUD::Update()
 		Test->TestEqual(TEXT("The current pawn has one HUD health observer after remove/readd and rebind"), ObserverCount, 1);
 		return true;
 	}
+	if (Mode == TEXT("MessageStrip"))
+	{
+		auto* Strip = Widget<UBorder>(HUD, TEXT("HUDMessageStrip"));
+		auto* Discovery = Widget<UTextBlock>(HUD, TEXT("Txt_AliceDiscovery"));
+		auto* Callout = Widget<UTextBlock>(HUD, TEXT("Txt_CombatCallout"));
+		auto* Feedback = Fixture->World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
+		if (!Test->TestTrue(TEXT("Migrated HUD exposes the shared message surface"),
+			Strip && Discovery && Callout && Feedback)) return true;
+		if (Stage == 1)
+		{
+			HUD->AddToViewport();
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Reattachment reuses the same surface without stale feedback"),
+				HUD->GetWidgetFromName(TEXT("HUDMessageStrip")) == Strip && !Strip->IsVisible() && !Callout->IsVisible());
+			return true;
+		}
+		const auto* StripSlot = Cast<UCanvasPanelSlot>(Strip->Slot);
+		Test->TestTrue(TEXT("Feedback and exploration share one centered lane with bounded line length"),
+			StripSlot && StripSlot->GetAutoSize() && StripSlot->GetAlignment().X == 0.5 &&
+			Discovery->GetParent() && Discovery->GetParent() == Callout->GetParent() &&
+			Discovery->GetWrapTextAt() > 0.f && Discovery->GetWrapTextAt() <= 820.f &&
+			Callout->GetWrapTextAt() == Discovery->GetWrapTextAt());
+		Test->TestFalse(TEXT("An idle HUD has no empty message panel"), Strip->IsVisible());
+		Feedback->OnCombatCallout.Broadcast(FText::GetEmpty(), FLinearColor::White, 1.f);
+		Test->TestFalse(TEXT("Empty events cannot display an empty frame"), Strip->IsVisible());
+		Discovery->SetVisibility(ESlateVisibility::HitTestInvisible);
+		Strip->SetRenderOpacity(.2f);
+		const FText Message = FText::FromString(TEXT("精准格挡"));
+		Feedback->OnCombatCallout.Broadcast(Message, FLinearColor::White, 1.f);
+		HUD->RefreshHUDSources();
+		Test->TestTrue(TEXT("New combat feedback interrupts exploration without inheriting a fade"),
+			Strip->GetVisibility() == ESlateVisibility::HitTestInvisible && Strip->GetRenderOpacity() == 1.f &&
+			!Discovery->IsVisible() && Callout->IsVisible() && Callout->GetText().EqualTo(Message));
+		HUD->RemoveFromParent();
+		Stage = 1;
+		return false;
+	}
 	if (Mode == TEXT("CounterWindow"))
 	{
 		if (!Boss)
@@ -558,7 +596,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FAesirCombatHUDLiveDataTest, "Aesir.HUD.Live",
 
 void FAesirCombatHUDLiveDataTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
 {
-	for (const TCHAR* Mode : { TEXT("PlayerVitals"), TEXT("HiddenAndRebind"), TEXT("BossTarget"), TEXT("CounterWindow"), TEXT("ConfiguredAbility") })
+	for (const TCHAR* Mode : { TEXT("PlayerVitals"), TEXT("HiddenAndRebind"), TEXT("BossTarget"), TEXT("CounterWindow"), TEXT("MessageStrip"), TEXT("ConfiguredAbility") })
 	{
 		OutBeautifiedNames.Add(Mode);
 		OutTestCommands.Add(Mode);
