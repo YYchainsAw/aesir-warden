@@ -84,7 +84,7 @@ bool FAesirPhaseTwoPacingTest::RunTest(const FString&)
 				Sample = Base;
 				Sample.DistanceToTarget = Distance;
 				UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, bPhaseTwo, 11.f, 12.f);
-				const int32 Remaining = Sample.bLightAttackAvailable | Sample.bHeavyAttackAvailable << 1 |
+				const int32 Remaining = int32(Sample.bLightAttackAvailable) | Sample.bHeavyAttackAvailable << 1 |
 					Sample.bDefendAvailable << 2 | Sample.bDodgeAvailable << 3 | Sample.bPursueAvailable << 4 |
 					Sample.bDisengageAvailable << 5 | Sample.bGapCloserSkillAvailable << 6 |
 					Sample.bUnblockableAreaSkillAvailable << 7;
