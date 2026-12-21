@@ -548,7 +548,7 @@ AActor* AAesirBossDropGate::CreateIntroCamera()
 		const auto* Motion = IConsoleManager::Get().FindConsoleVariable(TEXT("aesir.Combat.ImpactShake"));
 		RevealMotion = Motion ? FMath::Clamp(Motion->GetFloat(), 0.f, 1.f) : 1.f;
 		Camera->GetCameraComponent()->SetConstraintAspectRatio(false);
-		Camera->GetCameraComponent()->SetFieldOfView(65.f);
+		Camera->GetCameraComponent()->SetFieldOfView(AesirBossReveal::HorizontalFOV);
 		FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirBossReveal), false, Boss);
 		Query.AddIgnoredActor(Player);
 		if (ActiveAlice.IsValid()) Query.AddIgnoredActor(ActiveAlice.Get());

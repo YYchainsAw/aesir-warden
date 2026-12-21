@@ -42,9 +42,9 @@ namespace
 		{ {3377, 24, 2719}, {3490, 123, 2535}, {0, 115, 12}, 210.f, 4800.f, TEXT("DecalActor"),
 			LOCTEXT("WallNotice", "艾莉　等等，墙上有字。"),
 			LOCTEXT("WallPrompt", "[F]　和艾莉辨认墙上的符文"),
-			LOCTEXT("WallRead", "艾莉　“过桥的人，留下一枚银币。”  下面还刻着一只渡鸦。") },
+			LOCTEXT("WallRead", "艾莉　“过桥，留银币一枚。”下面还刻着渡鸦。") },
 		// Share the chest's warm light with Alice as she turns back to the player.
-		{ {5515, -1426, 2636}, {5390, -1180, 2630}, {-55, 85, 125}, 390.f, 5900.f, TEXT("BPP_Treasure_Chest_00_N1_C"),
+		{ {5515, -1426, 2636}, {5390, -1180, 2630}, {-55, 85, 125}, 390.f, 3150.f, TEXT("BPP_Treasure_Chest_00_N1_C"),
 			LOCTEXT("ChestNotice", "艾莉　这边，石堆上有只旧箱子。"),
 			LOCTEXT("ChestPrompt", "[F]　和艾莉查看旧箱子"),
 			LOCTEXT("ChestRead", "艾莉　箱扣上有只渡鸦。谁把这些钱留在这儿了？") }
@@ -348,7 +348,7 @@ bool AAesirCompanionAIController::InspectDiscovery()
 	if (Discovered.Num() == UE_ARRAY_COUNT(Clues))
 		Finding = DiscoveryIndex == 1
 			? LOCTEXT("ChestLast", "艾莉　箱扣上也有渡鸦。这些银币是过桥人留下的。")
-			: LOCTEXT("WallLast", "艾莉　“过桥的人，留下一枚银币。”  难怪箱扣上也有渡鸦。");
+			: LOCTEXT("WallLast", "艾莉　“过桥，留银币一枚。”难怪箱扣上也有渡鸦。");
 	DiscoveryHint = FText::Format(LOCTEXT("Finding", "渡鸦的印记　{0} / {1}\n{2}"),
 		FText::AsNumber(Discovered.Num()), FText::AsNumber(UE_ARRAY_COUNT(Clues)), Finding);
 	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()))

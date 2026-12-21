@@ -22,6 +22,20 @@ bool FAesirBossRevealTest::RunTest(const FString&)
 		const auto Frame = Sample(Time, 1.f);
 		TestTrue(TEXT("Shot stays on the player side and above the floor"), Frame.Offset.X > 350. && Frame.Offset.Z > -60.);
 	}
+	// In Main the raised FX_weapon_tip is 387 cm above the capsule and 88 cm closer to the camera.
+	const double HalfHeight = FMath::Tan(FMath::DegreesToRadians(HorizontalFOV * .5)) * 9. / 16.;
+	for (float Motion : {0.f, .5f, 1.f})
+	{
+		for (float T : {Strike, Hold, .82f})
+		{
+			const FShot Frame = Sample(T, Motion);
+			const FVector Aim = (FVector(0., 0., Frame.AimHeight) - Frame.Offset).GetSafeNormal();
+			const FVector ToTip = FVector(90., 0., 390.) - Frame.Offset;
+			const FVector Up = Aim.Rotation().RotateVector(FVector::UpVector);
+			TestTrue(TEXT("Strike keeps the tip and spark margin in the frame at 16:9"),
+				ToTip.Dot(Up) < .88 * HalfHeight * ToTip.Dot(Aim));
+		}
+	}
 	TestTrue(TEXT("Camera follows the rising blade"), Sample(Strike, 1.f).AimHeight > Sample(Draw, 1.f).AimHeight + 65.f);
 	TestTrue(TEXT("Blade flash subsides before handoff"), Sample(Strike, 1.f).Light > 90.f && Sample(.9f, 1.f).Light == 0.f);
 	return true;

@@ -34,6 +34,7 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirBossReveal.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirCampfireStart.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
@@ -1265,6 +1266,18 @@ private:
 				{
 					return Finish(TEXT("BossIntro did not hold player input and Boss combat."));
 				}
+				if (!bCapturedStrike && bDiscoverySmoke)
+				{
+					auto* Enemy = Cast<ACharacter>(Boss.Get());
+					auto* Anim = Enemy && Enemy->GetMesh() ? Enemy->GetMesh()->GetAnimInstance() : nullptr;
+					auto* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
+					// Allow the strike emitters a few frames to become visible.
+					if (Montage && Anim->Montage_GetPosition(Montage) >= Montage->GetPlayLength() * (AesirBossReveal::Strike + .014f))
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("BossRevealStrike"), false, false);
+						bCapturedStrike = true;
+					}
+				}
 				++IntroTicks;
 				return true;
 			}
@@ -1708,6 +1721,7 @@ private:
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
 	int32 IntroTicks = 0;
+	bool bCapturedStrike = false;
 	float TutorialHealthBeforeHit = 0.0f;
 	double LessonCompletedAt = -1.0;
 	bool bTutorialHitApplied = false;
