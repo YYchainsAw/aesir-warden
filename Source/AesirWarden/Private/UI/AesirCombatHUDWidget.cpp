@@ -737,13 +737,15 @@ void UAesirCombatHUDWidget::RefreshBossVitals()
 		const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
 		const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
 		FText Name = bBossPinned && !PinnedBossName.IsEmpty() ? PinnedBossName : LOCTEXT("Boss", "首领");
-		if (Actions && Actions->IsPhaseTwo())
+		const auto* Poise = Pawn ? Pawn->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+		if (Poise && Poise->IsCounterWindowOpen())
 		{
-			const auto* Poise = Pawn->FindComponentByClass<UAesirPoiseComponent>();
-			Name = Poise && Poise->IsCounterWindowOpen()
-				? LOCTEXT("BossCounterOpening", "破绽 · 首击双倍削韧")
-				: FText::Format(LOCTEXT("BossPhaseTwo", "{0}  ·  第二阶段"), Name);
+			Name = UAesirCombatComponent::IsExecutionTarget(Pawn)
+				? LOCTEXT("BossOpeningFinisher", "破绽 · 重击处决")
+				: LOCTEXT("BossCounterOpening", "破绽 · 首击双倍削韧");
 		}
+		else if (Actions && Actions->IsPhaseTwo())
+			Name = FText::Format(LOCTEXT("BossPhaseTwo", "{0}  ·  第二阶段"), Name);
 		if (!BossNameText->GetText().EqualTo(Name)) BossNameText->SetText(Name);
 	}
 	RefreshBossPoise();

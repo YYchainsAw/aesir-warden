@@ -36,6 +36,8 @@ public:
 
 	// Expose the next positive poise hit only. A break or reset also clears it.
 	bool OpenCounterWindow(float Duration);
+	// The opening outlasts the forced recovery. Landing a punish releases both.
+	bool IsInCounterRecovery() const;
 	bool IsCounterWindowOpen() const;
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Poise")
@@ -57,6 +59,7 @@ public:
 	FOnAesirPoiseBroken OnPoiseBroken;
 	
 private:
+	double RecoveryEnd = 0.0;
 	double CounterWindowEnd = 0.0;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly,

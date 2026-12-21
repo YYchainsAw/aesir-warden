@@ -767,6 +767,7 @@ void AAesirPlayerCharacter::Tick(float DeltaSeconds)
 	}
 	UpdateCameraFades(DeltaSeconds);
 	UpdateFacingMode();
+	UpdateMeleeStep(DeltaSeconds);
 	UpdateAttackFacing(DeltaSeconds);
 
 	if (CombatStateComponent &&
@@ -1508,6 +1509,7 @@ void AAesirPlayerCharacter::HandleRecoveryCancelWindowOpened()
 
 void AAesirPlayerCharacter::HandleComboStepStarted(EAesirAttackType, int32 ComboIndex)
 {
+	BeginMeleeStep();
 	bPowerWindowPlayed = false;
 	if (CombatComponent && CombatComponent->IsPlayerMove(TEXT("Charge_Attack-To-Attack")))
 	{
@@ -1519,6 +1521,81 @@ void AAesirPlayerCharacter::HandleComboStepStarted(EAesirAttackType, int32 Combo
 		AttackAssistTarget = ResolveAttackAssistTarget();
 		AttackFacingAssistTimeRemaining = AttackFacingAssistDuration;
 	}
+}
+
+float AAesirPlayerCharacter::MeleeStepDistance(float Distance, float Facing, bool bOpening)
+{
+	if (Facing < .72f || Distance > (bOpening ? 275.f : 225.f)) return 0.f;
+	return FMath::Clamp(Distance - 150.f, 0.f, bOpening ? 82.f : 40.f);
+}
+
+void AAesirPlayerCharacter::BeginMeleeStep()
+{
+	MeleeStepTarget.Reset();
+	if (!TargetingComponent || !TargetingComponent->IsLockedOn() || !CombatComponent ||
+		!GetCharacterMovement()->IsMovingOnGround() ||
+		CombatComponent->IsPlayerMove(TEXT("Plunge_Attack_End")) ||
+		CombatComponent->IsPlayerMove(TEXT("Charge_Attack-To-Attack"))) return;
+
+	AActor* Boss = TargetingComponent->GetCurrentTarget();
+	const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	if (!IsValid(Boss) || !Mode || Mode->GetMatchBoss() != Boss ||
+		Mode->GetMatchResult() != EAesirMatchResult::None) return;
+	const auto* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
+	const bool bOpening = Poise && Poise->IsCounterWindowOpen();
+	const FVector Delta = Boss->GetActorLocation() - GetActorLocation();
+	MeleeStepLength = MeleeStepDistance(Delta.Size2D(),
+		FVector::DotProduct(GetActorForwardVector(), Delta.GetSafeNormal2D()), bOpening);
+	if (MeleeStepLength <= 0.f) return;
+	MeleeStepAge = 0.f;
+	MeleeStepTarget = Boss;
+}
+
+void AAesirPlayerCharacter::UpdateMeleeStep(float DeltaSeconds)
+{
+	if (!MeleeStepTarget.IsValid() || DeltaSeconds <= 0.f) return;
+	auto* Boss = Cast<AAesirEnemyCharacter>(MeleeStepTarget.Get());
+	auto* Movement = GetCharacterMovement();
+	EAesirAttackType Type;
+	EAesirGuardInteraction Guard;
+	// A step belongs to this windup only. It cannot resume on a return strike.
+	if (!Boss || Boss->IsDead() || Boss->IsDodging() || IsGASDead() || bIsHitStunned ||
+		IsEvading() || !Movement || !Movement->IsMovingOnGround() ||
+		!TargetingComponent->IsLockedOn() || TargetingComponent->GetCurrentTarget() != Boss ||
+		!CombatComponent->GetActiveTelegraph(Type, Guard) || CombatComponent->IsDamageWindowActive())
+	{
+		MeleeStepTarget.Reset();
+		return;
+	}
+
+	const FVector Delta = Boss->GetActorLocation() - GetActorLocation();
+	const FVector Direction = Delta.GetSafeNormal2D();
+	if (Delta.Size2D() <= 150.f || FMath::Abs(Delta.Z) > 75.f ||
+		FVector::DotProduct(Direction, GetActorForwardVector()) < .72 ||
+		FVector::DotProduct(Direction, GetLastMovementInputVector()) < -.25)
+	{
+		MeleeStepTarget.Reset();
+		return;
+	}
+
+	constexpr float Duration = .14f;
+	const float Previous = FMath::SmoothStep(0.f, Duration, MeleeStepAge);
+	MeleeStepAge += DeltaSeconds;
+	const float Fraction = FMath::SmoothStep(0.f, Duration, MeleeStepAge) - Previous;
+	const FVector Offset = Direction * FMath::Min<double>(Delta.Size2D() - 150., MeleeStepLength * Fraction);
+	FFindFloorResult Floor;
+	Movement->FindFloor(GetActorLocation() + Offset, Floor, false);
+	if (!Floor.IsWalkableFloor() || Floor.FloorDist > 12.f)
+	{
+		MeleeStepTarget.Reset();
+		return;
+	}
+
+	FHitResult Hit;
+	AddActorWorldOffset(Offset, true, &Hit);
+	if (Previous == 0.f)
+		UE_LOG(LogTemp, Log, TEXT("PLAYER_MELEE_STEP distance=%.1f planned=%.1f"), Delta.Size2D(), MeleeStepLength);
+	if (Hit.bBlockingHit || MeleeStepAge >= Duration) MeleeStepTarget.Reset();
 }
 
 AActor* AAesirPlayerCharacter::ResolveAttackAssistTarget() const
@@ -2059,6 +2136,7 @@ void AAesirPlayerCharacter::HandleEvadeMontageEnded(UAnimMontage* Montage, bool 
 
 void AAesirPlayerCharacter::HandleAttackStateChanged(bool bIsAttacking)
 {
+	if (!bIsAttacking) MeleeStepTarget.Reset();
 	if (!CombatStateComponent)
 		return;
 

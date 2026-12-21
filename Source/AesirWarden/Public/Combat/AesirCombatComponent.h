@@ -371,6 +371,9 @@ private:
 	float BufferedOpenerEndPosition = -1.0f;
 	bool bAttackInputBuffered = false;
 	bool bFollowUpPendingTraceEnd = false;
+	bool bLandedPlayerHit = false;
+	double LateComboUntil = -1.0;
+	float RecoveryDelay() const;
 	bool bComboWindowOpen = false;
 	bool bHasCompletedAttackWindowThisStep = false;
 	double AttackWindowEndedTime = -1.0;

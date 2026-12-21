@@ -56,6 +56,16 @@ namespace AesirBossAttackTiming
 		}
 	}
 
+	// Phase two openers must finish the link decision before exposing the boss.
+	inline float OpeningDuration(EAesirBossAction Action, bool bPhaseTwo, bool bFollow, bool bLinkDeclined)
+	{
+		if (bFollow) return bPhaseTwo ? 1.9f : 0.f;
+		if (bPhaseTwo && !bLinkDeclined) return 0.f;
+		if (Action == EAesirBossAction::HeavyAttack || Action == EAesirBossAction::UnblockableAreaSkill)
+			return bPhaseTwo ? 1.75f : 1.55f;
+		return bPhaseTwo && Action == EAesirBossAction::LightAttack ? 1.45f : 0.f;
+	}
+
 	inline float LinkDelay(EAesirBossAction Opener)
 	{
 		// Light starts much faster than heavy. Keep a dodge opportunity after the slam.

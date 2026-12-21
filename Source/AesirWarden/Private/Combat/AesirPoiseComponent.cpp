@@ -26,8 +26,14 @@ bool UAesirPoiseComponent::OpenCounterWindow(float Duration)
 	if (!World || Duration <= 0.f || bIsBroken || CurrentPoise <= 0.f)
 		return false;
 
+	RecoveryEnd = World->GetTimeSeconds() + FMath::Min(1.1f, Duration);
 	CounterWindowEnd = World->GetTimeSeconds() + Duration;
 	return true;
+}
+
+bool UAesirPoiseComponent::IsInCounterRecovery() const
+{
+	return IsCounterWindowOpen() && GetWorld()->GetTimeSeconds() < RecoveryEnd;
 }
 
 bool UAesirPoiseComponent::IsCounterWindowOpen() const
@@ -71,7 +77,7 @@ bool UAesirPoiseComponent::ApplyPoiseDamage(float PoiseDamage)
 
 void UAesirPoiseComponent::ResetPoise()
 {
-	CounterWindowEnd = 0.0;
+	RecoveryEnd = CounterWindowEnd = 0.0;
 	const float PreviousPoise = CurrentPoise;
 
 	CurrentPoise = MaxPoise;

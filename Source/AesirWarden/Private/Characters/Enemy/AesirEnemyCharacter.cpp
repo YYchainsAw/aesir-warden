@@ -355,6 +355,38 @@ float AAesirEnemyCharacter::ExecutionApproach(float Gap, float CapsuleRadii)
 	return FMath::Clamp(Gap - FMath::Max(CapsuleRadii + 8.f, 136.f), 0.f, 36.f);
 }
 
+bool AAesirEnemyCharacter::HasExecutionSpace(const AActor& Player, const ACharacter& Victim, int32 Variant)
+{
+	const UWorld* World = Victim.GetWorld();
+	const auto* Body = Victim.GetCapsuleComponent();
+	if (!World || !Body || (Variant != 1 && Variant != 2)) return false;
+	const FVector Target = Victim.GetActorLocation();
+	const FVector Direction = (Target - Player.GetActorLocation()).GetSafeNormal2D();
+	if (Direction.IsNearlyZero()) return false;
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirExecutionSpace), false, &Victim);
+	Query.AddIgnoredActor(&Player);
+	// MOVE_None discards extracted root motion. For the two matching takes,
+	// keep the authored travel on the meshes while both capsules stay fixed.
+	// The first lunge travels 81 cm and the body falls 124 cm backwards.
+	// Include margin for the head and only keep this movement on level ground.
+	const FVector From = Player.GetActorLocation();
+	const FVector To = Target + Direction * (Variant == 1 ? 200.f : 32.f);
+	const FVector Foot = Target - FVector::UpVector * Body->GetScaledCapsuleHalfHeight();
+	const auto Corridor = FCollisionShape::MakeCapsule(32.f, 65.f);
+	if (World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Pawn, Corridor, Query) ||
+		World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Visibility, Corridor, Query))
+		return false;
+	for (float Fraction : {0.33f, 0.67f, 1.f})
+	{
+		const FVector Point = Foot + (To - Target) * Fraction;
+		FHitResult Ground;
+		if (!World->LineTraceSingleByChannel(Ground, Point + FVector::UpVector * 12.f,
+			Point - FVector::UpVector * 12.f, ECC_Pawn, Query) || Ground.ImpactNormal.Z < 0.95)
+			return false;
+	}
+	return true;
+}
+
 void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVariant)
 {
 	const UCapsuleComponent* Body = GetCapsuleComponent();
@@ -399,25 +431,8 @@ void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVar
 	if (PairedVariant == 0)
 		return;
 
-	// MOVE_None discards extracted root motion. For the two matching takes,
-	// keep the authored travel on the meshes while both capsules stay fixed.
-	// The first lunge travels 81 cm and the body falls 124 cm backwards.
-	// Include margin for the head and only keep this movement on level ground.
-	const FVector From = Player.GetActorLocation();
-	const FVector To = Target + Direction * (PairedVariant == 1 ? 200.f : 32.f);
-	const FVector Foot = Target - FVector::UpVector * Body->GetScaledCapsuleHalfHeight();
-	const auto Corridor = FCollisionShape::MakeCapsule(32.f, 65.f);
-	if (World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Pawn, Corridor, Query) ||
-		World->SweepTestByChannel(From, To, FQuat::Identity, ECC_Visibility, Corridor, Query))
+	if (!HasExecutionSpace(Player, *this, PairedVariant))
 		return;
-	for (float Fraction : {0.33f, 0.67f, 1.f})
-	{
-		const FVector Point = Foot + (To - Target) * Fraction;
-		FHitResult Ground;
-		if (!World->LineTraceSingleByChannel(Ground, Point + FVector::UpVector * 12.f,
-			Point - FVector::UpVector * 12.f, ECC_Pawn, Query) || Ground.ImpactNormal.Z < 0.95)
-			return;
-	}
 	auto* HeroAnim = Player.GetMesh() ? Player.GetMesh()->GetAnimInstance() : nullptr;
 	auto* BossAnim = GetMesh()->GetAnimInstance();
 	if (HeroAnim && BossAnim)

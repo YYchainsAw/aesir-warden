@@ -49,6 +49,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossAttackTimingTest,
 bool FAesirBossAttackTimingTest::RunTest(const FString& Parameters)
 {
 	using namespace AesirBossAttackTiming;
+	using Action = EAesirBossAction;
+	TestTrue(TEXT("Phase one heavy is punishable"), OpeningDuration(Action::HeavyAttack, false, false, false) > 1.f);
+	TestEqual(TEXT("First phase light remains quick"), OpeningDuration(Action::LightAttack, false, false, false), 0.f);
+	TestEqual(TEXT("No fake opening before the link decision"), OpeningDuration(Action::HeavyAttack, true, false, false), 0.f);
+	TestTrue(TEXT("A declined phase two chain exposes the boss"), OpeningDuration(Action::LightAttack, true, false, true) > 1.f);
+	TestTrue(TEXT("A full follow through leaves the longest opening"),
+		OpeningDuration(Action::LightAttack, true, true, false) > OpeningDuration(Action::HeavyAttack, true, false, true));
 	TestEqual(TEXT("First landed contact, including a delayed return"), ContactDamageScale(0), 1.f);
 	TestEqual(TEXT("Two heavy contacts cost 45 HP"), 30.f * (ContactDamageScale(0) + ContactDamageScale(1)), 45.f);
 	TestEqual(TEXT("Three light contacts cost 37 HP"), 20.f * ContactDamageScale(0) +
@@ -233,12 +240,17 @@ bool FAesirBossCounterWindowTest::RunTest(const FString& Parameters)
 		const float Max = Poise->GetMaxPoise();
 		TestFalse(TEXT("No initial exposure"), Poise->IsCounterWindowOpen());
 		TestTrue(TEXT("Open after swing"), Poise->OpenCounterWindow(1.2f));
+		TestTrue(TEXT("The boss cannot start a new dodge at recovery start"), Poise->IsInCounterRecovery());
 		Poise->ApplyPoiseDamage(0.f);
 		TestTrue(TEXT("Zero cannot consume bonus"), Poise->IsCounterWindowOpen());
 		Poise->ApplyPoiseDamage(10.f);
+		TestFalse(TEXT("Successful punish releases the action gate"), Poise->IsInCounterRecovery());
 		TestEqual(TEXT("First strike doubles poise damage"), Poise->GetCurrentPoise(), Max - 20.f);
 		Poise->ApplyPoiseDamage(10.f);
 		TestEqual(TEXT("Second strike is normal"), Poise->GetCurrentPoise(), Max - 30.f);
+		Poise->OpenCounterWindow(1.9f);
+		for (int32 Frame = 0; Frame < 13; ++Frame) World->Tick(LEVELTICK_TimeOnly, 0.1f);
+		TestTrue(TEXT("The bonus outlasts forced recovery"), !Poise->IsInCounterRecovery() && Poise->IsCounterWindowOpen());
 		Poise->OpenCounterWindow(0.05f);
 		World->Tick(LEVELTICK_TimeOnly, 0.1f);
 		TestFalse(TEXT("Missed opportunity expires"), Poise->IsCounterWindowOpen());

@@ -106,6 +106,23 @@ namespace AesirPlayerCombatFeelTests
 	};
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirMeleeStepTest,
+	"Aesir.Player.CombatFeel.MeleeStep",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirMeleeStepTest::RunTest(const FString&)
+{
+	const auto Step = &AAesirPlayerCharacter::MeleeStepDistance;
+	TestEqual(TEXT("Do not push into a close target"), Step(130.f, 1.f, false), 0.f);
+	TestEqual(TEXT("Only close the missing distance"), Step(165.f, 1.f, false), 15.f);
+	TestEqual(TEXT("Normal windup is bounded"), Step(215.f, 1.f, false), 40.f);
+	TestEqual(TEXT("No ordinary chase"), Step(240.f, 1.f, false), 0.f);
+	TestEqual(TEXT("Punish can reach farther"), Step(240.f, 1.f, true), 82.f);
+	TestEqual(TEXT("Do not chase a distant opening"), Step(280.f, 1.f, true), 0.f);
+	TestEqual(TEXT("No sideways correction"), Step(220.f, .5f, true), 0.f);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirCrossComboAndBufferTTLTest,
 	"Aesir.Player.CombatFeel.CrossComboAndBufferTTL",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
@@ -341,7 +358,32 @@ bool FAesirRecoveryCancelGatingTest::RunTest(const FString& Parameters)
 	Combat->TryHeavyAttack();
 	Combat->ClearBufferedAttack(); // Guard and evade replace a pending attack.
 	Combat->HandleMontageNotifyEnd(DamageNotifyName, ReplacedNotify);
+	TestFalse(TEXT("A miss keeps normal recovery"), Combat->bLandedPlayerHit);
 	TestEqual(TEXT("Defense can supersede a deferred follow-up"), Combat->GetCurrentComboIndex(), 0);
+	Combat->CancelAttack();
+
+	auto HitThenClose = [&]()
+	{
+		Combat->TryLightAttack();
+		Combat->HandleMontageNotifyBegin(DamageNotifyName, ChainNotify);
+		Combat->bLandedPlayerHit = true;
+		TestFalse(TEXT("A hit does not permit cancel during damage"), Combat->CanCancelRecovery());
+		Combat->HandleMontageNotifyEnd(DamageNotifyName, ChainNotify);
+		Fixture.AdvanceWorldTime(.04f);
+		TestTrue(TEXT("A landed swing recovers for defense sooner"), Combat->CanCancelRecovery());
+		Combat->HandleMontageNotifyBegin(ComboNotifyName, ChainNotify);
+		Combat->HandleMontageNotifyEnd(ComboNotifyName, ChainNotify);
+	};
+	HitThenClose();
+	Fixture.AdvanceWorldTime(.10f);
+	Combat->TryHeavyAttack();
+	TestEqual(TEXT("A fresh late press can branch on hit"), Combat->GetCurrentComboIndex(), 1);
+	TestFalse(TEXT("The next swing must connect again"), Combat->bLandedPlayerHit);
+	Combat->CancelAttack();
+	HitThenClose();
+	Fixture.AdvanceWorldTime(.16f);
+	Combat->TryHeavyAttack();
+	TestEqual(TEXT("Late grace cannot outlive the move"), Combat->GetCurrentComboIndex(), 0);
 	Combat->CancelAttack();
 	return true;
 }

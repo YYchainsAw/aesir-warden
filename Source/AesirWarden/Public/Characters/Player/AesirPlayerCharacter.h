@@ -154,6 +154,7 @@ private:
 	friend class FAesirHitReactDirectionalSelectionTest;
 	friend class FAesirBufferedEvadeDirectionTest;
 	friend class FAesirGuardCounterTest;
+	friend class FAesirMeleeStepTest;
 	friend class FAesirPerfectEvadeTest;
 #endif
 
@@ -215,6 +216,13 @@ private:
 	void HandleRecoveryCancelWindowOpened();
 	void HandleComboStepStarted(EAesirAttackType AttackType, int32 ComboIndex);
 	void StopActiveHitReactMontage(float BlendOutTime = 0.12f);
+	static float MeleeStepDistance(float Distance, float Facing, bool bOpening);
+	void BeginMeleeStep();
+	void UpdateMeleeStep(float DeltaSeconds);
+	TWeakObjectPtr<AActor> MeleeStepTarget;
+	float MeleeStepLength = 0.f;
+	float MeleeStepAge = 0.f;
+
 	AActor* ResolveAttackAssistTarget() const;
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
