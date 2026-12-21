@@ -24,6 +24,7 @@ namespace
 // A three-cut greatsword montage plus the player's return to melee
 // took nearly six seconds in the balanced encounter.
 constexpr float MarkSeconds = 6.25f;
+constexpr float ArrowFirstSeconds = 0.9f;
 constexpr float TeamPoiseDamage = 18.f;
 
 void AliceBattleLine(UWorld* World, const FText& Line, float Duration)
@@ -87,7 +88,7 @@ bool UCompanionCombatSubsystem::YieldToPlayerExecution(AActor* Target)
 		// player cannot reach it or chooses to stay on the defensive.
 		ExecutionHoldUntil = Now + 5.;
 		FollowShotUntil = 0.;
-		TeamStrikeUntil = RecentArrowUntil = -1.;
+		TeamStrikeUntil = -1.;
 		ClearTeamMark();
 		AliceBattleLine(PoiseBurstWorld.Get(), LOCTEXT("Finish", "艾莉　交给你了，重击处决！"), 2.f);
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_EXECUTION_HOLD: seconds=5"));
@@ -107,36 +108,54 @@ void UCompanionCombatSubsystem::ObserveArrowHit(const FString& Id, AActor* Targe
 	const double Now = World->GetTimeSeconds();
 	// A volley already in flight can answer a player hit. Only actual damage
 	// starts the cooldown, never a blocked, cancelled or unreachable shot.
-	if (YieldToPlayerExecution(Target) || Now < NextTeamStrikeAt) return;
+	if (YieldToPlayerExecution(Target)) return;
 	const auto* HP = Target->FindComponentByClass<UAesirHealthComponent>();
 	const auto* Poise = Target->FindComponentByClass<UAesirPoiseComponent>();
 	if (!HP || HP->IsDead() || !Poise || Poise->IsBroken() || UAesirCombatComponent::IsExecutionTarget(Target)) return;
+	const float Duration = PrimeTeamMark(Id, Now);
+	if (Duration <= 0.f) return;
+	// Same chest rune, different lifetime. An unsolicited arrow offers a silent
+	// opening; only a deliberate response to the sword warrants a spoken cue.
+	if (auto* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		VFX->ShowTeamMark(Target, Duration);
+	if (MarkUntil > Now)
+	{
+		AliceBattleLine(World, LOCTEXT("Marked", "艾莉　瞄准蓝色印记！"), 1.5f);
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_MARK: seconds=%.2f"), Duration);
+	}
+	else
+	{
+		UE_LOG(LogAesirWarden, Verbose, TEXT("ALICE_ARROW_OPENING: seconds=%.2f"), Duration);
+	}
+}
+
+float UCompanionCombatSubsystem::PrimeTeamMark(const FString& Id, double Now)
+{
+	if (Id.IsEmpty() || Now < NextTeamStrikeAt) return 0.f;
 	if (Id != TeamDirectiveId && !HasTeamStrikeWindow(Now))
 	{
 		// The archer may hit just before the sword. Only a confirmed
 		// contact, never the start of a draw, can prime this short link.
-		RecentArrowUntil = Now + 0.9;
-		return;
+		RecentArrowUntil = Now + ArrowFirstSeconds;
+		return ArrowFirstSeconds;
 	}
 	TeamDirectiveId.Reset();
 	TeamStrikeUntil = RecentArrowUntil = -1.;
 	NextTeamStrikeAt = Now + 7.;
 	MarkUntil = Now + MarkSeconds;
-	if (auto* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>()) VFX->ShowTeamMark(Target, MarkSeconds);
-	AliceBattleLine(World, LOCTEXT("Marked", "艾莉　瞄准蓝色印记！"), 1.5f);
-	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_MARK: seconds=%.2f"), MarkSeconds);
+	return MarkSeconds;
 }
 
 void UCompanionCombatSubsystem::ClearTeamMark()
 {
-	if (MarkUntil < 0.) return;
-	MarkUntil = -1.;
+	if (MarkUntil < 0. && RecentArrowUntil < 0.) return;
+	MarkUntil = RecentArrowUntil = -1.;
 	if (PoiseBurstWorld.IsValid() && PoiseBurstBossState.IsValid())
 		if (auto* VFX = PoiseBurstWorld->GetSubsystem<UAesirCombatVFXSubsystem>())
 			VFX->HideTeamMark(PoiseBurstBossState->GetOwner());
 }
 
-void UCompanionCombatSubsystem::ResolveTeamHit()
+void UCompanionCombatSubsystem::ResolveTeamHit(bool bArrowFirst)
 {
 	if (!CanShowPoiseBurst()) return;
 	AActor* Boss = PoiseBurstBossState->GetOwner();
@@ -151,9 +170,13 @@ void UCompanionCombatSubsystem::ResolveTeamHit()
 	{
 		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
 			FX->SpawnGuardImpact(Boss->GetActorLocation() + FVector(0,0,43), Boss->GetActorForwardVector(), true);
-		AliceBattleLine(World, LOCTEXT("Linked", "合击命中 · 削韧"), 1.f);
+		if (!UAesirCombatComponent::IsExecutionTarget(Boss))
+			AliceBattleLine(World, bArrowFirst
+				? LOCTEXT("ArrowLead", "艾莉先手 · 合击削韧")
+				: LOCTEXT("SwordLead", "击破印记 · 合击削韧"), 1.f);
 	}
-	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_HIT: poise=%.0f break=%d"), TeamPoiseDamage, bBroken);
+	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_HIT: poise=%.0f break=%d lead=%s"),
+		TeamPoiseDamage, bBroken, bArrowFirst ? TEXT("arrow") : TEXT("sword"));
 }
 
 bool UCompanionCombatSubsystem::IsThreatToPlayer(EAesirAttackType Type, const APawn& Player) const
@@ -180,7 +203,7 @@ void UCompanionCombatSubsystem::HandleBossTell(EAesirAttackType, EAesirGuardInte
 void UCompanionCombatSubsystem::EndBossTell()
 {
 	if (auto* World = PoiseBurstWorld.Get()) World->GetTimerManager().ClearTimer(TellTimer);
-	CancelRescue();
+	EndRescueShot();
 }
 
 void UCompanionCombatSubsystem::RespondToTell()
@@ -230,7 +253,10 @@ void UCompanionCombatSubsystem::RespondToTell()
 						RescueInstance = Instance->GetInstanceID();
 						RescueShot = Shot;
 						RescueAnim = Anim;
+						Instance->OnMontageBlendingOutStarted.BindUObject(this, &ThisClass::OnRescueBlendOut, RescueInstance);
 						Anim->OnPlayMontageNotifyBegin.AddUniqueDynamic(this, &ThisClass::OnRescueRelease);
+						if (auto* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+							VFX->SpawnAliceWarmup(Alice);
 						DeferAutonomousBasicAttack();
 						UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RESCUE_DRAW: instance=%d"), RescueInstance);
 						return;
@@ -251,19 +277,38 @@ void UCompanionCombatSubsystem::RespondToTell()
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_BOSS_TELL: type=%d"), int32(Type));
 }
 
-void UCompanionCombatSubsystem::CancelRescue()
+void UCompanionCombatSubsystem::EndRescueShot(bool bReleased)
 {
-	if (UAnimInstance* Anim = RescueAnim.Get())
-	{
-		Anim->OnPlayMontageNotifyBegin.RemoveDynamic(this, &ThisClass::OnRescueRelease);
-		if (auto* Instance = Anim->GetMontageInstanceForID(RescueInstance);
-			Instance && Instance->IsActive() && Instance->Montage == RescueShot.Get() &&
-			Anim->GetActiveInstanceForMontage(Instance->Montage) == Instance)
-			Anim->Montage_Stop(0.12f, Instance->Montage);
-	}
+	if (RescueInstance == INDEX_NONE) return;
+	// Montage_Stop may synchronously deliver a blend-out callback.
+	const int32 ShotId = RescueInstance;
+	auto* Anim = RescueAnim.Get();
+	auto* Shot = RescueShot.Get();
 	RescueInstance = INDEX_NONE;
 	RescueShot.Reset();
 	RescueAnim.Reset();
+	if (auto* Executor = PoiseBurstExecutor.Get(); Executor && PoiseBurstWorld.IsValid())
+	{
+		if (auto* VFX = PoiseBurstWorld->GetSubsystem<UAesirCombatVFXSubsystem>())
+			VFX->StopAliceWarmup(Executor->GetOwner());
+	}
+	if (IsValid(Anim))
+	{
+		Anim->OnPlayMontageNotifyBegin.RemoveDynamic(this, &ThisClass::OnRescueRelease);
+		if (auto* Instance = Anim->GetMontageInstanceForID(ShotId);
+			Instance && Instance->IsActive() && Instance->Montage == Shot &&
+			Anim->GetActiveInstanceForMontage(Instance->Montage) == Instance)
+		{
+			// Follow the bow arm through release, but free the slot immediately
+			// for a player order. Interrupted draws still blend away quickly.
+			Anim->Montage_Stop(bReleased ? 0.32f : 0.12f, Instance->Montage);
+		}
+	}
+}
+
+void UCompanionCombatSubsystem::OnRescueBlendOut(UAnimMontage* Shot, bool, int32 ShotId)
+{
+	if (RescueInstance == ShotId && RescueShot.Get() == Shot) EndRescueShot();
 }
 
 void UCompanionCombatSubsystem::OnRescueRelease(FName Name, const FBranchingPointNotifyPayload& Payload)
@@ -274,14 +319,16 @@ void UCompanionCombatSubsystem::OnRescueRelease(FName Name, const FBranchingPoin
 
 	const auto* Instance = RescueAnim->GetMontageInstanceForID(RescueInstance);
 	if (!Instance || !Instance->IsActive() || Instance->Montage != RescueShot.Get()) return;
-	CancelRescue();
-	if (!CanShowPoiseBurst() || HasPlayerOrder() || !EncounterWeapon.IsValid()) return;
-	const auto* Player = Cast<AAesirPlayerCharacter>(UGameplayStatics::GetPlayerPawn(PoiseBurstWorld.Get(), 0));
+	const auto* Player = CanShowPoiseBurst() && !HasPlayerOrder() && EncounterWeapon.IsValid()
+		? Cast<AAesirPlayerCharacter>(UGameplayStatics::GetPlayerPawn(PoiseBurstWorld.Get(), 0)) : nullptr;
 	EAesirAttackType Type;
 	EAesirGuardInteraction Guard;
-	if (!Player || !CanRescue(Player->GetGASHealth(), Player->GetGASMaxHealth()) ||
-		!EncounterWeapon->GetActiveTelegraph(Type, Guard) || !IsThreatToPlayer(Type, *Player)) return;
-	if (PoiseBurstExecutor->TryInterruptForRescue(EncounterWeapon->GetOwner()) && CanShowPoiseBurst())
+	const bool bRelease = Player && CanRescue(Player->GetGASHealth(), Player->GetGASMaxHealth()) &&
+		EncounterWeapon->GetActiveTelegraph(Type, Guard) && IsThreatToPlayer(Type, *Player) &&
+		PoiseBurstExecutor->CanShootRescue(EncounterWeapon->GetOwner());
+	EndRescueShot(bRelease);
+	if (bRelease && CanShowPoiseBurst() && EncounterWeapon.IsValid() && !HasPlayerOrder() &&
+		PoiseBurstExecutor->TryInterruptForRescue(EncounterWeapon->GetOwner()) && CanShowPoiseBurst())
 	{
 		bRescueSpent = true;
 		NextTacticalLineAt = PoiseBurstWorld->GetTimeSeconds() + 3.;
