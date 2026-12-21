@@ -3,6 +3,8 @@
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/DecalActor.h"
 #include "Engine/GameInstance.h"
@@ -137,6 +139,20 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		Controller->Discovery = EDiscovery::Read;
 		Controller->DiscoveryTarget = PlayerPawn;
 		Controller->DiscoverySince = 2.0;
+		Controller->LightClue(*Companion);
+		Controller->RevealClue(*Companion, *PlayerPawn);
+		auto* Rune = Controller->DiscoverySeal.Get();
+		if (TestNotNull(TEXT("A real wall inspection creates the rune"), Rune))
+		{
+			TestTrue(TEXT("The glyph is decorative"), Rune->IsRegistered() &&
+				Rune->GetCollisionEnabled() == ECollisionEnabled::NoCollision && !Rune->CanEverAffectNavigation());
+			Controller->RevealClue(*Companion, *PlayerPawn);
+			TestTrue(TEXT("The same inspection cannot duplicate the rune"), Controller->DiscoverySeal.Get() == Rune);
+			const double InitialHeight = Rune->GetComponentLocation().Z;
+			Controller->AnimateClue(.9);
+			TestTrue(TEXT("The inscription rises from its source"), Rune->GetComponentLocation().Z > InitialHeight + 30.);
+			TestTrue(TEXT("One rune has no wing strokes"), Rune->GetInstanceCount() > 0 && Rune->GetInstanceCount() < 15);
+		}
 		auto UpdateClue = [&](double Now, bool bStill = true)
 		{
 			return Controller->UpdateDiscovery(*Companion, *PlayerPawn, Now, bStill);
@@ -144,6 +160,8 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("Reading gives the initial nod time to finish"), UpdateClue(2.8) && Controller->Discovery == EDiscovery::Read);
 		TestTrue(TEXT("A stationary player gets one shared reaction"), UpdateClue(3.5) && Controller->Discovery == EDiscovery::Reacting);
 		TestFalse(TEXT("The extra reaction cannot extend the reading deadline"), UpdateClue(6.6));
+		TestFalse(TEXT("Leaving an inspection clears its seal and light"),
+			Controller->DiscoverySeal.IsValid() || Controller->DiscoveryLight.IsValid());
 		Controller->StationarySince = 7.0;
 		TestFalse(TEXT("A brief stop receives no hint"), UpdateClue(9.0));
 		TestTrue(TEXT("A long pause between clues gets a lead"), UpdateClue(13.5) &&
@@ -164,6 +182,28 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		Controller->Discovered.Add(0);
 		Controller->bSuggestedMissingClue = false;
 		TestFalse(TEXT("No missing clue remains after both finds"), UpdateClue(40.0));
+		// The second site always produces the same seal, whichever came first.
+		for (int32 Last : {0, 1})
+		{
+			Controller->DiscoveryIndex = Last;
+			Controller->DiscoveryTarget = PlayerPawn;
+			Controller->Discovery = EDiscovery::Read;
+			Controller->RevealClue(*Companion, *PlayerPawn);
+			if (auto* Complete = Controller->DiscoverySeal.Get())
+			{
+				TestTrue(TEXT("Both clues add the coin rim and wings"), Complete->GetInstanceCount() > 36);
+				FTransform Folded, Open;
+				const int32 Wing = Complete->GetInstanceCount() - 4;
+				const bool bFolded = Complete->GetInstanceTransform(Wing, Folded);
+				Controller->AnimateClue(1.25);
+				TestTrue(TEXT("Raven spreads its wings during the reaction"), bFolded &&
+					Complete->GetInstanceTransform(Wing, Open) && Open.GetLocation().Y > Folded.GetLocation().Y + 12.);
+			}
+			else AddError(TEXT("Missing two-clue reward"));
+			Controller->RestoreDiscoveryCheckpoint(TEXT("?AesirRavenWall=1?AesirRavenChest=1"));
+			TestTrue(TEXT("Retry restores discoveries without replaying the seal"),
+				!Controller->DiscoverySeal.IsValid() && Controller->GetDiscoveryCount() == 2);
+		}
 		// Recreate the actual authored wall without depending on the Main map.
 		Controller->RestoreDiscoveryCheckpoint(FString());
 		auto* Wall = World->SpawnActor<ADecalActor>(FVector(3377, 24, 2719), FRotator::ZeroRotator, Spawn);
