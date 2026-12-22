@@ -14,6 +14,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Camera/CameraActor.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "AI/Companion/AesirCompanionAIController.h"
@@ -21,6 +22,7 @@
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Characters/Enemy/AesirFengMaoGuard.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/Button.h"
@@ -34,6 +36,9 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirBossArenaPlatform.h"
+#include "NiagaraComponent.h"
+#include "Framework/Flow/AesirBossReveal.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirCampfireStart.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
@@ -123,6 +128,7 @@ private:
 		CliffWalking,
 		Cliff,
 		BossIntro,
+		FallProbe,
 		Result,
 		Travel,
 		RetryLesson,
@@ -765,6 +771,44 @@ private:
 		return true;
 	}
 
+	bool ProbeGuide(APlayerController* PC)
+	{
+		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
+		if (!AI || AI->GetDiscoveryCount() != 1) return Finish(TEXT("Guide requires a single previous discovery."));
+		const double Now = World->GetTimeSeconds();
+		LastWalkProgressAt = FPlatformTime::Seconds();
+		if (GuideWaitAt < 0.)
+		{
+			Player->GetCharacterMovement()->StopMovementImmediately();
+			GuideWaitAt = Now;
+		}
+		if (GuidePressedAt < 0.)
+		{
+			if (Now - GuideWaitAt > 16.) return Finish(TEXT("No second clue invitation during rest."));
+			if (!AI->CanInspectDiscovery()) return true;
+			if (GuideReadyAt < 0.)
+			{
+				GuideReadyAt = Now;
+			}
+			if (Now - GuideReadyAt < .8) return true;
+			FScreenshotRequest::RequestScreenshot(TEXT("GuideOffer"), true, false);
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Pressed, 0));
+			GuidePressedAt = Now;
+			return true;
+		}
+		if (!bReleasedGuide)
+		{
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::F, IE_Released, 0));
+			bReleasedGuide = true;
+		}
+		if (Now - GuidePressedAt < 1.5) return true;
+		if (!AI->IsGuidingToClue()) return Finish(TEXT("Alice did not accept the guide request."));
+		bGuideAccepted = true;
+		FScreenshotRequest::RequestScreenshot(TEXT("GuideStart"), true, false);
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GUIDE_ACCEPTED: progress=1"));
+		return true;
+	}
+
 	bool CheckDiscovery(APlayerController* PC)
 	{
 		auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
@@ -1003,6 +1047,32 @@ private:
 		return true;
 	}
 
+	bool FightRoadGuard(APlayerController* PC)
+	{
+		auto* Hero = CastChecked<AAesirPlayerCharacter>(Player.Get());
+		auto* Guard = RoadGuard.Get();
+		if (Guard && !Guard->IsDead())
+		{
+			if (World->GetTimeSeconds() - RoadFightAt > 20.)
+				return Finish(TEXT("A road guard failed to close or could not be defeated."));
+			const FVector Delta = Guard->GetActorLocation() - Hero->GetActorLocation();
+			PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(),
+				FRotator(-8., Delta.Rotation().Yaw, 0.), World->GetDeltaSeconds(), 8.f));
+			if (Delta.Size2D() < 195. && World->GetTimeSeconds() >= NextSwing)
+			{
+				if (Delta.Size2D() > 135.) Hero->AddMovementInput(Delta.GetSafeNormal2D());
+				Hero->DoLightAttack();
+				NextSwing = World->GetTimeSeconds() + .42;
+			}
+			return true;
+		}
+		if (!Guard) return Finish(TEXT("A road guard unloaded mid-fight."));
+		RoadGuard.Reset();
+		UE_LOG(LogAesirWarden, Display, TEXT("ROAD_GUARD_DEFEATED count=%d hp=%.0f"), ++RoadKills, Hero->GetGASHealth());
+		if (!PlanWalk(CliffFloor, false)) return Finish(TEXT("Cannot resume walk after guard."));
+		return true;
+	}
+
 	bool FightGuard(APlayerController* PC)
 	{
 		const double Now = World->GetTimeSeconds();
@@ -1022,6 +1092,24 @@ private:
 			HeroStartingHP = HeroHP->GetCurrentHealth();
 			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_START enemy=%.1f player=%.1f"), GuardStartingHP, HeroStartingHP);
 		}
+		// Observe the actual slot montages on the live guard before returning fire.
+		if (bGuardComboProbe && GuardStep < 5)
+		{
+			static const FName Sequence[] = { TEXT("AM_FengMao_Primary_A"), TEXT("AM_FengMao_Primary_B"),
+				TEXT("AM_FengMao_Primary_C"), TEXT("AM_FengMao_Primary_D"), TEXT("AM_FengMao_Ultimate_V2") };
+			const auto* Anim = Enemy->GetMesh()->GetAnimInstance();
+			const auto* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
+			if (!Montage) return true;
+			if (GuardStep > 0 && Montage->GetFName() == Sequence[GuardStep - 1]) return true;
+			if (Montage->GetFName() != Sequence[GuardStep] ||
+				!FMath::IsNearlyEqual(Montage->RateScale * Anim->Montage_GetPlayRate(Montage), .5f))
+				return Finish(TEXT("Unexpected Feng Mao attack order or speed."));
+			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_COMBO_STEP %s half-speed hp=%.1f"), *Montage->GetName(), HeroHP->GetCurrentHealth());
+			++GuardStep;
+			if (GuardStep == 5) UltimateStartHP = HeroHP->GetCurrentHealth();
+			return true;
+		}
+		if (bGuardComboProbe && HeroHP->GetCurrentHealth() >= UltimateStartHP) return true;
 		// Wait for a real incoming hit. Attack only through normal player inputs.
 		if (HeroHP->GetCurrentHealth() >= HeroStartingHP)
 		{
@@ -1064,7 +1152,7 @@ private:
 		{
 			return Finish(TEXT("Follow walk timed out or used incompatible checkpoint options."));
 		}
-		if (Now - StartedAt > (bWalkRoute ? 205.0 : 95.0) + (bCheckpoints ? 240.0 : 0.0))
+		if (Now - StartedAt > ((bWalkRoute || bRoadProbe) ? 275.0 : 95.0) + (bCheckpoints ? 240.0 : 0.0))
 		{
 			return Finish(TEXT("Timed out waiting for the authored route."));
 		}
@@ -1074,6 +1162,55 @@ private:
 		}
 		if (!World.IsValid()) { return Finish(TEXT("The Main world was lost outside result travel.")); }
 		if (Stage == EStage::Result) { return ClickResult(); }
+		if (Stage == EStage::FallProbe)
+		{
+			auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+			auto* PC = Cast<AAesirCombatPrototypePlayerController>(World->GetFirstPlayerController());
+			const double Age = World->GetTimeSeconds() - FallStarted;
+			if (!Mode || !PC || Age > 9.) return Finish(TEXT("Lost unpaired victory sequence."));
+			if (!bQueuedDeath)
+			{
+				if (Age < 2.)
+				{
+					if (!bCapturedArena && Age >= .65)
+					{
+						int32 Fires = 0;
+						for (TActorIterator<AAesirBossArenaPlatform> It(World.Get()); It; ++It)
+							for (const auto* Hearth : TInlineComponentArray<UNiagaraComponent*>(*It))
+								if (Hearth->IsActive() && Hearth->GetAsset()) ++Fires;
+						if (Fires != 4) return Finish(TEXT("Expected all four arena fires on arrival."));
+						UE_LOG(LogAesirWarden, Display, TEXT("ARENA_HEARTHS_READY: active=%d"), Fires);
+						FScreenshotRequest::RequestScreenshot(TEXT("ArenaArrival"), false, false);
+						bCapturedArena = true;
+					}
+					return true;
+				}
+				// Simulate a fatal hit without a heavy execution after a real arena handoff.
+				auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss.Get());
+				if (!ASC) return Finish(TEXT("Missing Boss ability system."));
+				bQueuedDeath = true;
+				ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.f);
+				return true;
+			}
+			const auto* Widget = PC->GetCombatResultWidget();
+			if (Mode->IsPresentingExecution()) return Finish(TEXT("Unexpected paired execution."));
+			if (Mode->IsPresentingVictory())
+			{
+				if (Widget && Widget->IsInViewport()) return Finish(TEXT("Result obscured victory shot."));
+				if (Mode->IsPresentingAlice()) bSawPortrait = true;
+				else if (Age >= 2.95 && !bSawFall)
+				{
+					bSawFall = true;
+					FScreenshotRequest::RequestScreenshot(TEXT("UnpairedFall"), false, false);
+				}
+				return true;
+			}
+			if (!Widget || !Widget->IsInViewport()) return true;
+			if (!bSawFall || !bSawPortrait || Widget->GetDisplayedResult() != EAesirMatchResult::Victory)
+				return Finish(TEXT("Missing fall, Alice reaction or victory result."));
+			UE_LOG(LogAesirWarden, Display, TEXT("UNPAIRED_VICTORY_PASS: fall=1 alice=1 victory=1"));
+			return Finish();
+		}
 		if (!Flow.IsValid())
 		{
 			for (TActorIterator<AAesirCampfireStart> It(World.Get()); It; ++It) { Flow = *It; break; }
@@ -1227,11 +1364,39 @@ private:
 				{
 					return Finish(TEXT("BossIntro did not hold player input and Boss combat."));
 				}
+				if (const auto* Camera = Cast<ACameraActor>(Controller->GetViewTarget());
+					Camera && Player->GetCharacterMovement()->IsFalling())
+				{
+					const double Drop = EdgeHeight - Player->GetActorLocation().Z;
+					if (!bOverhead && Drop > 380. && Camera->GetActorRotation().Pitch < -70. &&
+						Camera->GetActorLocation().Z > EdgeHeight + 180.)
+					{
+						bOverhead = true;
+						if (FParse::Param(FCommandLine::Get(), TEXT("AesirDropCapture")))
+							FScreenshotRequest::RequestScreenshot(TEXT("CliffOverhead"), true, false);
+					}
+					if (Drop > 650. && Controller->PlayerCameraManager && Controller->PlayerCameraManager->FadeAmount > .8f)
+						bDarkened = true;
+				}
+				if (!bCapturedStrike && bDiscoverySmoke)
+				{
+					auto* Enemy = Cast<ACharacter>(Boss.Get());
+					auto* Anim = Enemy && Enemy->GetMesh() ? Enemy->GetMesh()->GetAnimInstance() : nullptr;
+					auto* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
+					// Allow the strike emitters a few frames to become visible.
+					if (Montage && Anim->Montage_GetPosition(Montage) >= Montage->GetPlayLength() * (AesirBossReveal::Strike + .014f))
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("BossRevealStrike"), false, false);
+						bCapturedStrike = true;
+					}
+				}
 				++IntroTicks;
 				return true;
 			}
 			const UAesirHealthComponent* Health = Boss.IsValid() ? Boss->FindComponentByClass<UAesirHealthComponent>() : nullptr;
 			const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+			if (!bOverhead || !bDarkened)
+				return Finish(TEXT("Cliff descent did not frame the abyss and fade before transfer."));
 			if (Phase != EAesirLevelFlowState::BossCombat || IntroTicks < 2 || !bObservedDescent ||
 				Controller->IsMoveInputIgnored() || !Tutorial.IsValid() || !Tutorial->IsComplete() ||
 				!Boss.IsValid() || !Mode || Mode->GetMatchBoss() != Boss.Get() ||
@@ -1247,6 +1412,12 @@ private:
 				if (!AI || !AI->GetDiscoveryHint().IsEmpty() || AI->CanInspectDiscovery())
 					return Finish(TEXT("Investigation survived arena entry."));
 			}
+			if (!bCheckpoints && FParse::Param(FCommandLine::Get(), TEXT("AesirFallProbe")))
+			{
+				FallStarted = World->GetTimeSeconds();
+				Stage = EStage::FallProbe;
+				return true;
+			}
 			return bCheckpoints ? CheckArena() : Finish();
 		}
 		if (Stage == EStage::Cliff && Phase == EAesirLevelFlowState::BossIntro)
@@ -1255,6 +1426,8 @@ private:
 			{
 				return Finish(TEXT("The route entered BossIntro before the character was observed descending."));
 			}
+			if (!Boss.IsValid() || Boss->IsHidden()) return Finish(TEXT("Boss missing at the reveal."));
+			EdgeHeight = Player->GetActorLocation().Z;
 			Stage = EStage::BossIntro;
 			UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_INTRO: physical cliff descent reached BossIntro."));
 			return true;
@@ -1328,6 +1501,9 @@ private:
 
 		case EStage::TutorialWalking:
 		{
+			if (bGuideProbe && DiscoveryStop == 1 && !bGuideAccepted &&
+				FVector::Dist2D(Player->GetActorLocation(), DiscoveryStops[1]) < 1180.)
+				return ProbeGuide(Controller);
 			if (DiscoveryStarted >= 0.0) return CheckDiscovery(Controller);
 			if (bPresenceSmoke && RouteCaptureAt < 0.0)
 			{
@@ -1397,7 +1573,7 @@ private:
 				}
 				UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_TUTORIAL: lesson completed via %s."),
 					bSkipPressed ? TEXT("practice restart and skip") : TEXT("opponent defeat"));
-				if (bWalkRoute)
+				if (bWalkRoute || bRoadProbe)
 				{
 					if (!PlanWalk(CliffFloor, false)) { return Finish(TEXT("Could not start the continuous walk to the cliff.")); }
 					Stage = EStage::CliffWalking;
@@ -1407,6 +1583,12 @@ private:
 				Stage = EStage::CliffStreaming;
 				return true;
 			}
+			if (!bGuardProbe && bTutorialDamageApplied && Tutorial->GetChallengeOpponent())
+			{
+				Tutorial->GetChallengeOpponent()->GetAbilitySystemComponent()->SetNumericAttributeBase(
+					UAesirAttributeSet::GetHealthAttribute(), 0.f);
+				return true;
+			}
 			if (bGuardProbe && bGuardReleased && !Tutorial->IsGuardChallengeQueued()) return FightGuard(Controller);
 			if (bGuardProbe && Tutorial->IsActive())
 			{
@@ -1414,7 +1596,8 @@ private:
 				if (GuardQueuedAt < 0.0)
 				{
 					GuardQueuedAt = World->GetTimeSeconds();
-					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Pressed, 0));
+					if (!Tutorial->IsGuardChallengeQueued())
+						Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Pressed, 0));
 					return true;
 				}
 				if (!bGuardReleased)
@@ -1441,6 +1624,32 @@ private:
 				return Finish(TEXT("Holding the default skip key did not open the exit."));
 			}
 			if (!Tutorial->IsActive() || bTutorialDamageApplied) { return true; }
+			if (FParse::Param(FCommandLine::Get(), TEXT("AesirDropCapture")) && GuideStep < 7)
+			{
+				const double GuideTime = World->GetTimeSeconds();
+				if (GuideStep == 0) { NextGuideStep = GuideTime + .65; ++GuideStep; }
+				if (GuideTime < NextGuideStep) return true;
+				if (GuideStep == 1 || GuideStep == 4)
+				{
+					FScreenshotRequest::RequestScreenshot(GuideStep == 1 ? TEXT("SkillsAuto") : TEXT("SkillsHidden"), true, false);
+					NextGuideStep = GuideTime + .12;
+				}
+				else
+				{
+					const bool bPressed = GuideStep == 2 || GuideStep == 5;
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::P, bPressed ? IE_Pressed : IE_Released, 0));
+					NextGuideStep = GuideTime + (bPressed ? .1 : .45);
+				}
+				++GuideStep;
+				return true;
+			}
+			if (GuideStep == 7)
+			{
+				if (World->GetTimeSeconds() < NextGuideStep) return true;
+				FScreenshotRequest::RequestScreenshot(TEXT("SkillsReopened"), true, false);
+				++GuideStep;
+				return true;
+			}
 			if (bCheckpoints && !bRetriedLesson) { return DefeatPlayer(); }
 			for (TActorIterator<AActor> It(World.Get()); It; ++It)
 			{
@@ -1519,12 +1728,26 @@ private:
 
 		case EStage::CliffWalking:
 		{
+			if (Boss.IsValid() && !Boss->IsHidden()) return Finish(TEXT("Boss visible on the exploration route."));
+			if (!RoadGuard.IsExplicitlyNull()) return FightRoadGuard(Controller);
+			for (TActorIterator<AAesirFengMaoGuard> It(World.Get()); It; ++It)
+			{
+				if (It->IsDead() || It->GetDistanceTo(Player.Get()) > 410.f) continue;
+				if (!It->IsReady()) return Finish(TEXT("Road guard has no active behavior tree or attacks."));
+				RoadGuard = *It;
+				RoadFightAt = World->GetTimeSeconds();
+				Player->GetCharacterMovement()->StopMovementImmediately();
+				UE_LOG(LogAesirWarden, Display, TEXT("ROAD_GUARD_ENGAGE location=%s"), *It->GetActorLocation().ToCompactString());
+				FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("RoadGuard%d"), RoadKills + 1), true, false);
+				return true;
+			}
 			bool bHold = false;
 			if (bPresenceSmoke && !CheckFollow(bHold)) return false;
 			const EWalkStatus Status = FollowWalk();
 			if (Status == EWalkStatus::Stalled) { return Finish(TEXT("The player stalled during the walk to the cliff.")); }
 			if (Status == EWalkStatus::Arrived)
 			{
+				if (bRoadProbe && RoadKills != 3) return Finish(TEXT("Expected three Feng Mao encounters before the cliff."));
 				Controller->SetControlRotation(FRotator(0.0, 90.0, 0.0));
 				Stage = EStage::Cliff;
 			}
@@ -1592,7 +1815,10 @@ private:
 	double CampProbeStart = -1.0;
 	double CampReady = -1.0;
 	double CampPressed = -1.0;
-	const bool bDiscoverySmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	const bool bGuideProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuideProbe"));
+	const bool bDiscoverySmoke = bGuideProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	double GuideWaitAt = -1., GuideReadyAt = -1., GuidePressedAt = -1.;
+	bool bReleasedGuide = false, bGuideAccepted = false;
 	const bool bCheckDiscoveryInterruption = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoveryInterrupt"));
 	bool bInterruptionDone = false;
 	double InterruptionStart = -1.0;
@@ -1633,6 +1859,10 @@ private:
 	bool bSentFollow = false;
 	double WaitStartedAt = -1.0;
 	FVector WaitPosition = FVector::ZeroVector;
+	const bool bRoadProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirRoadProbe"));
+	TWeakObjectPtr<AAesirFengMaoGuard> RoadGuard;
+	double RoadFightAt = 0.;
+	int32 RoadKills = 0;
 	const bool bWalkRoute;
 	FVector PreviousPlayer = FVector::ZeroVector;
 	FVector PreviousAlice = FVector::ZeroVector;
@@ -1653,17 +1883,28 @@ private:
 	double ScreenshotAt = 0.0;
 	double ClickedAt = 0.0;
 	bool bRetriedLesson = false;
+	int32 GuideStep = 0;
+	double NextGuideStep = 0.;
 	bool bPracticeCaptured = false;
 	bool bRehearsePressed = false;
 	bool bSkipPressed = false;
-	const bool bGuardProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuardProbe"));
+	const bool bGuardComboProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuardComboProbe"));
+	const bool bGuardProbe = bGuardComboProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirGuardProbe"));
+	int32 GuardStep = 0;
+	float UltimateStartHP = 0.f;
 	double GuardQueuedAt = -1.0, GuardHitAt = -1.0, NextSwing = 0.0;
 	float GuardStartingHP = -1.f, HeroStartingHP = -1.f;
 	int32 GuardSwings = 0;
 	bool bGuardReleased = false, bHitGuard = false, bCapturedApproach = false;
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
+	double EdgeHeight = 0.;
+	bool bOverhead = false;
+	bool bDarkened = false;
 	int32 IntroTicks = 0;
+	double FallStarted = -1.;
+	bool bSawFall = false, bSawPortrait = false, bQueuedDeath = false, bCapturedArena = false;
+	bool bCapturedStrike = false;
 	float TutorialHealthBeforeHit = 0.0f;
 	double LessonCompletedAt = -1.0;
 	bool bTutorialHitApplied = false;

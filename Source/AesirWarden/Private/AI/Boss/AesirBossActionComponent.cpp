@@ -5,6 +5,7 @@
 #include "Engine/GameInstance.h"
 #include "AI/Boss/AesirBossTelemetryTypes.h"
 #include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "Abilities/AesirAttributeSet.h"
 #include "Abilities/Boss/AesirBossAttackTiming.h"
@@ -308,6 +309,12 @@ EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 
 		if (EnemyAvatar->IsStunned())
 			return EAesirBossActionResult::Stunned;
+
+		// Use the same gate for the policy mask and actual execution.
+		// This overlaps the montage tail rather than adding time after it.
+		if (const auto* Poise = EnemyAvatar->FindComponentByClass<UAesirPoiseComponent>();
+			Poise && Poise->IsInCounterRecovery())
+			return EAesirBossActionResult::Busy;
 
 		if (EnemyAvatar->IsAttacking() ||
 			EnemyAvatar->IsDodging() ||

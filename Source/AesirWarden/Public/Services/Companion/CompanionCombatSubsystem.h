@@ -10,6 +10,13 @@
 #include "TimerManager.h"
 #include "CompanionCombatSubsystem.generated.h"
 
+class APawn;
+class UAesirCombatComponent;
+class UAnimInstance;
+class UAnimMontage;
+struct FBranchingPointNotifyPayload;
+enum class EAesirAttackType : uint8;
+enum class EAesirGuardInteraction : uint8;
 class AAesirCompanionCharacter;
 class UAbilitySystemComponent;
 struct FOnAttributeChangeData;
@@ -58,6 +65,8 @@ public:
 	void TogglePoiseBurst();
 	bool CanShowPoiseBurst() const;
 	FText GetPoiseBurstStatus() const;
+	float AutonomousArrowScale(double Now) const;
+	bool YieldToPlayerExecution(AActor* Target);
 	void TryAutonomousBasicAttack(UAesirCompanionCombatComponent* Executor);
 
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Companion Combat")
@@ -72,6 +81,8 @@ public:
 private:
 	friend class FCompanionCombatTransportTest;
 	friend class FCompanionTeamworkTest;
+	friend class FCompanionExplorationExecutionTest;
+	friend class FCompanionLinkCueTest;
 	friend class FCompanionChatInputTest;
 	friend class UCompanionChatSubsystem;
 
@@ -128,6 +139,17 @@ private:
 	void CloseLocal();
 	void HandleWorldBeginTearDown(UWorld* World);
 	void ReportFailure(const FString& Error);
+	void ObserveArcherShot(const CompanionCombat::FDirective& Directive, const FString& Result, const FString& Reason);
+	UFUNCTION()
+	void ObserveArcherHealth(float Health, float Maximum, float Delta);
+	void EvadeAfterHit();
+	FDelegateHandle ArcherExecutionHandle;
+	FTimerHandle EvadeTimer;
+	FString SecondShotId;
+	double FollowShotUntil = 0.0;
+	double NextStepAt = 0.0;
+	double NextEvadeAt = 0.0;
+	bool bShiftAfterVolley = false;
 	void DeferAutonomousBasicAttack();
 	void DisarmPoiseBurst();
 	void UpdatePoiseBurstStandby();
@@ -147,6 +169,37 @@ private:
 	FText PoiseBurstStatus;
 	bool bPoiseBurstArmed = false;
 	double NextAutonomousAttackAt = 0.0;
+	void BindBattleSupport(AActor* Boss);
+	void UnbindBattleSupport();
+	void HandleBossTell(EAesirAttackType Type, EAesirGuardInteraction Guard);
+	void EndBossTell();
+	bool IsThreatToPlayer(EAesirAttackType Type, const APawn& Player) const;
+	bool HasPlayerOrder() const;
+	void RespondToTell();
+	void EndRescueShot(bool bReleased = false);
+	void OnRescueBlendOut(UAnimMontage* Shot, bool bInterrupted, int32 ShotId);
+	UFUNCTION()
+	void OnRescueRelease(FName Name, const FBranchingPointNotifyPayload& Payload);
+	void ObserveArrowHit(const FString& Id, AActor* Target);
+	float PrimeTeamMark(const FString& Id, double Now);
+	void ResolveTeamHit(bool bArrowFirst);
+	void ClearTeamMark();
+	TWeakObjectPtr<UAesirCombatComponent> EncounterWeapon;
+	FDelegateHandle TellStartedHandle;
+	FDelegateHandle TellEndedHandle;
+	FDelegateHandle ArrowHitHandle;
+	FTimerHandle TellTimer;
+	FTimerHandle TeamHitTimer;
+	TWeakObjectPtr<UAnimInstance> RescueAnim;
+	TWeakObjectPtr<UAnimMontage> RescueShot;
+	int32 RescueInstance = INDEX_NONE;
+	double NextTacticalLineAt = 0.;
+	double PlayerPressureUntil = -1.;
+	double ExecutionHoldUntil = -1.;
+	double RecentArrowUntil = -1.;
+	bool CanLinkRecentArrow(double Now) const;
+	double MarkUntil = -1.;
+	FString TeamDirectiveId;
 	void ObserveBossDamage(const FOnAttributeChangeData& Data);
 	bool HasTeamStrikeWindow(double Now) const;
 	bool CanRescue(float Health, float MaxHealth) const;

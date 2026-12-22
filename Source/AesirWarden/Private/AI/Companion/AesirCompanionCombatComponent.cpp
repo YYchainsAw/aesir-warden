@@ -12,6 +12,8 @@
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Services/Companion/CompanionCombatSubsystem.h"
+#include "Engine/GameInstance.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "Combat/AesirCombatStateComponent.h"
@@ -24,6 +26,7 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/RootMotionSource.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "HAL/PlatformTime.h"
 #include "Kismet/GameplayStatics.h"
@@ -36,6 +39,8 @@ namespace
 {
 constexpr int32 MaxDirectiveRecords = 4096;
 constexpr double LocalExecutionWindowSeconds = 5.0;
+// Local bow positioning only. Preserve the service's range contract for remote directives.
+constexpr float ArcherRange = 780.f;
 constexpr float FiringPositionAcceptanceRadius = 35.0f;
 constexpr double PoiseBurstPositionReplanInterval = 0.75;
 constexpr TCHAR LocalPoiseBurstSource[] = TEXT("local_poise_burst");
@@ -253,7 +258,7 @@ void UAesirCompanionCombatComponent::ResetCombatContext(const FString& Reason, b
 	// Record that already-applied damage before cancelling/clearing the captured directive.
 	if (bApplyingDamage) { DeferredResetReason = Reason; return; }
 	TGuardValue<bool> Guard(bResetting, true);
-	if (!bPreserveLocalDirective) { StopPoiseBurstPosition(); }
+	if (!bPreserveLocalDirective) { StopArcherStep(); StopPoiseBurstPosition(); }
 	CancellationReason = Reason;
 	StopApproach();
 	if (ActiveAbility.IsValid())
@@ -480,6 +485,108 @@ void UAesirCompanionCombatComponent::StopPoiseBurstPosition()
 	}
 }
 
+static bool IsArrowProtected(const UAesirHealthComponent& Health, const UAbilitySystemComponent& ASC)
+{
+	return Health.IsInvulnerable() || ASC.HasMatchingGameplayTag(AesirGameplayTags::State_Dead) ||
+		ASC.HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable) ||
+		ASC.HasMatchingGameplayTag(AesirGameplayTags::State_Dodging);
+}
+
+bool UAesirCompanionCombatComponent::ShouldHoldArrow(AActor* Target)
+{
+	const auto* Health = IsValid(Target) ? Target->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+	const auto* ASC = Health ? UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target) : nullptr;
+	return !Health || Health->IsDead() || !ASC || IsArrowProtected(*Health, *ASC);
+}
+
+bool UAesirCompanionCombatComponent::CanFollowUp(const AActor* Target) const
+{
+	const AActor* Alice = GetOwner();
+	return Alice && IsValid(Target) && !PendingDirective.IsSet() && GetWorld() &&
+		FVector::DistSquared(Alice->GetActorLocation(), Target->GetActorLocation()) <= FMath::Square(ArcherRange) &&
+		HasClearCombatSight(*GetWorld(), *Alice, Alice->GetActorLocation(), *Target);
+}
+
+bool UAesirCompanionCombatComponent::StartArcherStep(AActor* Target, bool bEvade)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetOwner());
+	UWorld* World = GetWorld();
+	auto* Movement = Alice ? Alice->GetCharacterMovement() : nullptr;
+	auto* Health = Alice ? Alice->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+	if (!World || World->bIsTearingDown || !Movement || !Movement->IsMovingOnGround() ||
+		!Alice->HasAuthority() || !Health || Health->IsDead() || !IsValid(Target) || StepSource ||
+		PendingDirective.IsSet() || IsMovingToPoiseBurstPosition() || bResetting ||
+		(GetASC() && GetASC()->HasMatchingGameplayTag(AesirGameplayTags::State_Stunned))) return false;
+
+	auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
+	const FVector Feet = Alice->GetNavAgentLocation();
+	const auto* Data = Nav ? Nav->GetNavDataForProps(Alice->GetNavAgentPropertiesRef(), Feet) : nullptr;
+	if (!Data) return false;
+	const FVector Start = Alice->GetActorLocation();
+	const FVector Forward = (Target->GetActorLocation() - Start).GetSafeNormal2D();
+	if (Forward.IsNearlyZero()) return false;
+	const FVector Right = FVector::CrossProduct(FVector::UpVector, Forward);
+	const auto* Capsule = Alice->GetCapsuleComponent();
+	const auto Shape = FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(), Capsule->GetScaledCapsuleHalfHeight() - 4.f);
+	const FCollisionQueryParams Params(SCENE_QUERY_STAT(AliceFootwork), false, Alice);
+	const bool bRetreat = bEvade || FVector::Dist2D(Start, Target->GetActorLocation()) < 340.;
+	const double Side = bStepRight ? 1. : -1.;
+	// Reject walls, drops, occupied lanes and paths that would require a detour.
+	for (double Sign : { Side, -Side, 0. })
+	{
+		const FVector Offset = Right * Sign * (bRetreat ? 125. : 160.) - Forward * (bRetreat ? 155. : 0.);
+		if (Offset.IsNearlyZero()) continue;
+		FNavLocation End;
+		FVector Obstruction;
+		if (!Nav->ProjectPointToNavigation(Feet + Offset, End, FVector(32, 32, 55), Data) ||
+			FMath::Abs(End.Location.Z - Feet.Z) > 38. ||
+			UNavigationSystemV1::NavigationRaycast(World, Feet, End.Location, Obstruction, nullptr, Cast<AAIController>(Alice->GetController())))
+			continue;
+		const FVector Delta = (End.Location - Feet).GetSafeNormal2D() * FVector::Dist2D(End.Location, Feet);
+		if (Delta.SizeSquared() < FMath::Square(100.) ||
+			World->SweepTestByChannel(Start, Start + Delta, FQuat::Identity, ECC_Pawn, Shape, Params) ||
+			(!bEvade && !HasClearCombatSight(*World, *Alice, Start + Delta, *Target))) continue;
+
+		// CharacterMovement sweeps the capsule for the whole step. No teleport or immunity.
+		auto Source = MakeShared<FRootMotionSource_ConstantForce>();
+		Source->InstanceName = TEXT("AliceArcherStep");
+		Source->Priority = 450;
+		Source->AccumulateMode = ERootMotionAccumulateMode::Override;
+		Source->Duration = bEvade ? 0.34f : 0.46f;
+		Source->Force = Delta / Source->Duration;
+		Source->FinishVelocityParams.Mode = ERootMotionFinishVelocityMode::SetVelocity;
+		StepSource = Movement->ApplyRootMotionSource(Source);
+		if (!StepSource) return false;
+		StepTarget = Target;
+		bRestoreOrientToMovement = Movement->bOrientRotationToMovement;
+		Movement->bOrientRotationToMovement = false;
+		Alice->SetActorRotation(Forward.Rotation());
+		bStepRight = Sign < 0.;
+		Alice->PlayCombatStep(bRetreat ? TEXT("step.back") : Sign > 0. ? TEXT("step.right") : TEXT("step.left"), Source->Force.Size());
+		World->GetTimerManager().SetTimer(StepTimer, this, &ThisClass::StopArcherStep, Source->Duration, false);
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STEP: evade=%d retreat=%d planned_cm=%.0f"), bEvade, bRetreat, Delta.Size());
+		return true;
+	}
+	return false;
+}
+
+void UAesirCompanionCombatComponent::StopArcherStep()
+{
+	if (!StepSource) return;
+	if (UWorld* World = GetWorld()) World->GetTimerManager().ClearTimer(StepTimer);
+	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetOwner()))
+	{
+		if (auto* Movement = Alice->GetCharacterMovement())
+		{
+			Movement->RemoveRootMotionSourceByID(StepSource);
+			Movement->bOrientRotationToMovement = bRestoreOrientToMovement;
+		}
+		Alice->StopCombatStep();
+	}
+	StepTarget.Reset();
+	StepSource = 0;
+}
+
 void UAesirCompanionCombatComponent::YieldAutonomousBasicAttack(bool bCancelActiveCast)
 {
 	if (PendingDirective.IsSet() && PendingDirective->bLocalAutonomousAttack && (bCancelActiveCast || !bAbilityStarted))
@@ -594,12 +701,12 @@ bool UAesirCompanionCombatComponent::ValidateOwnerAndTarget(const CompanionComba
 	const UAesirHealthComponent* TargetHealth = Target->FindComponentByClass<UAesirHealthComponent>();
 	UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target);
 	if (!TargetHealth || TargetHealth->IsDead() || !TargetASC || !TargetASC->HasAttributeSetForAttribute(UAesirAttributeSet::GetHealthAttribute())) { Failure = TEXT("TARGET_UNAVAILABLE"); return false; }
-	if (TargetHealth->IsInvulnerable()) { Failure = TEXT("TARGET_NOT_DAMAGEABLE"); return false; }
-	if (TargetASC->HasMatchingGameplayTag(AesirGameplayTags::State_Dead) || TargetASC->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable) || TargetASC->HasMatchingGameplayTag(AesirGameplayTags::State_Dodging)) { Failure = TEXT("TARGET_NOT_DAMAGEABLE"); return false; }
+	if (IsArrowProtected(*TargetHealth, *TargetASC)) { Failure = TEXT("TARGET_NOT_DAMAGEABLE"); return false; }
 	const UAesirCompanionCombatAbility* Ability = GetAbility(Directive.AbilityId);
 	if (!Ability) { Failure = TEXT("ABILITY_NOT_SUPPORTED"); return false; }
 	if (!bRequireReach) { return true; }
-	if (FVector::DistSquared(Companion->GetActorLocation(), Target->GetActorLocation()) > FMath::Square(Ability->GetRange())) { Failure = TEXT("TARGET_OUT_OF_RANGE"); return false; }
+	const float Range = Directive.bLocalAutonomousAttack ? ArcherRange : Ability->GetRange();
+	if (FVector::DistSquared(Companion->GetActorLocation(), Target->GetActorLocation()) > FMath::Square(Range)) { Failure = TEXT("TARGET_OUT_OF_RANGE"); return false; }
 	if (!HasClearCombatSight(*World, *Companion, Companion->GetActorLocation(), *Target))
 	{
 		Failure = TEXT("TARGET_OCCLUDED"); return false;
@@ -665,10 +772,17 @@ static CompanionCombat::FDirective MakeAliceBattleDirective(const AAesirCompanio
 	return Directive;
 }
 
-bool UAesirCompanionCombatComponent::TryInterruptForRescue(AActor* Target)
+bool UAesirCompanionCombatComponent::CanShootRescue(AActor* Target) const
 {
 	const auto* Alice = Cast<AAesirCompanionCharacter>(GetOwner());
 	if (!Alice || !IsValid(Target) || bResetting || PendingDirective.IsSet()) return false;
+	FString Failure;
+	return ValidateOwnerAndTarget(MakeAliceBattleDirective(*Alice, Target, TEXT("rescue"), true), Failure);
+}
+
+bool UAesirCompanionCombatComponent::TryInterruptForRescue(AActor* Target)
+{
+	if (!CanShootRescue(Target)) return false;
 	auto* Combat = Target->FindComponentByClass<UAesirCombatComponent>();
 	EAesirAttackType AttackType;
 	EAesirGuardInteraction Interaction;
@@ -676,11 +790,13 @@ bool UAesirCompanionCombatComponent::TryInterruptForRescue(AActor* Target)
 
 	// Use the same encounter, state, range and line-of-sight gates as the ranged
 	// burst. This passive interrupt neither casts nor spends the player's burst.
-	FString Failure;
-	if (!ValidateOwnerAndTarget(MakeAliceBattleDirective(*Alice, Target, TEXT("rescue"), true), Failure)) return false;
 	Combat->ApplyCounterStagger(1.15f);
 	if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
-		VFX->SpawnAliceExplosion(Target->GetActorLocation());
+	{
+		const FVector Contact = Target->GetActorLocation() + FVector(0, 0, 45);
+		VFX->SpawnAliceArrow(GetOwner(), Contact, true);
+		VFX->SpawnAliceExplosion(Contact);
+	}
 	if (ExplosionImpactSound)
 		UGameplayStatics::PlaySoundAtLocation(this, ExplosionImpactSound, Target->GetActorLocation(), 0.75f);
 	if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
@@ -734,6 +850,7 @@ bool UAesirCompanionCombatComponent::ExecuteDirective(const CompanionCombat::FDi
 		YieldAutonomousBasicAttack();
 	}
 	if (PendingDirective.IsSet()) { Report(Directive, TEXT("rejected"), TEXT("COMPANION_BUSY")); return false; }
+	StopArcherStep();
 	StopPoiseBurstPosition();
 	if (PendingDirective.IsSet() || !IsContextCurrent(Directive)) { return false; }
 	InitializeAbilities();
@@ -857,7 +974,7 @@ bool UAesirCompanionCombatComponent::BeginApproach(FString& Failure)
 	if (bAutonomous)
 	{
 		FVector Goal;
-		if (!Target || !FindFiringPosition(*Companion, *Target, Ability->GetRange(), Goal))
+		if (!Target || !FindFiringPosition(*Companion, *Target, ArcherRange, Goal))
 		{
 			Failure = TEXT("APPROACH_NO_FIRING_POSITION");
 			return false;
@@ -926,6 +1043,17 @@ bool UAesirCompanionCombatComponent::FindFiringPosition(const AAesirCompanionCha
 	const FVector TargetLocation = Target.GetActorLocation();
 	FVector NearSide = (Companion.GetActorLocation() - TargetLocation).GetSafeNormal2D();
 	if (NearSide.IsNearlyZero()) { NearSide = FVector::ForwardVector; }
+	// When following directly behind the player, take the open shoulder first.
+	// Preserve an existing flank and keep V standby on its shortest route.
+	if (HasPendingAutonomousBasicAttack())
+	{
+		if (const auto* Player = UGameplayStatics::GetPlayerPawn(World, 0))
+		{
+			const FVector PlayerSide = (Player->GetActorLocation() - TargetLocation).GetSafeNormal2D();
+			if (FVector::DotProduct(PlayerSide, NearSide) > 0.78)
+				NearSide = PlayerSide.RotateAngleAxis(-42.0, FVector::UpVector);
+		}
+	}
 	const FVector CapsuleOffset(0.0, 0.0, Companion.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.0);
 	// Leave room for the path follower's arrival tolerance and minor changes in target position.
 	const float MaxShotDistance = Range - FiringPositionAcceptanceRadius - 25.0f;
@@ -983,6 +1111,12 @@ void UAesirCompanionCombatComponent::UpdateApproach()
 	}
 	if (ValidateOwnerAndTarget(PendingDirective.GetValue(), Failure))
 	{
+		// Don't stop on the edge of bow range while still crossing the player's lane.
+		// Leave enough room for a moving target between the two releases.
+		if (PendingDirective->bLocalAutonomousAttack &&
+			FVector::DistSquared2D(Pawn->GetActorLocation(), Following->GetCurrentTargetLocation()) > FMath::Square(90.) &&
+			FVector::DistSquared2D(Pawn->GetActorLocation(), PendingDirective->LocalTarget->GetActorLocation()) > FMath::Square(ArcherRange * 0.78f))
+			return;
 		UE_LOG(LogAesirWarden, Display, TEXT("Companion combat approach reached: request=%s directive=%s"),
 			*PendingDirective->RequestId, *PendingDirective->DirectiveId);
 		StopApproach();
@@ -1112,14 +1246,13 @@ void UAesirCompanionCombatComponent::PlayAttackImpactFeedback(
 	}
 
 	const bool bExplosion = Ability.IsA<UAesirCompanionExplosionAbility>();
-	if (bExplosion)
-	{
-		if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
-		{
-			VFX->StopAliceWarmup(GetOwner());
-		}
-	}
 	const FVector Location = Target.GetActorLocation() + FVector(0.0f, 0.0f, 45.0f);
+	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetOwner())) Alice->AdvanceShot(bExplosion);
+	if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+	{
+		if (bExplosion) VFX->StopAliceWarmup(GetOwner());
+		VFX->SpawnAliceArrow(GetOwner(), Location, bExplosion);
+	}
 	USoundBase* Sound = bExplosion ? ExplosionImpactSound.Get() : BasicAttackImpactSound.Get();
 	if (IsValid(Sound))
 	{
@@ -1145,6 +1278,18 @@ bool UAesirCompanionCombatComponent::ApplyCapturedDamage(UAesirCompanionCombatAb
 	const TWeakObjectPtr<AActor> CapturedTarget = GetCombatTarget();
 	UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(CapturedTarget.Get());
 	if (!ASC || !TargetASC || Damage <= 0.0f) { Failure = TEXT("DAMAGE_UNAVAILABLE"); return false; }
+	if (PendingDirective->bLocalAutonomousAttack)
+	{
+		// Recheck on the montage release too: the sword may have pushed
+		// the boss into execution range while this arrow was being drawn.
+		auto* Support = UGameInstance::GetSubsystem<UCompanionCombatSubsystem>(GetWorld()->GetGameInstance());
+		if (Support && Support->YieldToPlayerExecution(CapturedTarget.Get()))
+		{
+			Failure = TEXT("PLAYER_EXECUTION_WINDOW");
+			return false;
+		}
+		Damage *= (Support ? Support->AutonomousArrowScale(GetWorld()->GetTimeSeconds()) : 1.f / 3.f);
+	}
 	const float Before = TargetASC->GetNumericAttribute(UAesirAttributeSet::GetHealthAttribute());
 	FGameplayEffectContextHandle Context = ASC->MakeEffectContext();
 	Context.AddSourceObject(GetOwner());
@@ -1164,6 +1309,8 @@ bool UAesirCompanionCombatComponent::ApplyCapturedDamage(UAesirCompanionCombatAb
 		if (AActor* Target = CapturedTarget.Get())
 		{
 			PlayAttackImpactFeedback(*Ability, *Target, Applied);
+			if (CapturedDirective.bLocalAutonomousAttack)
+				OnArrowLanded.Broadcast(CapturedDirective.DirectiveId, Target);
 		}
 	}
 	if (!DeferredResetReason.IsEmpty() || !DeferredDirectiveCancellationReason.IsEmpty())

@@ -167,6 +167,13 @@ void AAesirPlayerCharacter::TickBladeCamera(float DeltaSeconds)
 void AAesirPlayerCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& View)
 {
 	Super::CalcCamera(DeltaTime, View);
+	FrameMeleeCamera(DeltaTime, View);
+	if (GreetingBlend > 0.f && ChargeFocus <= 0.f)
+	{
+		const FRotator Offset = ((GreetingFocus - View.Location).Rotation() - View.Rotation).GetNormalized();
+		View.Rotation.Yaw += FMath::Clamp(Offset.Yaw, -42., 42.) * GreetingBlend;
+		View.Rotation.Pitch += FMath::Clamp(Offset.Pitch, -20., 20.) * GreetingBlend;
+	}
 	if (ChargeFocus <= 0.f && ReleasePull <= 0.f && StrikePulse <= 0.f) return;
 
 	FVector Blade;

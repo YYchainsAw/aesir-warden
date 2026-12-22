@@ -27,6 +27,13 @@ namespace AesirBossAttackTiming
 	inline constexpr float ComboCooldown = 7.0f;
 	inline constexpr float PhaseLockLead = 0.28f;
 
+	// Count actual HP hits in this clip, not notify windows. A missed or
+	// blocked opener should leave the first connecting return at full power.
+	inline float ContactDamageScale(int32 PreviousHits)
+	{
+		return PreviousHits <= 0 ? 1.f : (PreviousHits == 1 ? 0.5f : 0.35f);
+	}
+
 	inline bool ShouldEnterPhaseTwo(bool bObjective, float Health, float MaxHealth)
 	{
 		return bObjective && Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.5f;
@@ -47,6 +54,16 @@ namespace AesirBossAttackTiming
 		default:
 			return {};
 		}
+	}
+
+	// Phase two openers must finish the link decision before exposing the boss.
+	inline float OpeningDuration(EAesirBossAction Action, bool bPhaseTwo, bool bFollow, bool bLinkDeclined)
+	{
+		if (bFollow) return bPhaseTwo ? 1.9f : 0.f;
+		if (bPhaseTwo && !bLinkDeclined) return 0.f;
+		if (Action == EAesirBossAction::HeavyAttack || Action == EAesirBossAction::UnblockableAreaSkill)
+			return bPhaseTwo ? 1.75f : 1.55f;
+		return bPhaseTwo && Action == EAesirBossAction::LightAttack ? 1.45f : 0.f;
 	}
 
 	inline float LinkDelay(EAesirBossAction Opener)

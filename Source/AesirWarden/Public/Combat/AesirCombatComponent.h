@@ -136,6 +136,7 @@ private:
 	friend class FAesirRecoveryCancelGatingTest;
 	friend class FAesirGuardCounterTest;
 	friend class FAesirPerfectEvadeTest;
+	friend class FAesirEvadeFollowUpTest;
 	friend class FAesirExecutionTest;
 #endif
 
@@ -364,12 +365,16 @@ private:
 	FVector PreviousTraceEnd = FVector::ZeroVector;
 	EAesirAttackType CurrentAttackType = EAesirAttackType::None;
 	int32 CurrentComboIndex = INDEX_NONE;
+	int32 BossPlayerHitsThisMove = 0;
 	int32 CurrentAttackWindowIndex = INDEX_NONE;
 	EAesirAttackType BufferedAttackType = EAesirAttackType::None;
 	double BufferedAttackExpireTime = -1.0;
 	float BufferedOpenerEndPosition = -1.0f;
 	bool bAttackInputBuffered = false;
 	bool bFollowUpPendingTraceEnd = false;
+	bool bLandedPlayerHit = false;
+	double LateComboUntil = -1.0;
+	float RecoveryDelay() const;
 	bool bComboWindowOpen = false;
 	bool bHasCompletedAttackWindowThisStep = false;
 	double AttackWindowEndedTime = -1.0;

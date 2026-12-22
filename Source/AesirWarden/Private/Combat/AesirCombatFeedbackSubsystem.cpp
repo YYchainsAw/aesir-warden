@@ -582,7 +582,7 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 		if (IsPlayerActor(Event.Target.Get()))
 		{
 			OnCombatCallout.Broadcast(LOCTEXT("EvadeCounter", "完美闪避 · 轻击反击"),
-				FLinearColor(0.40f, 0.86f, 1.0f), 1.0f);
+				FLinearColor(0.40f, 0.86f, 1.0f), 1.25f);
 		}
 		break;
 
@@ -598,7 +598,7 @@ void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatI
 			OnCombatCallout.Broadcast(
 				bCanCounter ? LOCTEXT("GuardCounterHint", "精准格挡 · 轻击反击") : LOCTEXT("PerfectGuardCallout", "精准格挡"),
 				FLinearColor(1.0f, 0.84f, 0.28f, 1.0f),
-				bCanCounter ? 0.75f : 0.85f);
+				bCanCounter ? 1.f : 0.85f);
 		}
 		break;
 

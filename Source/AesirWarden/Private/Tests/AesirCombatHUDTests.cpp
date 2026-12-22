@@ -11,7 +11,10 @@
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
+#include "Tags/AesirGameplayTags.h"
 #include "Combat/AesirPoiseComponent.h"
+#include "Components/Border.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
 #include "Components/ProgressBar.h"
@@ -27,6 +30,7 @@
 #include "GameplayEffect.h"
 #include "Slate/SceneViewport.h"
 #include "UI/AesirCombatHUDWidget.h"
+#include "UI/SAesirSkillGuide.h"
 #include "UObject/UnrealType.h"
 #include "Widgets/SViewport.h"
 
@@ -181,6 +185,7 @@ private:
 	AAesirEnemyCharacter* Boss = nullptr;
 	AAesirPlayerCharacter* PreviousPlayer = nullptr;
 	float InitialCooldownRatio = 0.0f;
+	FText InitialOpening;
 	int32 Frames = 0;
 	int32 Stage = 0;
 };
@@ -288,6 +293,105 @@ bool FExerciseHUD::Update()
 		Test->TestFalse(TEXT("Possession change releases the former pawn's HUD delegate"), PreviousPlayer->GetAbilitySystemComponent()->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetHealthAttribute()).IsBoundToObject(HUD));
 		const int32 ObserverCount = ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetHealthAttribute()).RemoveAll(HUD);
 		Test->TestEqual(TEXT("The current pawn has one HUD health observer after remove/readd and rebind"), ObserverCount, 1);
+		return true;
+	}
+	if (Mode == TEXT("MessageStrip"))
+	{
+		auto* Strip = Widget<UBorder>(HUD, TEXT("HUDMessageStrip"));
+		auto* Discovery = Widget<UTextBlock>(HUD, TEXT("Txt_AliceDiscovery"));
+		auto* Callout = Widget<UTextBlock>(HUD, TEXT("Txt_CombatCallout"));
+		auto* Feedback = Fixture->World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
+		if (!Test->TestTrue(TEXT("Migrated HUD exposes the shared message surface"),
+			Strip && Discovery && Callout && Feedback)) return true;
+		if (Stage == 1)
+		{
+			HUD->AddToViewport();
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Reattachment reuses the same surface without stale feedback"),
+				HUD->GetWidgetFromName(TEXT("HUDMessageStrip")) == Strip && !Strip->IsVisible() && !Callout->IsVisible());
+			return true;
+		}
+		const auto* StripSlot = Cast<UCanvasPanelSlot>(Strip->Slot);
+		Test->TestTrue(TEXT("Feedback and exploration share one centered lane with bounded line length"),
+			StripSlot && StripSlot->GetAutoSize() && StripSlot->GetAlignment().X == 0.5 &&
+			Discovery->GetParent() && Discovery->GetParent() == Callout->GetParent() &&
+			Discovery->GetWrapTextAt() > 0.f && Discovery->GetWrapTextAt() <= 820.f &&
+			Callout->GetWrapTextAt() == Discovery->GetWrapTextAt());
+		Test->TestFalse(TEXT("An idle HUD has no empty message panel"), Strip->IsVisible());
+		Feedback->OnCombatCallout.Broadcast(FText::GetEmpty(), FLinearColor::White, 1.f);
+		Test->TestFalse(TEXT("Empty events cannot display an empty frame"), Strip->IsVisible());
+		Discovery->SetVisibility(ESlateVisibility::HitTestInvisible);
+		Strip->SetRenderOpacity(.2f);
+		const FText Message = FText::FromString(TEXT("精准格挡"));
+		Feedback->OnCombatCallout.Broadcast(Message, FLinearColor::White, 1.f);
+		HUD->RefreshHUDSources();
+		Test->TestTrue(TEXT("New combat feedback interrupts exploration without inheriting a fade"),
+			Strip->GetVisibility() == ESlateVisibility::HitTestInvisible && Strip->GetRenderOpacity() == 1.f &&
+			!Discovery->IsVisible() && Callout->IsVisible() && Callout->GetText().EqualTo(Message));
+		HUD->RemoveFromParent();
+		Stage = 1;
+		return false;
+	}
+	if (Mode == TEXT("CounterWindow"))
+	{
+		if (!Boss)
+		{
+			Boss = Fixture->CreateBoss();
+			if (!Test->TestNotNull(TEXT("Boss for counter timing"), Boss)) return true;
+			HUD->SetBossTarget(Boss, FText::FromString(TEXT("Warden")));
+		}
+		auto* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
+		auto* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
+		auto* Prompt = Widget<UTextBlock>(HUD, TEXT("Txt_BossTelegraph"));
+		auto* Callout = Widget<UTextBlock>(HUD, TEXT("Txt_CombatCallout"));
+		auto* Feedback = Fixture->World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
+		if (!Test->TestTrue(TEXT("The actual combat HUD exposes both feedback channels"),
+			Combat && Poise && Prompt && Feedback && Callout)) return true;
+
+		if (Stage == 0)
+		{
+			Test->TestTrue(TEXT("Opening is accepted"), Poise->OpenCounterWindow(1.55f));
+			HUD->RefreshHUDSources();
+			InitialOpening = Prompt->GetText();
+			Test->TestTrue(TEXT("Reaction countdown uses the warning row without replacing the name"),
+				Prompt->IsVisible() && InitialOpening.ToString().Contains(TEXT("削韧")) &&
+				InitialOpening.ToString().Contains(TEXT("秒")) && BossName->GetText().ToString() == TEXT("Warden"));
+			Stage = 1;
+			return false;
+		}
+		if (Stage == 1)
+		{
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Countdown advances with the world clock"),
+				Poise->GetCounterWindowRemaining() < 1.55f && !InitialOpening.EqualTo(Prompt->GetText()));
+			Combat->OnAttackTelegraphStarted.Broadcast(EAesirAttackType::UnblockableArea, EAesirGuardInteraction::Unblockable);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("An incoming strike preempts a still-open counter bonus"),
+				Prompt->IsVisible() && Prompt->GetText().ToString().Contains(TEXT("不可格挡")));
+			Combat->OnAttackTelegraphEnded.Broadcast();
+			Boss->GetAbilitySystemComponent()->AddLooseGameplayTag(AesirGameplayTags::State_Blocking);
+			HUD->RefreshHUDSources();
+			Test->TestFalse(TEXT("No attack invitation while the boss guards"), Prompt->IsVisible());
+			Boss->GetAbilitySystemComponent()->RemoveLooseGameplayTag(AesirGameplayTags::State_Blocking);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Remaining bonus is shown when unguarded"), Prompt->IsVisible());
+			Poise->ApplyPoiseDamage(10.f);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("A confirmed hit removes the bonus and countdown"),
+				!Prompt->IsVisible() && Poise->GetCounterWindowRemaining() == 0.f);
+			Feedback->OnCombatCallout.Broadcast(FText::FromString(TEXT("Guard")), FLinearColor::White, 1.f);
+			Feedback->OnCombatCallout.Broadcast(NSLOCTEXT("AesirCombatFeedback", "ExecutionReady", "重击命中 · 处决首领"),
+				FLinearColor::White, 1.f);
+			Test->TestTrue(TEXT("Execution notification never overwrites central guard feedback"),
+				Callout->IsVisible() && Callout->GetText().ToString() == TEXT("Guard"));
+			Poise->OpenCounterWindow(0.05f);
+			HUD->RefreshHUDSources();
+			Test->TestTrue(TEXT("Short windows are visible before expiry"), Prompt->IsVisible());
+			Stage = 2;
+			return false;
+		}
+		HUD->RefreshHUDSources();
+		Test->TestTrue(TEXT("Unspent window expires cleanly"), !Prompt->IsVisible() && !Poise->IsCounterWindowOpen());
 		return true;
 	}
 	if (Mode == TEXT("BossTarget"))
@@ -493,7 +597,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FAesirCombatHUDLiveDataTest, "Aesir.HUD.Live",
 
 void FAesirCombatHUDLiveDataTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
 {
-	for (const TCHAR* Mode : { TEXT("PlayerVitals"), TEXT("HiddenAndRebind"), TEXT("BossTarget"), TEXT("ConfiguredAbility") })
+	for (const TCHAR* Mode : { TEXT("PlayerVitals"), TEXT("HiddenAndRebind"), TEXT("BossTarget"), TEXT("CounterWindow"), TEXT("MessageStrip"), TEXT("ConfiguredAbility") })
 	{
 		OutBeautifiedNames.Add(Mode);
 		OutTestCommands.Add(Mode);
@@ -511,6 +615,39 @@ bool FAesirCombatHUDLiveDataTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	AddCommand(new FExerciseHUD(this, Fixture, Parameters));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirSkillGuideVisibilityTest, "Aesir.HUD.SkillGuide",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAesirSkillGuideVisibilityTest::RunTest(const FString& Parameters)
+{
+	FAesirSkillGuideVisibility Guide;
+	Guide.Update(1.f, true, false, false);
+	TestFalse(TEXT("Hidden before training"), Guide.IsOpen());
+	Guide.Update(.125f, true, true, false);
+	TestTrue(TEXT("Slides into view on the first lesson"), Guide.Progress > 0.f && Guide.Progress < 1.f);
+	Guide.Update(.125f, true, true, false);
+	Guide.Update(7.9f, true, true, false);
+	TestTrue(TEXT("Visible for eight seconds"), Guide.IsOpen());
+	Guide.Update(.2f, true, true, false);
+	TestTrue(TEXT("Slides out on expiry"), !Guide.IsOpen() && Guide.Progress > 0.f);
+	Guide.Update(.25f, true, false, false);
+	Guide.Update(.25f, true, true, false);
+	TestEqual(TEXT("Returning to the lesson cannot reopen it"), Guide.Progress, 0.f);
+	Guide.Update(.25f, true, true, true);
+	Guide.Update(20.f, true, false, false);
+	TestTrue(TEXT("P pins the guide outside training"), Guide.IsOpen());
+	Guide.Update(.25f, false, false, true);
+	TestEqual(TEXT("Hidden during cinematics"), Guide.Progress, 0.f);
+	Guide.Update(.25f, true, false, false);
+	TestEqual(TEXT("Cinematics ignore P"), Guide.Progress, 1.f);
+	Guide.Update(.25f, true, false, true);
+	TestFalse(TEXT("P closes the guide"), Guide.IsOpen());
+	FAesirSkillGuideVisibility Dismiss;
+	Dismiss.Update(.25f, true, true, false);
+	Dismiss.Update(.25f, true, true, true);
+	TestFalse(TEXT("Can dismiss before timeout"), Dismiss.IsOpen());
 	return true;
 }
 

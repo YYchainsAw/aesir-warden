@@ -3,6 +3,14 @@
 
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "EnhancedInputSubsystems.h"
+#include "Camera/CameraActor.h"
+#include "Components/PointLightComponent.h"
+#include "Camera/CameraComponent.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Combat/AesirCombatComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "TimerManager.h"
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Engine/LocalPlayer.h"
 #include "InputMappingContext.h"
@@ -136,12 +144,131 @@ void AAesirCombatPrototypePlayerController::SetupInputComponent()
 		}
 		if (InputComponent)
 		{
+			if (CompanionPoiseBurstKey != EKeys::E)
+				InputComponent->BindKey(EKeys::E, IE_Pressed, this,
+					&ThisClass::TalkToNearbyAlice).bConsumeInput = false;
+			if (CompanionPoiseBurstKey != EKeys::H)
+				InputComponent->BindKey(EKeys::H, IE_Pressed, this,
+					&AAesirCombatPrototypePlayerController::GreetCompanion);
 			InputComponent->BindKey(EKeys::F, IE_Pressed, this,
 				&AAesirCombatPrototypePlayerController::InspectCompanionDiscovery).bConsumeInput = false;
 			InputComponent->BindKey(CompanionPoiseBurstKey, IE_Pressed, this,
 				&AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst);
 		}
 	}
+}
+
+void AAesirCombatPrototypePlayerController::TalkToNearbyAlice()
+{
+	auto* Hero = Cast<AAesirPlayerCharacter>(GetCharacter());
+	if (!Hero || !CanOpenCompanionChat() || IsCompanionChatOpen() || IsMoveInputIgnored() ||
+		!PlayerCameraManager || GetViewTarget() != Hero || !Hero->GetCharacterMovement()->IsMovingOnGround() ||
+		Hero->IsEvading() || IsLookInputIgnored() || (ChatFlowDirector.IsValid() &&
+		ChatFlowDirector->GetFlowState() != EAesirLevelFlowState::Exploration)) return;
+	if (const auto* Combat = Hero->FindComponentByClass<UAesirCombatComponent>(); Combat && Combat->IsAttacking()) return;
+	for (TActorIterator<AAesirCompanionCharacter> It(GetWorld()); It; ++It)
+	{
+		if (It->GetCompanionId() != TEXT("companion.alice") || It->IsHidden()) continue;
+		const auto* Health = It->FindComponentByClass<UAesirHealthComponent>();
+		const FVector Delta = It->GetActorLocation() - Hero->GetActorLocation();
+		if (!Health || Health->IsDead() || Delta.SizeSquared() > FMath::Square(350.) || FMath::Abs(Delta.Z) > 125.) continue;
+		FCollisionQueryParams Trace(SCENE_QUERY_STAT(AliceConversation), false, Hero);
+		Trace.AddIgnoredActor(*It);
+		if (GetWorld()->LineTraceTestByChannel(Hero->GetPawnViewLocation(), It->GetPawnViewLocation(),
+			ECC_Visibility, Trace)) continue;
+
+		if (auto* Chat = UGameInstance::GetSubsystem<UCompanionChatSubsystem>(GetGameInstance()))
+			Chat->SetSelectedCompanionId(TEXT("companion.alice"));
+		ToggleCompanionChat();
+		if (!IsCompanionChatOpen()) return;
+		FActorSpawnParameters Params;
+		Params.ObjectFlags |= RF_Transient;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		auto* Camera = GetWorld()->SpawnActor<ACameraActor>(PlayerCameraManager->GetCameraLocation(),
+			PlayerCameraManager->GetCameraRotation(), Params);
+		if (!Camera) return;
+		SpeakingAlice = *It;
+		ConversationCamera = Camera;
+		ViewBeforeChat = GetControlRotation();
+		Camera->GetCameraComponent()->SetConstraintAspectRatio(false);
+		Camera->GetCameraComponent()->SetFieldOfView(57.f);
+		// A small warm bounce for backlit caves, owned by the temporary camera.
+		auto* Fill = NewObject<UPointLightComponent>(Camera);
+		Fill->SetupAttachment(Camera->GetRootComponent());
+		Fill->SetRelativeLocation(FVector(91., -14., 58.));
+		Fill->SetCastShadows(false);
+		Fill->SetAttenuationRadius(220.f);
+		Fill->SetLightColor(FLinearColor(1.f, .80f, .62f));
+		Fill->SetIntensityUnits(ELightUnits::Candelas);
+		Fill->SetIntensity(1750.f);
+		Fill->RegisterComponent();
+		UpdateConversationCamera();
+		if (!ConversationCamera.IsValid()) return;
+		SetViewTargetWithBlend(Camera, .42f, VTBlend_EaseInOut, 2.f, true);
+		GetWorldTimerManager().SetTimer(ConversationTimer, this, &ThisClass::UpdateConversationCamera, 1.f/60.f, true);
+		return;
+	}
+}
+
+void AAesirCombatPrototypePlayerController::UpdateConversationCamera()
+{
+	auto* Alice = SpeakingAlice.Get();
+	auto* Camera = ConversationCamera.Get();
+	const auto* Health = Alice ? Alice->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+	if (!GetPawn() || !Camera || !Health || Health->IsDead() || Alice->IsHidden() ||
+		Alice->GetDistanceTo(GetPawn()) > 490.f || !IsCompanionChatOpen())
+	{
+		CloseCompanionChat();
+		return;
+	}
+	// Leave space on the left for the existing text panel.
+	const FVector Face = Alice->GetActorLocation() + FVector(0,0,56);
+	const FVector Toward = (GetPawn()->GetActorLocation() - Alice->GetActorLocation()).GetSafeNormal2D();
+	const FVector Side = FVector::CrossProduct(FVector::UpVector, Toward);
+	FCollisionQueryParams Query(SCENE_QUERY_STAT(AliceTalkCamera), false, Alice);
+	Query.AddIgnoredActor(GetPawn());
+	FVector Eye = Face;
+	for (double Sign : {1., -1.})
+	{
+		FHitResult Hit;
+		const FVector Candidate = Face + Toward * 174. + Side * (Sign * 85.) + FVector(0,0,6);
+		const bool bBlocked = GetWorld()->SweepSingleByChannel(Hit, Face, Candidate, FQuat::Identity,
+			ECC_Camera, FCollisionShape::MakeSphere(12.f), Query);
+		const FVector Clear = bBlocked ? Hit.Location : Candidate;
+		if (FVector::DistSquared(Clear, Face) > FVector::DistSquared(Eye, Face)) Eye = Clear;
+		if (!bBlocked) break;
+	}
+	if (FVector::DistSquared(Eye, Face) < FMath::Square(50.)) { CloseCompanionChat(); return; }
+	if (ConversationTimer.IsValid())
+		Eye = FMath::VInterpTo(Camera->GetActorLocation(), Eye, 1.f/60.f, 8.f);
+	FRotator Aim = (Face - Eye).Rotation();
+	Aim.Yaw -= 6.f;
+	Aim.Pitch -= 2.f;
+	Camera->SetActorLocationAndRotation(Eye, Aim);
+}
+
+void AAesirCombatPrototypePlayerController::ReleaseConversationCamera(bool bRestore)
+{
+	if (GetWorld()) GetWorldTimerManager().ClearTimer(ConversationTimer);
+	if (auto* Camera = ConversationCamera.Get())
+	{
+		if (GetPawn() && (GetViewTarget() == Camera || (bRestore && GetViewTarget() == GetPawn())))
+		{
+			if (bRestore) SetControlRotation(ViewBeforeChat);
+			SetViewTargetWithBlend(GetPawn(), bRestore ? .3f : 0.f, VTBlend_EaseInOut, 2.f, true);
+		}
+		if (auto* Fill = Camera->FindComponentByClass<UPointLightComponent>()) Fill->SetVisibility(false);
+		Camera->SetLifeSpan(.45f);
+	}
+	ConversationCamera.Reset();
+	SpeakingAlice.Reset();
+}
+
+void AAesirCombatPrototypePlayerController::GreetCompanion()
+{
+	if (IsCompanionChatOpen() || bOwnsResultInputLocks || IsMoveInputIgnored()) return;
+	for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
+		if (It->GreetAlice()) return;
 }
 
 void AAesirCombatPrototypePlayerController::InspectCompanionDiscovery()
@@ -254,6 +381,7 @@ void AAesirCombatPrototypePlayerController::SetCompanionChatOpen(bool bOpen, boo
 		}
 		return;
 	}
+	ReleaseConversationCamera(bRestoreGameplay);
 	if (ChatInputProcessor.IsValid() && FSlateApplication::IsInitialized())
 	{
 		FSlateApplication::Get().UnregisterInputPreProcessor(ChatInputProcessor);

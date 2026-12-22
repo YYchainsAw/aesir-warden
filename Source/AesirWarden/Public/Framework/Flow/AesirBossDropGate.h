@@ -16,6 +16,7 @@ class UAnimInstance;
 class UAnimMontage;
 class UAnimSequenceBase;
 class UBoxComponent;
+class UPointLightComponent;
 class USkeletalMeshComponent;
 class UWorldPartitionStreamingSourceComponent;
 
@@ -44,6 +45,17 @@ private:
 	bool BeginTransfer(AAesirLevelFlowDirector& Flow, APlayerController& Controller, ACharacter& Player, bool bRetry);
 	void RollbackTransfer();
 	void AdvanceTransfer();
+	void StartDescent(ACharacter& Player, APlayerController& Controller);
+	void UpdateDescent(ACharacter& Player, double Elapsed);
+	void ReleaseDescent();
+
+	TWeakObjectPtr<class ACameraActor> DescentCamera;
+	TWeakObjectPtr<class UAudioComponent> DescentWind;
+	FVector EyeAtEdge = FVector::ZeroVector;
+	FRotator LookAtEdge = FRotator::ZeroRotator;
+	float EdgeFOV = 90.f;
+	bool bDescending = false;
+	bool bMovementTickWasEnabled = false;
 	void HandleMontageEnded(UAnimMontage* Montage, bool bInterrupted);
 	void EndTransfer(bool bCompleted);
 	void ReleaseTransferResources(bool bStopAnimation);
@@ -51,6 +63,11 @@ private:
 	void ApplyPlayerFade(float From, float To, float Seconds, bool bHold) const;
 	bool ReturnToCliff(ACharacter& Player) const;
 	AActor* CreateIntroCamera();
+	void UpdateReveal(float Progress);
+	float RevealProgress = 0.f;
+	float RevealMotion = 0.f;
+	float RevealSide = 1.f;
+	TWeakObjectPtr<UPointLightComponent> RevealLight;
 
 	UPROPERTY(VisibleAnywhere, Category = "Aesir|Boss Drop")
 	TObjectPtr<UBoxComponent> Trigger;
