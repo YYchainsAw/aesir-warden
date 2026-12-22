@@ -153,6 +153,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAesirHitReactDirectionalSelectionTest;
 	friend class FAesirBufferedEvadeDirectionTest;
+	friend class FAesirEvadeChainTest;
 	friend class FAesirGuardCounterTest;
 	friend class FAesirMeleeStepTest;
 	friend class FAesirPerfectEvadeTest;
@@ -228,11 +229,12 @@ private:
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
 	void HandleEvadeInput();
-	void TryLinkEvadeAttack();
+	void TryLinkEvadeRecovery();
 	int32 EvadeInstanceId = INDEX_NONE;
-	void RequestEvade(EAesirEvadeDirection Direction, bool bDirectRoll = false);
-	bool bBufferedRoll = false;
-	EAesirEvadeDirection DetermineEvadeDirection(bool bDirectRoll = false) const;
+	void RequestEvade(EAesirEvadeDirection Direction);
+	bool CanChainRoll() const;
+	EAesirEvadeDirection DetermineEvadeDirection() const;
+	void AlignEvadeRootMotion(UAnimMontage* Montage, EAesirEvadeDirection Direction);
 	bool TryPlayEvadeMontage(
 		const TMap<EAesirEvadeDirection, TObjectPtr<UAnimMontage>>& MontageMap,
 		EAesirEvadeDirection Direction,
@@ -359,7 +361,7 @@ private:
 	
 	UPROPERTY(EditDefaultsOnly, Category="Aesir|Evade|Input",
 	meta=(ClampMin="0.10", ClampMax="0.50"))
-	float RollDoubleTapWindow = 0.5f;
+	float RollDoubleTapWindow = 0.4f;
 	
 	UPROPERTY(EditDefaultsOnly, Category="Aesir|Evade|Animation")
 	TMap<EAesirEvadeDirection, TObjectPtr<UAnimMontage>> DashMontages;

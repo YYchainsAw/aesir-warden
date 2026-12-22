@@ -30,6 +30,7 @@
 #include "GameplayEffect.h"
 #include "Slate/SceneViewport.h"
 #include "UI/AesirCombatHUDWidget.h"
+#include "UI/SAesirSkillGuide.h"
 #include "UObject/UnrealType.h"
 #include "Widgets/SViewport.h"
 
@@ -614,6 +615,39 @@ bool FAesirCombatHUDLiveDataTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	AddCommand(new FExerciseHUD(this, Fixture, Parameters));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirSkillGuideVisibilityTest, "Aesir.HUD.SkillGuide",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAesirSkillGuideVisibilityTest::RunTest(const FString& Parameters)
+{
+	FAesirSkillGuideVisibility Guide;
+	Guide.Update(1.f, true, false, false);
+	TestFalse(TEXT("Hidden before training"), Guide.IsOpen());
+	Guide.Update(.125f, true, true, false);
+	TestTrue(TEXT("Slides into view on the first lesson"), Guide.Progress > 0.f && Guide.Progress < 1.f);
+	Guide.Update(.125f, true, true, false);
+	Guide.Update(7.9f, true, true, false);
+	TestTrue(TEXT("Visible for eight seconds"), Guide.IsOpen());
+	Guide.Update(.2f, true, true, false);
+	TestTrue(TEXT("Slides out on expiry"), !Guide.IsOpen() && Guide.Progress > 0.f);
+	Guide.Update(.25f, true, false, false);
+	Guide.Update(.25f, true, true, false);
+	TestEqual(TEXT("Returning to the lesson cannot reopen it"), Guide.Progress, 0.f);
+	Guide.Update(.25f, true, true, true);
+	Guide.Update(20.f, true, false, false);
+	TestTrue(TEXT("P pins the guide outside training"), Guide.IsOpen());
+	Guide.Update(.25f, false, false, true);
+	TestEqual(TEXT("Hidden during cinematics"), Guide.Progress, 0.f);
+	Guide.Update(.25f, true, false, false);
+	TestEqual(TEXT("Cinematics ignore P"), Guide.Progress, 1.f);
+	Guide.Update(.25f, true, false, true);
+	TestFalse(TEXT("P closes the guide"), Guide.IsOpen());
+	FAesirSkillGuideVisibility Dismiss;
+	Dismiss.Update(.25f, true, true, false);
+	Dismiss.Update(.25f, true, true, true);
+	TestFalse(TEXT("Can dismiss before timeout"), Dismiss.IsOpen());
 	return true;
 }
 

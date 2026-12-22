@@ -38,6 +38,7 @@ public:
 	void SpawnAliceExplosion(const FVector& Location);
 	void SpawnBossAttackImpact(AActor* Boss, EAesirAttackType AttackType, const FVector& GroundLocation);
 	void SpawnGuardImpact(const FVector& Location, const FVector& OutgoingNormal, bool bPerfect);
+	void SpawnGuardEmbers(const FVector& Location);
 	void StartPlayerSwing(AActor* Player, UMeshComponent* WeaponMesh, FName Socket, const FVector& BladeStart,
 		bool bHeavy, bool bFire, bool bCounter);
 	void StartPlayerCharge(AActor* Player, UMeshComponent* WeaponMesh, FName Socket);

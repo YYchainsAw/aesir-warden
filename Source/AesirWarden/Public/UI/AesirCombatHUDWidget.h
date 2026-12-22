@@ -136,6 +136,7 @@ private:
 	TWeakObjectPtr<AAesirLevelFlowDirector> FlowDirector;
 	TArray<TWeakObjectPtr<AAesirBossEntrance>> RouteMarkers;
 	TWeakObjectPtr<AAesirCombatTutorial> RouteLesson;
+	TWeakPtr<class SAesirSkillGuide> SkillGuide;
 	TWeakObjectPtr<UBorder> MessageStrip;
 	TWeakObjectPtr<UTextBlock> DiscoveryText;
 	TWeakObjectPtr<UWidget> RoutePanel;

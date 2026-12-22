@@ -24,29 +24,39 @@ void AesirEncounter::RestorePlayer(AAesirPlayerCharacter& Player)
 	ASC->SetNumericAttributeBase(UAesirPlayerAttributeSet::GetGuardPressureAttribute(), 0.0f);
 }
 
-bool AesirEncounter::MoveToMarker(ACharacter& Character, const AActor& Marker, const AActor* Other, const AActor* Boss)
+static bool MoveToFloor(ACharacter& Character, const FVector& Location, double Yaw, const AActor* Marker, const AActor* Other, const AActor* Boss)
 {
 	UCharacterMovementComponent* Movement = Character.GetCharacterMovement();
-	const FVector Location = Marker.GetActorLocation();
 	FHitResult Floor;
 	FCollisionQueryParams Trace(SCENE_QUERY_STAT(AesirEncounterFloor), false, &Character);
-	Trace.AddIgnoredActor(&Marker);
+	if (Marker) Trace.AddIgnoredActor(Marker);
 	if (Other) Trace.AddIgnoredActor(Other);
 	if (Boss) Trace.AddIgnoredActor(Boss);
 	if (!Character.GetWorld()->LineTraceSingleByChannel(Floor, Location + FVector::UpVector * 160.0,
 		Location - FVector::UpVector * 240.0, ECC_Pawn, Trace) || !Movement->IsWalkable(Floor))
 	{
-		UE_LOG(LogAesirWarden, Warning, TEXT("Encounter marker %s has no walkable floor."), *Marker.GetName());
+		UE_LOG(LogAesirWarden, Warning, TEXT("Encounter marker %s has no walkable floor."), *GetNameSafe(Marker));
 		return false;
 	}
 
 	const FVector Position = Floor.ImpactPoint + FVector::UpVector *
 		(Character.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 3.0);
 	Movement->StopMovementImmediately();
-	if (!Character.TeleportTo(Position, FRotator(0.0, Marker.GetActorRotation().Yaw, 0.0)))
+	if (!Character.TeleportTo(Position, FRotator(0.0, Yaw, 0.0)))
 	{
 		return false;
 	}
 	Movement->SetMovementMode(MOVE_Walking);
 	return true;
+}
+
+bool AesirEncounter::MoveToMarker(ACharacter& Character, const AActor& Marker, const AActor* Other, const AActor* Boss)
+{
+	return MoveToFloor(Character, Marker.GetActorLocation(), Marker.GetActorRotation().Yaw, &Marker, Other, Boss);
+}
+
+bool AesirEncounter::MoveToBridge(ACharacter& Character)
+{
+	// Flat paving beyond the tutorial trigger, before the first rising bridge section.
+	return MoveToFloor(Character, FVector(7390, 405, 2540), 30., nullptr, nullptr, nullptr);
 }

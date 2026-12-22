@@ -208,6 +208,18 @@ void AAesirLevelFlowDirector::TryCompleteRetry()
 		{
 			bRestored = RetryGate->BeginTransfer(*this, *PlayerControllerRef, *Player, true);
 		}
+		else if (Player && RetryLesson.IsValid() &&
+			UGameplayStatics::ParseOption(GetWorld()->GetAuthGameMode()->OptionsString, TEXT("AesirBridge")) == TEXT("1"))
+		{
+			// The tutorial exit blocker intersects the bridge landing trace on a fresh map.
+			RetryLesson->RestoreCompletedLesson();
+			bRestored = AesirEncounter::MoveToBridge(*Player) || AesirEncounter::MoveToMarker(*Player, *RetryLesson.Get());
+			if (bRestored)
+			{
+				PlayerControllerRef->SetControlRotation(Player->GetActorRotation());
+				UE_LOG(LogAesirWarden, Display, TEXT("BRIDGE_RETRY: %s"), *Player->GetActorLocation().ToCompactString());
+			}
+		}
 		else if (Player && RetryLesson.IsValid() && AesirEncounter::MoveToMarker(*Player, *RetryLesson.Get()))
 		{
 			PlayerControllerRef->SetControlRotation(RetryLesson->GetActorRotation());

@@ -7,11 +7,21 @@
 #include "Navigation/PathFollowingComponent.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirCombatVFXSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
+#include "TimerManager.h"
+
+namespace FengMaoDeath
+{
+	constexpr float FillIntensity = 1250.f;
+	constexpr float HoldTime = .16f;
+	constexpr float FadeDuration = 1.45f;
+}
 
 AAesirFengMaoGuard::AAesirFengMaoGuard()
 {
@@ -38,8 +48,9 @@ void AAesirFengMaoGuard::BeginPlay()
 	Fill->SetCastShadows(false);
 	Fill->SetAttenuationRadius(205.f);
 	Fill->SetLightColor(FLinearColor(1.f, .75f, .49f));
-	Fill->SetIntensity(1250.f);
+	Fill->SetIntensity(FengMaoDeath::FillIntensity);
 	Fill->RegisterComponent();
+	GuardFill = Fill;
 	ResetGuard(ActorHasTag(TEXT("Aesir.TutorialOpponent")));
 }
 
@@ -81,6 +92,8 @@ void AAesirFengMaoGuard::OnWounded(float Health, float MaxHealth, float Delta)
 
 void AAesirFengMaoGuard::OnDefeated(AController* InstigatorController, AActor* Causer)
 {
+	if (bDefeated) return;
+	bDefeated = true;
 	if (auto* AI = Cast<AAIController>(GetController()))
 	{
 		AI->StopMovement();
@@ -89,7 +102,43 @@ void AAesirFengMaoGuard::OnDefeated(AController* InstigatorController, AActor* C
 	}
 	GetCharacterMovement()->DisableMovement();
 	SetActorEnableCollision(false);
-	SetLifeSpan(3.f);
+	// The proxy signals the actual final pose, including any time spent in hit stop.
+	// Missing animation data must not leave a permanent corpse.
+	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	if (!Death || !Idle || !Jog || !Cast<UAesirFengMaoAnim>(GetMesh()->GetAnimInstance()))
+		BeginDissolve();
+}
+
+void AAesirFengMaoGuard::BeginDissolve()
+{
+	if (DissolveTimer.IsValid() || IsActorBeingDestroyed()) return;
+	DissolveAt = GetWorld()->GetTimeSeconds() + FengMaoDeath::HoldTime;
+	GetWorldTimerManager().SetTimer(DissolveTimer, this, &ThisClass::UpdateDissolve,
+		1.f / 30.f, true, FengMaoDeath::HoldTime);
+	UE_LOG(LogAesirWarden, Display, TEXT("FENG_MAO_DEATH_POSE %s"), *GetName());
+}
+
+void AAesirFengMaoGuard::UpdateDissolve()
+{
+	const float Progress = FMath::Clamp(float((GetWorld()->GetTimeSeconds() - DissolveAt) / FengMaoDeath::FadeDuration), 0.f, 1.f);
+	const float Fade = FMath::SmoothStep(0.f, 1.f, Progress);
+	// MF_DeathFade is shared by the original body and weapon materials.
+	GetMesh()->SetScalarParameterValueOnMaterials(TEXT("FadeOut"), Fade);
+	if (GuardFill.IsValid()) GuardFill->SetIntensity(FengMaoDeath::FillIntensity * (1.f - Fade));
+
+	static const FName Bones[] = {TEXT("calf_l"), TEXT("weapon"), TEXT("pelvis"), TEXT("spine_03"), TEXT("head")};
+	constexpr int32 Count = UE_ARRAY_COUNT(Bones);
+	if (NextEmber < Count && Progress >= float(NextEmber) / Count)
+	{
+		const FName Bone = Bones[NextEmber++];
+		if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
+			VFX->SpawnGuardEmbers(GetMesh()->GetSocketLocation(Bone) + FVector::UpVector * 8.f);
+	}
+	if (Progress >= 1.f)
+	{
+		GetWorldTimerManager().ClearTimer(DissolveTimer);
+		Destroy();
+	}
 }
 
 void AAesirFengMaoController::OnPossess(APawn* InPawn)
