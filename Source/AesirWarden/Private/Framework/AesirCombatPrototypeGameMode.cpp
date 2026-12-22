@@ -9,6 +9,12 @@
 #include "Animation/AnimMontage.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "AIController.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Components/PointLightComponent.h"
+#include "Framework/AesirVictoryShot.h"
+#include "HAL/IConsoleManager.h"
 #include "BrainComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Combat/AesirCombatComponent.h"
@@ -21,6 +27,10 @@
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirEncounterReset.h"
+#include "Abilities/AesirAttributeSet.h"
+#include "AbilitySystemBlueprintLibrary.h"
+#include "AbilitySystemComponent.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "GameFramework/Character.h"
@@ -36,6 +46,8 @@ void AAesirCombatPrototypeGameMode::BeginPlay()
 {
 	Super::BeginPlay();
 	RegisterMatchPlayer(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (UGameplayStatics::GetCurrentLevelName(this) == TEXT("Main"))
+		GetWorldTimerManager().SetTimer(BridgeTimer, this, &ThisClass::CheckBridgeFall, 1.f / 60.f, true);
 	DiscoverTaggedBoss();
 	GetWorldTimerManager().SetTimer(BossEncounterTimer, this,
 		&AAesirCombatPrototypeGameMode::MonitorBossEncounter, 0.2f, true);
@@ -121,6 +133,26 @@ void AAesirCombatPrototypeGameMode::HandleBossEntranceOverlap(const AAesirBossEn
 	if (BossEntrance.Get() == &Entrance && UGameplayStatics::GetPlayerPawn(this, 0) == &Player)
 	{
 		MonitorBossEncounter();
+	}
+}
+
+void AAesirCombatPrototypeGameMode::CheckBridgeFall()
+{
+	// Check at movement cadence, independently of the much slower Boss monitor.
+	APawn* Player = MatchPlayer.Get();
+	if (!Player || !AesirEncounter::BelowBridge(Player->GetActorLocation()) ||
+		!PlayerHealth.IsValid() || PlayerHealth->IsDead() || MatchResult != EAesirMatchResult::None) return;
+	for (TActorIterator<AAesirLevelFlowDirector> Flow(GetWorld()); Flow; ++Flow)
+	{
+		if (Flow->GetFlowState() != EAesirLevelFlowState::Exploration) return;
+		if (auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Player))
+		{
+			for (TActorIterator<AAesirCombatTutorial> Lesson(GetWorld()); Lesson; ++Lesson)
+				if (Lesson->IsComplete()) { RetryBridgeLesson = Lesson->GetFName(); break; }
+			UE_LOG(LogAesirWarden, Display, TEXT("BRIDGE_FALL: %s"), *Player->GetActorLocation().ToCompactString());
+			ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.f);
+		}
+		break;
 	}
 }
 
@@ -256,6 +288,7 @@ void AAesirCombatPrototypeGameMode::FinishCombat(EAesirMatchResult NewResult)
 	if (MatchResult != EAesirMatchResult::None || NewResult == EAesirMatchResult::None) return;
 	MatchResult = NewResult; // Set the terminal guard before cancellation can dispatch callbacks.
 	GetWorldTimerManager().ClearTimer(BossEncounterTimer);
+	GetWorldTimerManager().ClearTimer(BridgeTimer);
 	UnbindMatchDeaths();
 	StopMatchCombat();
 
@@ -297,11 +330,34 @@ void AAesirCombatPrototypeGameMode::FinishCombat(EAesirMatchResult NewResult)
 				}
 			}
 			GetWorldTimerManager().SetTimer(ExecutionSampleTimer, this, &ThisClass::SampleExecution, Duration * 0.5f, false);
-			GetWorldTimerManager().SetTimer(ResultResolutionTimer, this, &ThisClass::PresentMatchResult, Duration, false);
+			GetWorldTimerManager().SetTimer(ResultResolutionTimer, this, &ThisClass::FinishBossFall, Duration, false);
+			return;
+		}
+
+		// A basic strike or an arrow can finish the encounter without a paired execution.
+		auto* PC = Cast<APlayerController>(MatchPlayer->GetController());
+		auto* Boss = Cast<AAesirEnemyCharacter>(MatchBoss.Get());
+		if (PC && PC->IsLocalPlayerController() && Boss &&
+			AesirVictory::InArena(MatchPlayer->GetActorLocation(), Boss->GetActorLocation()) &&
+			Boss->BeginUnpairedFall(AesirVictory::FallTime))
+		{
+			bPresentingFall = true;
+			// A falling opponent at sword range disappears behind the player's shoulders.
+			if (FVector::DistSquared2D(MatchPlayer->GetActorLocation(), Boss->GetActorLocation()) < FMath::Square(560.))
+				FAesirExecutionCamera::Begin(Cast<ACharacter>(MatchPlayer.Get()), Boss, AesirVictory::FallTime + .15f);
+			for (TActorIterator<AAesirLevelFlowDirector> It(GetWorld()); It; ++It)
+			{
+				It->HideGameplayHUD();
+				break;
+			}
+			MatchPlayer->DisableInput(PC);
+			GetWorldTimerManager().SetTimer(ResultResolutionTimer, this, &ThisClass::FinishBossFall,
+				AesirVictory::FallTime + .05f, false);
+			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_VICTORY_FALL"));
 			return;
 		}
 	}
-	PresentMatchResult();
+	FinishBossFall();
 }
 
 void AAesirCombatPrototypeGameMode::HandleExecutionEnded(UAnimMontage* Montage, bool bInterrupted)
@@ -312,7 +368,7 @@ void AAesirCombatPrototypeGameMode::HandleExecutionEnded(UAnimMontage* Montage, 
 	// Leave the animation update before changing either character's montage.
 	FAesirExecutionCamera::End(Cast<ACharacter>(MatchPlayer.Get()));
 	GetWorldTimerManager().ClearTimer(ResultResolutionTimer);
-	ResultResolutionTimer = GetWorldTimerManager().SetTimerForNextTick(this, &ThisClass::PresentMatchResult);
+	ResultResolutionTimer = GetWorldTimerManager().SetTimerForNextTick(this, &ThisClass::FinishBossFall);
 	UE_LOG(LogAesirWarden, Display, TEXT("PLAYER_EXECUTION_INTERRUPTED"));
 }
 
@@ -334,24 +390,104 @@ void AAesirCombatPrototypeGameMode::SampleExecution()
 	}
 }
 
-void AAesirCombatPrototypeGameMode::PresentMatchResult()
+void AAesirCombatPrototypeGameMode::FinishBossFall()
 {
+	const bool bStaged = bPresentingExecution || bPresentingFall;
 	if (bPresentingExecution)
 	{
 		bPresentingExecution = false;
 		GetWorldTimerManager().ClearTimer(ExecutionSampleTimer);
 		FAesirExecutionCamera::End(Cast<ACharacter>(MatchPlayer.Get()));
-		if (auto* Boss = Cast<AAesirEnemyCharacter>(MatchBoss.Get()))
-			Boss->FinishExecutionReaction();
 		ExecutionMontage.Reset();
-		if (MatchPlayer.IsValid())
-		{
-			if (auto* PC = Cast<APlayerController>(MatchPlayer->GetController()))
-				MatchPlayer->EnableInput(PC);
-		}
 		UE_LOG(LogAesirWarden, Display, TEXT("PLAYER_EXECUTION_END"));
 	}
+	if (bStaged)
+	{
+		if (bPresentingFall) FAesirExecutionCamera::End(Cast<ACharacter>(MatchPlayer.Get()));
+		bPresentingFall = false;
+		if (auto* Boss = Cast<AAesirEnemyCharacter>(MatchBoss.Get()))
+			Boss->FinishExecutionReaction();
+	}
+	// Tear down companion combat and clear any outstanding shot before asking Alice to react.
 	for (TActorIterator<AAesirLevelFlowDirector> It(GetWorld()); It; ++It) { It->EndBossCombat(false); break; }
+	if (bStaged && BeginAliceReaction())
+	{
+		bPresentingAlice = true;
+		GetWorldTimerManager().SetTimer(ResultResolutionTimer, this, &ThisClass::PresentMatchResult,
+			AesirVictory::ReactionTime, false);
+		return;
+	}
+	if (bStaged && MatchPlayer.IsValid())
+	{
+		if (auto* PC = Cast<APlayerController>(MatchPlayer->GetController())) MatchPlayer->EnableInput(PC);
+	}
+	PresentMatchResult();
+}
+
+bool AAesirCombatPrototypeGameMode::BeginAliceReaction()
+{
+	auto* PC = MatchPlayer.IsValid() ? Cast<APlayerController>(MatchPlayer->GetController()) : nullptr;
+	if (!PC || !PC->IsLocalPlayerController() || !PC->PlayerCameraManager || GetWorld()->bIsTearingDown) return false;
+	const auto* Motion = IConsoleManager::Get().FindConsoleVariable(TEXT("aesir.Combat.ImpactShake"));
+	if (Motion && Motion->GetFloat() <= 0.f) return false;
+
+	for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
+	{
+		auto* Alice = Cast<AAesirCompanionCharacter>(It->GetPawn());
+		if (!Alice || Alice->IsHidden() || It->GetVictoryExchange().Opening.IsEmpty()) continue;
+		const FVector Center = Alice->GetActorLocation();
+		const FVector Player = MatchPlayer->GetActorLocation();
+		if (!AesirVictory::InArena(Center, Player)) continue;
+		const FVector Forward = (Player - Center).GetSafeNormal2D();
+		if (Forward.IsNearlyZero()) continue;
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirVictory), false, Alice);
+		const FVector Focus = Center + FVector(0, 0, 49);
+		for (const double Angle : {-32., 32., -58., 58.})
+		{
+			const FVector Eye = AesirVictory::Eye(Focus, Forward, Angle);
+			if (GetWorld()->SweepTestByChannel(Focus, Eye, FQuat::Identity, ECC_Camera,
+				FCollisionShape::MakeSphere(18.f), Query) ||
+				GetWorld()->LineTraceTestByChannel(Eye, Focus, ECC_Visibility, Query)) continue;
+
+			FActorSpawnParameters Params;
+			Params.Owner = PC;
+			Params.ObjectFlags |= RF_Transient;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			// The result page retains this portrait behind the buttons until level travel.
+			auto* Shot = GetWorld()->SpawnActor<ACameraActor>(Eye, AesirVictory::Aim(Focus, Eye, Angle), Params);
+			if (!Shot) return false;
+			Shot->GetCameraComponent()->SetFieldOfView(AesirVictory::FOV);
+			Shot->GetCameraComponent()->SetConstraintAspectRatio(false);
+			auto* Key = NewObject<UPointLightComponent>(Shot);
+			Key->SetMobility(EComponentMobility::Movable);
+			Key->SetCastShadows(false);
+			Key->SetIntensityUnits(ELightUnits::Candelas);
+			Key->SetIntensity(2350.f);
+			Key->SetAttenuationRadius(270.f);
+			Key->SetLightColor(FLinearColor(1.f, .74f, .46f));
+			Key->SetWorldLocation(Focus + Forward * 105. + FVector(0, 0, 48));
+			Key->RegisterComponent();
+			Alice->SetActorRotation(Forward.RotateAngleAxis(Angle * .36, FVector::UpVector).Rotation());
+			const bool bNod = Alice->PlayExplorationGesture(TEXT("gesture.enthusiastic_nod"), true) ||
+				Alice->PlayExplorationGesture(TEXT("gesture.nod"), true);
+			PC->SetViewTarget(Shot);
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_VICTORY_SHOT: nod=%d angle=%.0f"), bNod, Angle);
+			return true;
+		}
+	}
+	return false;
+}
+
+void AAesirCombatPrototypeGameMode::PresentMatchResult()
+{
+	if (bPresentingAlice)
+	{
+		bPresentingAlice = false;
+		if (MatchPlayer.IsValid())
+		{
+			if (auto* PC = Cast<APlayerController>(MatchPlayer->GetController())) MatchPlayer->EnableInput(PC);
+		}
+	}
 	UE_LOG(LogAesirWarden, Display, TEXT("Match ended once: result=%s boss=%s frame=%llu"),
 		*UEnum::GetValueAsString(MatchResult), *GetNameSafe(MatchBoss.Get()), GFrameCounter);
 	OnCombatEnded(MatchResult); // Existing Blueprint presentation remains the authored owner.
@@ -393,8 +529,9 @@ bool AAesirCombatPrototypeGameMode::RequestRetryMatch()
 	// Absolute travel makes checkpoints single-use. A fresh menu start never inherits them.
 	FString Options(TEXT("AesirRetry=1"));
 	if (CanRetryBoss()) Options += TEXT("?AesirRetryGate=") + RetryGate.ToString();
+	else if (CanRetryBridge()) Options += TEXT("?AesirBridge=1?AesirRetryLesson=") + RetryBridgeLesson.ToString();
 	else if (CanRetryTutorial()) Options += TEXT("?AesirRetryLesson=") + RetryTutorial.ToString();
-	if (CanRetryBoss() || CanRetryTutorial())
+	if (CanRetryBoss() || CanRetryTutorial() || CanRetryBridge())
 	{
 		for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
 			It->AppendDiscoveryCheckpoint(Options);
@@ -432,6 +569,7 @@ void AAesirCombatPrototypeGameMode::EndPlay(const EEndPlayReason::Type EndPlayRe
 		TravelFailureHandle.Reset();
 	}
 	GetWorldTimerManager().ClearTimer(BossEncounterTimer);
+	GetWorldTimerManager().ClearTimer(BridgeTimer);
 	GetWorldTimerManager().ClearTimer(ResultResolutionTimer);
 	GetWorldTimerManager().ClearTimer(ExecutionSampleTimer);
 	if (bPresentingExecution)

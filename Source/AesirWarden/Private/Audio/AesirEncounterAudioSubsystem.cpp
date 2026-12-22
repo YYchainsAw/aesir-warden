@@ -107,6 +107,9 @@ void UAesirEncounterAudioSubsystem::SetEncounterPhase(EAesirLevelFlowState Phase
 		UpdateExplorationBed();
 		break;
 	case EAesirLevelFlowState::BossIntro:
+		// The falling wind owns the gap before the arena reveal.
+		SwitchBed(EBed::Silent);
+		break;
 	case EAesirLevelFlowState::BossCombat:
 		SwitchBed(EBed::Combat);
 		break;

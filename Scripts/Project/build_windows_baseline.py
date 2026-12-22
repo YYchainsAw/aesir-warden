@@ -36,6 +36,8 @@ def main():
     parser.add_argument("--engine", type=Path, default=Path("D:/Program Files/Epic/UE_5.8"))
     parser.add_argument("--project", type=Path, default=ROOT / "AesirWarden.uproject")
     parser.add_argument("--output", type=Path, help="Archive directory; defaults to Saved/Builds/WindowsBT")
+    parser.add_argument("--isolated-stage", action="store_true",
+                        help="Stage in a new per-build directory to preserve the previous Windows package")
     parser.add_argument("--map", default="/Game/Main", help="Unreal package path to cook")
     parser.add_argument("--iterate", action="store_true", help="Reuse compatible cooked data from a prior local build")
     parser.add_argument("--dry-run", action="store_true", help="Print the plan without running UAT or writing files")
@@ -67,6 +69,8 @@ def main():
     ]
     if args.iterate:
         arguments.append("-iterate")
+    if args.isolated_stage:
+        arguments.append(f"-stagingdirectory={root / 'Saved' / 'StagedBuilds' / run_id}")
     try:
         command = windows_batch_command(arguments)
         report = {

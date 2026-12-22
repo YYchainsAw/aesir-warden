@@ -3,11 +3,18 @@
 #if !UE_BUILD_SHIPPING && WITH_DEV_AUTOMATION_TESTS
 
 #include "AesirWarden.h"
+#include "AI/Companion/AesirCompanionAIController.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "AIController.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
+#include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirCombatStateComponent.h"
+#include "Combat/AesirPoiseComponent.h"
+#include "Combat/AesirHealthComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Containers/Ticker.h"
 #include "Engine/GameInstance.h"
@@ -53,9 +60,13 @@ private:
 	{
 		Menu,
 		Exploration,
+		Support,
 		FirstAttack,
 		PoiseBurstArmed,
 		ResumedAttack,
+		SecondArrow,
+		Shift,
+		Evade,
 		Cleanup
 	};
 
@@ -73,6 +84,10 @@ private:
 		{
 			UE_LOG(LogAesirWarden, Error, TEXT("COMPANION_AUTONOMY_SMOKE_FAIL: stage=%d detail=%s"),
 				static_cast<int32>(Stage), Error);
+		}
+		else if (bTeamSmoke)
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_SMOKE_PASS: mark=true consumed_once=true cancel=true rescue=true spent_once=true"));
 		}
 		else
 		{
@@ -120,7 +135,7 @@ private:
 		const FVector Facing = InBoss.GetActorForwardVector().GetSafeNormal2D();
 		FVector PlayerLocation;
 		// Keep Alice's usual follow position outside her basic attack range at the start.
-		if (!FindNavLocationAround(World.Get(), BossLocation, 780.0f, 900.0f, Facing,
+		if (!FindNavLocationAround(World.Get(), BossLocation, bTeamSmoke ? 210.f : 1030.f, bTeamSmoke ? 260.f : 1180.f, Facing,
 			Player.GetCapsuleComponent()->GetScaledCapsuleHalfHeight(), {&Player, &InBoss, &Alice}, PlayerLocation) ||
 			!Player.TeleportTo(PlayerLocation, (BossLocation - PlayerLocation).Rotation()))
 		{
@@ -128,7 +143,8 @@ private:
 		}
 
 		FVector AliceLocation;
-		if (!FindNavLocationAround(World.Get(), BossLocation, 420.0f, 510.0f, Facing,
+		if (!FindNavLocationAround(World.Get(), BossLocation, bTeamSmoke ? 380.f : 920.f, bTeamSmoke ? 460.f : 1020.f,
+			Facing.RotateAngleAxis(bTeamSmoke ? -48. : 18., FVector::UpVector),
 			Alice.GetCapsuleComponent()->GetScaledCapsuleHalfHeight(), {&Alice, &InBoss, &Player}, AliceLocation) ||
 			!Alice.TeleportTo(AliceLocation, (BossLocation - AliceLocation).Rotation()))
 		{
@@ -139,7 +155,7 @@ private:
 		InitialBossHealth = ReadActorGasHealth(&InBoss);
 		InitialResource = Executor->GetResourcePercent();
 		ExecutionHandle = Executor->OnExecutionReported.AddSP(AsShared(), &FRun::OnExecutionReported);
-		if (InitialBossHealth <= 24.0f || !Director->BeginBossCombat(&InBoss)) { return false; }
+		if (InitialBossHealth <= 36.0f || !Director->BeginBossCombat(&InBoss)) { return false; }
 
 		if (const APawn* BossPawn = Cast<APawn>(&InBoss))
 		{
@@ -153,6 +169,118 @@ private:
 		}
 		return true;
 	}
+
+	enum class ESupport { Open, Arrow, Return, Confirm, Warn, Cancel, Interrupt, Repeat, End };
+	ESupport Support = ESupport::Open;
+	float BeforePoise = 0.f;
+	const bool bTeamSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirTeamSmoke"));
+
+	bool TickSupport(ACharacter& Player, UCompanionCombatSubsystem& Combat)
+	{
+		auto* Weapon = Boss->FindComponentByClass<UAesirCombatComponent>();
+		auto* Sword = Player.FindComponentByClass<UAesirCombatComponent>();
+		auto* State = Boss->FindComponentByClass<UAesirCombatStateComponent>();
+		auto* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
+		auto* ASC = AesirCompanionSmoke::GetHealthAbilitySystem(&Player);
+		if (!Weapon || !Sword || !State || !Poise || !ASC) return Finish(TEXT("Missing teamwork components."));
+		const double Age = World->GetTimeSeconds() - StageWorldTime;
+		auto Next = [&](ESupport Step)
+		{
+			Support = Step;
+			SetStage(EStage::Support);
+		};
+		auto StartHeavy = [&]()
+		{
+			Boss->SetActorRotation((Player.GetActorLocation() - Boss->GetActorLocation()).GetSafeNormal2D().Rotation());
+			Weapon->TryHeavyAttack();
+			return Weapon->IsAttacking();
+		};
+		auto Strike = [&]() { return Sword->ApplyGuardCounterHit(Boss.Get(), 4.f, 0.f); };
+		switch (Support)
+		{
+		case ESupport::Open:
+			if (Age < 0.7) return true;
+			if (!Strike()) return Finish(TEXT("Player GAS opening hit failed."));
+			Next(ESupport::Arrow);
+			break;
+		case ESupport::Arrow:
+			if (!Executed) return Age < 3.8 ? true : Finish(TEXT("No timely arrow after player hit."));
+			BeforePoise = Poise->GetCurrentPoise();
+			Next(ESupport::Return);
+			break;
+		case ESupport::Return:
+			if (Age < 0.5) return true;
+			if (!Strike()) return Finish(TEXT("Player GAS follow-up failed."));
+			Next(ESupport::Confirm);
+			break;
+		case ESupport::Confirm:
+			if (Age < 0.25) return true;
+			if (!FMath::IsNearlyEqual(BeforePoise - Poise->GetCurrentPoise(), 18.f, 0.1f))
+				return Finish(TEXT("Expected exactly 18 team poise damage."));
+			if (!Strike()) return Finish(TEXT("Duplicate mark check failed."));
+			Next(ESupport::Warn);
+			break;
+		case ESupport::Warn:
+			if (Age < 0.65 || Executor->HasPendingCombatDirective()) return true;
+			if (!FMath::IsNearlyEqual(BeforePoise - Poise->GetCurrentPoise(), 18.f, 0.1f))
+				return Finish(TEXT("Player consumed a team mark twice."));
+			if (!StartHeavy()) return Finish(TEXT("Could not start warning swing."));
+			Next(ESupport::Cancel);
+			break;
+		case ESupport::Cancel:
+			if (Age < 0.13) return true;
+			Weapon->CancelAttack();
+			ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(),
+				ASC->GetNumericAttribute(UAesirAttributeSet::GetMaxHealthAttribute()) * 0.25f);
+			if (!StartHeavy()) return Finish(TEXT("Could not start cancelled rescue swing."));
+			Next(ESupport::Interrupt);
+			break;
+		case ESupport::Interrupt:
+			if (Age < 0.08) return true;
+			Combat.TogglePoiseBurst();
+			if (Combat.GetPoiseBurstStatus().IsEmpty()) return Finish(TEXT("V could not take priority."));
+			Next(ESupport::Repeat);
+			break;
+		case ESupport::Repeat:
+			if (Age < 0.20) return true;
+			if (!Weapon->IsAttacking() || State->IsInCombatState(EAesirCombatState::AttackRecoiled))
+				return Finish(TEXT("Expected a live heavy swing after V cancelled the draw."));
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RESCUE_CANCEL_VERIFIED"));
+			Weapon->CancelAttack();
+			Combat.TogglePoiseBurst();
+			if (!StartHeavy()) return Finish(TEXT("Could not start live rescue swing."));
+			Next(ESupport::End);
+			break;
+		case ESupport::End:
+			if (!bConfirmedRescue)
+			{
+				if (Age < 0.08 && !Weapon->IsAttacking()) return Finish(TEXT("Rescue fired before release."));
+				if (!State->IsInCombatState(EAesirCombatState::AttackRecoiled))
+					return Age < 0.5 ? true : Finish(TEXT("No real rescue recoil."));
+				if (Weapon->IsAttacking() || !FMath::IsNearlyEqual(InitialResource, Executor->GetResourcePercent(), 0.1f))
+					return Finish(TEXT("Rescue consumed V or failed to stop the swing."));
+				bConfirmedRescue = true;
+				return true;
+			}
+			if (Age < 1.6) return true;
+			if (!bRepeated)
+			{
+				if (!StartHeavy()) return Finish(TEXT("Could not retest used rescue."));
+				bRepeated = true;
+				return true;
+			}
+			if (Age < 2.25) return true;
+			if (State->IsInCombatState(EAesirCombatState::AttackRecoiled))
+				return Finish(TEXT("A second rescue was granted."));
+			Weapon->CancelAttack();
+			Director->EndBossCombat(true);
+			return Finish();
+		}
+		return true;
+	}
+
+	bool bConfirmedRescue = false;
+	bool bRepeated = false;
 
 	bool Tick(float)
 	{
@@ -209,18 +337,62 @@ private:
 			for (TActorIterator<AAesirCompanionCharacter> It(World.Get()); It; ++It)
 			{
 				if (It->GetCompanionId() != FName(TEXT("companion.alice")) || !It->GetController()) { continue; }
+				if (bArcherSmoke && !bCheckInSeen)
+				{
+					const FRotator View = (It->GetActorLocation() - Player->GetActorLocation()).Rotation();
+					Controller->SetControlRotation(FRotator(-10., View.Yaw - 30., 0.));
+					if (Elapsed > 26.) return Finish(TEXT("Alice did not initiate a greeting."));
+					if (!It->IsPlayingExplorationClip(TEXT("gesture.enthusiastic_nod"))) return true;
+					bCheckInSeen = true;
+					UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CHECK_IN_VERIFIED"));
+					return true;
+				}
+				if (bArcherSmoke && It->IsPlayingExplorationGesture(false)) return true;
+				if (bCheckSparrow)
+				{
+					auto* AI = Cast<AAesirCompanionAIController>(It->GetController());
+					const TCHAR* Expected[] = { TEXT("gesture.bow"), TEXT("gesture.balance"), TEXT("gesture.kick") };
+					Controller->SetControlRotation((It->GetActorLocation() - Player->GetActorLocation()).Rotation());
+					if (!AI || Elapsed > 48.0) return Finish(TEXT("Timed out waiting for Alice greetings."));
+					if (bCheckResponse)
+					{
+						if (!It->IsPlayingExplorationClip(Expected[Greeting])) return Finish(TEXT("Incorrect H response."));
+						if (AI->CanGreetAlice()) return Finish(TEXT("Greeting can be restarted while active."));
+						++Greeting;
+						bCheckResponse = false;
+					}
+					if (It->IsPlayingExplorationGesture(false)) return true;
+					if (Greeting < UE_ARRAY_COUNT(Expected))
+					{
+						if (!AI->CanGreetAlice()) return true;
+						Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::H, IE_Pressed, 0));
+						Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::H, IE_Released, 0));
+						bCheckResponse = true;
+						return true;
+					}
+					UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GREETINGS_PASS: bow balance kick"));
+				}
 				if (!StartBossCombat(*Player, *Boss.Get(), **It)) { return Finish(TEXT("Could not set up the local Boss encounter.")); }
-				SetStage(EStage::FirstAttack);
+				if (bCheckSparrow || bArcherSmoke || bTeamSmoke)
+					Controller->SetControlRotation((Boss->GetActorLocation() - Player->GetActorLocation()).Rotation());
+				SetStage(bTeamSmoke ? EStage::Support : EStage::FirstAttack);
 				break;
 			}
 			return true;
+		}
+
+		if (Stage == EStage::Support)
+		{
+			if (!Player || !Boss.IsValid() || !Executor.IsValid() || Phase != EAesirLevelFlowState::BossCombat)
+				return Finish(TEXT("Lost support fixture."));
+			return TickSupport(*Player, *Combat);
 		}
 
 		if (Stage == EStage::Cleanup)
 		{
 			if (Phase != EAesirLevelFlowState::Exploration || Combat->CanShowPoiseBurst() ||
 				!Combat->GetPoiseBurstStatus().IsEmpty() || !Executor.IsValid() || Executor->HasPendingCombatDirective() ||
-				Accepted != 2 || Executed != 2 || bUnexpectedExecution)
+				Accepted != (bArcherSmoke ? 3 : 2) || Executed != Accepted || bUnexpectedExecution)
 			{
 				return Finish(TEXT("Autonomous combat state survived encounter cleanup."));
 			}
@@ -235,6 +407,17 @@ private:
 		}
 		KeepPlayerAlive(Player);
 		const float Damage = InitialBossHealth - ReadActorGasHealth(Boss.Get());
+		if ((bCheckSparrow || bArcherSmoke) && Damage > VerifiedDamage)
+		{
+			const AActor* Archer = Executor->GetOwner();
+			const FVector Aim = (Boss->GetActorLocation() - Archer->GetActorLocation()).GetSafeNormal2D();
+			const double Alignment = FVector::DotProduct(Archer->GetActorForwardVector(), Aim);
+			const FVector ViewAxis = (Boss->GetActorLocation() - Player->GetActorLocation()).GetSafeNormal2D();
+			const double Lateral = FVector::CrossProduct(ViewAxis, Archer->GetActorLocation() - Player->GetActorLocation()).Z;
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RELEASE: aim=%.3f damage=%.1f lateral_cm=%.1f"), Alignment, Damage, Lateral);
+			if (Alignment < 0.96) return Finish(TEXT("Alice faced away from the Boss at release."));
+			VerifiedDamage = Damage;
+		}
 		const float Resource = Executor->GetResourcePercent();
 		switch (Stage)
 		{
@@ -247,7 +430,7 @@ private:
 			ApproachDistance = static_cast<float>(FVector::Dist2D(FirstAttackOrigin, Executor->GetOwner()->GetActorLocation()));
 			FirstDamage = Damage;
 			if (Accepted != 1 || Executed != 1 || !bObservedApproach || ApproachDistance < 50.0f ||
-				!FMath::IsNearlyEqual(FirstDamage, 12.0f, 0.5f) || !FMath::IsNearlyEqual(Resource, InitialResource, 0.1f))
+				!FMath::IsNearlyEqual(FirstDamage, 4.0f, 0.5f) || !FMath::IsNearlyEqual(Resource, InitialResource, 0.1f))
 			{
 				return Finish(TEXT("Expected one autonomous approach and a 12 HP hit without resource cost."));
 			}
@@ -277,13 +460,51 @@ private:
 			{
 				return Elapsed < 15.0 ? true : Finish(TEXT("Alice did not resume autonomous combat after cancellation."));
 			}
-			if (Accepted != 2 || Executed != 2 || !FMath::IsNearlyEqual(Damage, 24.0f, 0.5f))
+			if (Accepted != 2 || Executed != 2 || !FMath::IsNearlyEqual(Damage, 8.0f, 0.5f))
 			{
 				return Finish(TEXT("Expected a second autonomous basic hit."));
+			}
+			if (bArcherSmoke)
+			{
+				SetStage(EStage::SecondArrow);
+				return true;
 			}
 			Director->EndBossCombat(true);
 			SetStage(EStage::Cleanup);
 			return true;
+
+		case EStage::SecondArrow:
+			if (World->GetTimeSeconds() - StageWorldTime > 2.5) return Finish(TEXT("Missed follow-up window."));
+			if (Executed < 3 || Executor->HasPendingCombatDirective()) return true;
+			if (Accepted != 3 || !FMath::IsNearlyEqual(Damage, 12.f, 0.5f)) return Finish(TEXT("Unexpected volley damage."));
+			StepOrigin = Executor->GetOwner()->GetActorLocation();
+			SetStage(EStage::Shift);
+			return true;
+
+		case EStage::Shift:
+		case EStage::Evade:
+		{
+			AActor* Archer = Executor->GetOwner();
+			if (Elapsed > 6.) return Finish(TEXT("No completed movement after volley or hit."));
+			if (Executor->GetStepTarget()) { bSawStep = true; return true; }
+			if (!bSawStep) return true;
+			const float Moved = FVector::Dist2D(StepOrigin, Archer->GetActorLocation());
+			if (Moved < 75.f || Accepted != 3) return Finish(TEXT("Archer step was blocked or fired an extra shot."));
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STEP_VERIFIED: evade=%d moved_cm=%.1f"), Stage == EStage::Evade, Moved);
+			if (Stage == EStage::Shift)
+			{
+				bSawStep = false;
+				StepOrigin = Archer->GetActorLocation();
+				auto* Health = Archer->FindComponentByClass<UAesirHealthComponent>();
+				if (!Health || Health->GetCurrentHealth() <= 2.f) return Finish(TEXT("No Alice health."));
+				Health->SynchronizeHealthFromGAS(Health->GetCurrentHealth() - 2.f, Health->GetMaxHealth(), Boss.Get());
+				SetStage(EStage::Evade);
+				return true;
+			}
+			Director->EndBossCombat(true);
+			SetStage(EStage::Cleanup);
+			return true;
+		}
 
 		default:
 			return Finish(TEXT("Unexpected smoke stage."));
@@ -306,6 +527,14 @@ private:
 	float InitialResource = 0.0f;
 	float FirstDamage = 0.0f;
 	float ApproachDistance = 0.0f;
+	const bool bArcherSmoke = FParse::Param(FCommandLine::Get(), TEXT("AesirArcherSmoke"));
+	bool bCheckInSeen = false;
+	bool bSawStep = false;
+	FVector StepOrigin = FVector::ZeroVector;
+	const bool bCheckSparrow = FParse::Param(FCommandLine::Get(), TEXT("AesirSparrowSmoke"));
+	float VerifiedDamage = 0.f;
+	int32 Greeting = 0;
+	bool bCheckResponse = false;
 	int32 Accepted = 0;
 	int32 Executed = 0;
 	bool bSkippedOpening = false;

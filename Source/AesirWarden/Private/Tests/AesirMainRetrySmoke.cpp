@@ -639,7 +639,7 @@ private:
 	bool VerifySparResult(AAesirCombatPrototypePlayerController* Controller)
 	{
 		const EAesirMatchResult Result = Mode->GetMatchResult();
-		if (Result == EAesirMatchResult::None)
+		if (Result == EAesirMatchResult::None || Mode->IsPresentingVictory())
 			return true;
 
 		const auto* BossController = CurrentBossController.Get();

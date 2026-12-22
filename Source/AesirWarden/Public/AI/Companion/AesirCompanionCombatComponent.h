@@ -22,6 +22,7 @@ struct FPathFollowingResult;
 
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnCompanionCombatExecution,
 	const CompanionCombat::FDirective&, const FString&, const FString&);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnAliceArrowLanded, const FString&, AActor*);
 DECLARE_MULTICAST_DELEGATE(FOnCompanionCombatPendingChanged);
 
 enum class EAesirExplosionHUDState : uint8
@@ -70,6 +71,12 @@ public:
 	EAesirPoiseBurstPosition UpdatePoiseBurstPosition(AActor* Target);
 	void StopPoiseBurstPosition();
 	bool IsMovingToPoiseBurstPosition() const;
+	// Wait for the evade to finish without spending a volley or a player assist.
+	static bool ShouldHoldArrow(AActor* Target);
+	bool CanFollowUp(const AActor* Target) const;
+	bool StartArcherStep(AActor* Target, bool bEvade);
+	void StopArcherStep();
+	AActor* GetStepTarget() const { return StepTarget.Get(); }
 	bool ExecuteAutonomousBasicAttack(AActor* Target, const FString& DirectiveId);
 	void YieldAutonomousBasicAttack(bool bCancelActiveCast = false);
 	TMap<FString, FString> GetAbilityActionCatalog() const;
@@ -78,6 +85,7 @@ public:
 	FAesirExplosionHUDStatus GetExplosionHUDStatus() const;
 	bool IsExecutingCombatAbility() const { return bAbilityStarted; }
 	bool IsApproachingTarget() const { return bApproachingTarget; }
+	FOnAliceArrowLanded OnArrowLanded;
 	FOnCompanionCombatExecution OnExecutionReported;
 	FOnCompanionCombatPendingChanged OnPendingDirectiveChanged;
 	void SetBehaviorTreeRoutingEnabled(bool bEnabled);
@@ -103,6 +111,7 @@ protected:
 private:
 	friend class FCompanionCombatApproachTest;
 	friend class UCompanionCombatSubsystem;
+	bool CanShootRescue(AActor* Target) const;
 	bool TryInterruptForRescue(AActor* Target);
 	friend class FCompanionCombatBehaviorTreeTest;
 	struct FRecord
@@ -162,6 +171,11 @@ private:
 	bool bOwnsAttackState = false;
 	uint8 PreviousCombatState = 0;
 	FString CancellationReason;
+	TWeakObjectPtr<AActor> StepTarget;
+	FTimerHandle StepTimer;
+	uint16 StepSource = 0;
+	bool bStepRight = true;
+	bool bRestoreOrientToMovement = false;
 	TWeakObjectPtr<AAIController> PoiseBurstPositionController;
 	TWeakObjectPtr<UBehaviorTreeComponent> PoiseBurstPositionTree;
 	TWeakObjectPtr<UPathFollowingComponent> PoiseBurstPositionPath;

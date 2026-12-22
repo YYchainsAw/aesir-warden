@@ -5,6 +5,7 @@
 #include "Engine/GameInstance.h"
 #include "AI/Boss/AesirBossTelemetryTypes.h"
 #include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "Abilities/AesirAttributeSet.h"
 #include "Abilities/Boss/AesirBossAttackTiming.h"
@@ -58,7 +59,21 @@ void UAesirBossActionComponent::EndEncounter()
 		PhaseHealthHandle.Reset();
 	}
 	bPhaseTwo = false;
+	bAlternateLight = false;
+	bAlternateHeavy = false;
 	ComboReadyAt = 0.0;
+}
+
+bool UAesirBossActionComponent::UseAlternateOpener(EAesirBossAction Action) const
+{
+	return (Action == EAesirBossAction::HeavyAttack && bAlternateHeavy) ||
+		(Action == EAesirBossAction::LightAttack && bAlternateLight);
+}
+
+void UAesirBossActionComponent::RecordBladeOpener(EAesirBossAction Action)
+{
+	if (Action == EAesirBossAction::HeavyAttack) bAlternateHeavy = !bAlternateHeavy;
+	if (Action == EAesirBossAction::LightAttack) bAlternateLight = !bAlternateLight;
 }
 
 void UAesirBossActionComponent::HandlePhaseHealth(const FOnAttributeChangeData& Change)
@@ -294,6 +309,12 @@ EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 
 		if (EnemyAvatar->IsStunned())
 			return EAesirBossActionResult::Stunned;
+
+		// Use the same gate for the policy mask and actual execution.
+		// This overlaps the montage tail rather than adding time after it.
+		if (const auto* Poise = EnemyAvatar->FindComponentByClass<UAesirPoiseComponent>();
+			Poise && Poise->IsInCounterRecovery())
+			return EAesirBossActionResult::Busy;
 
 		if (EnemyAvatar->IsAttacking() ||
 			EnemyAvatar->IsDodging() ||

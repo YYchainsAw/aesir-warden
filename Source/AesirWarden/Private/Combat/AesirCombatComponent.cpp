@@ -30,6 +30,11 @@
 #include "Sound/SoundBase.h"
 #include "TimerManager.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
+#include "AI/Boss/AesirBossAIController.h"
+#include "Characters/Enemy/AesirBossAnimInstance.h"
+#include "Characters/Enemy/AesirEnemyCharacter.h"
+#include "Abilities/Boss/AesirBossAttackTiming.h"
+#include "AI/Boss/AesirBossActionComponent.h"
 
 namespace
 {
@@ -168,10 +173,14 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 	UWorld* World = GetWorld();
 	AActor* OwnerActor = GetOwner();
 
-	if (!World || !IsValid(OwnerActor) || TraceSampleCount < 2)
+	// A perfect guard can cancel the montage synchronously. Its notify end
+	// must not run another closing sweep while this contact is resolving.
+	if (!bAttackTraceActive || bResolvingWeaponSweep ||
+		!World || !IsValid(OwnerActor) || TraceSampleCount < 2)
 	{
 		return;
 	}
+	TGuardValue<bool> Resolving(bResolvingWeaponSweep, true);
 	if (const ACharacter* Player = Cast<ACharacter>(OwnerActor);
 		Player && Player->IsPlayerControlled() && Player->IsLocallyControlled() &&
 		(CurrentAttackType == EAesirAttackType::Light || CurrentAttackType == EAesirAttackType::Heavy))
@@ -334,7 +343,9 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 				EmitCombatImpactFeedback(FallbackImpact, HitActor, ImpactPoint, ImpactNormal, AppliedDamage);
 			}
 			
-			if (!bHitNegated)
+			// Lethal contacts have already resolved the encounter. Never stagger a falling victim.
+			const auto* Enemy = Cast<AAesirEnemyCharacter>(HitActor);
+			if (!bHitNegated && !(Enemy && Enemy->IsDead()))
 			{
 				if (UAesirPoiseComponent* HitPoiseComponent =
 					HitActor->FindComponentByClass<UAesirPoiseComponent>())
@@ -344,11 +355,10 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 				}
 			}
 
-			/*UE_LOG(
-				LogTemp,
-				Log,
-				TEXT("Weapon trace hit: %s"),
-				*HitActor->GetName());*/
+			// CancelAttack clears the hit set. Retire the old sweep before a
+			// second sample can hit this actor again with reset reaction data.
+			if (!bAttackTraceActive || !HitActorsThisAttack.Contains(HitActorKey))
+				return;
 
 			if (bDrawDebugWeaponTrace)
 			{
@@ -362,7 +372,7 @@ void UAesirCombatComponent::PerformAttackTrace(const FVector& CurrentTraceStart,
 
 bool UAesirCombatComponent::IsInExecutionRange(float Health, float MaxHealth)
 {
-	return Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.15f;
+	return Health > 0.0f && MaxHealth > 0.0f && Health <= MaxHealth * 0.20f;
 }
 
 bool UAesirCombatComponent::IsExecutionTarget(const AActor* Target)
@@ -431,8 +441,8 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	const bool bEvadeCounter = bCounterContact && bPendingEvadeCounter;
 	if (bCounterContact)
 		PendingCounterTarget.Reset();
-	if (const auto* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
-		Mode && Mode->GetMatchResult() != EAesirMatchResult::None) return true;
+	const auto* Match = GetWorld() ? GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (Match && Match->GetMatchResult() != EAesirMatchResult::None) return true;
 
 	UAbilitySystemComponent* TargetASC =
 		UAbilitySystemBlueprintLibrary::
@@ -478,6 +488,11 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 
 	if (bDefendedWithoutGuardPressure)
 	{
+		if (auto* Defender = Cast<ACharacter>(TargetActor); Defender && Defender->GetMesh())
+		{
+			if (auto* Anim = Cast<UAesirBossAnimInstance>(Defender->GetMesh()->GetAnimInstance()))
+				Anim->ReactToContact(true);
+		}
 		FGameplayEventData Payload;
 		Payload.EventTag =
 			AesirGameplayTags::Event_Combat_Defend_Blocked;
@@ -611,6 +626,13 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	if (!Spec.Data.IsValid())
 		return true;
 
+	// Only the registered boss's successive blade contacts on the player
+	// scale down. Guard pressure and the selected difficulty remain separate.
+	const bool bBossContact = CurrentAttackWindowIndex != INDEX_NONE && Match &&
+		Match->GetMatchBoss() == GetOwner() && Match->IsMatchPlayer(TargetActor);
+	if (bBossContact)
+		Damage *= AesirBossAttackTiming::ContactDamageScale(BossPlayerHitsThisMove);
+
 	// A finisher is still one real heavy weapon contact, subject to guard,
 	// dodge and the normal damage effect. Never write the boss health directly.
 	const bool bExecution = CurrentAttackType == EAesirAttackType::Heavy && Damage > 0.0f &&
@@ -655,6 +677,14 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 			? CoreAttributes->GetHealth()
 			: 0.0f;
 
+		if (bAllowCrossTypeComboBranching && bAttackTraceActive && HealthAfter < HealthBefore &&
+			Match && Match->GetMatchBoss() == TargetActor && Match->IsMatchPlayer(GetOwner()))
+		{
+			bLandedPlayerHit = true;
+		}
+		if (bBossContact && HealthAfter < HealthBefore && CurrentAttackWindowIndex != INDEX_NONE)
+			++BossPlayerHitsThisMove;
+
 		const float GuardPressureAfter = PlayerAttributes
 			? PlayerAttributes->GetGuardPressure()
 			: 0.0f;
@@ -698,7 +728,11 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		}
 		else if (bExecution && HealthAfter <= 0.0f)
 		{
-			ConfirmedExecution = HealthBefore <= CoreAttributes->GetMaxHealth() * 0.125f ? 2 : 1;
+			// Select both sides of the short take before the player montage starts.
+			const auto* Victim = Cast<ACharacter>(TargetActor);
+			const bool bLongFall = HealthBefore > CoreAttributes->GetMaxHealth() * 0.125f &&
+				Victim && AAesirEnemyCharacter::HasExecutionSpace(*GetOwner(), *Victim, 1);
+			ConfirmedExecution = bLongFall ? 1 : 2;
 			EmitCombatImpactFeedback(EAesirCombatImpactType::Execution,
 				TargetActor, ImpactLocation, ImpactNormal, HealthBefore);
 			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_HIT target=%s health=%.1f->0"),
@@ -776,6 +810,16 @@ void UAesirCombatComponent::TryComboAttack(EAesirAttackType RequestedType)
 	BufferedAttackType = RequestedType;
 	bAttackInputBuffered = true;
 
+	// A fresh input just after a confirmed hit's combo notify can still
+	// branch. Never promote an expired queued input or cut a live swing.
+	if (bLandedPlayerHit && !bComboWindowOpen && !bSecondStrikePending && !IsDamageWindowActive() &&
+		GetWorld() && GetWorld()->GetTimeSeconds() <= LateComboUntil)
+	{
+		BufferedAttackExpireTime = -1.;
+		AdvanceCombo();
+		return;
+	}
+
 	// The opening heavy can branch into either chain. Hit stop slows its montage, not world time.
 	BufferedOpenerEndPosition = -1.0f;
 	BufferedAttackExpireTime = -1.0;
@@ -808,6 +852,12 @@ bool UAesirCombatComponent::IsDamageWindowActive() const
 	return bAttackTraceActive;
 }
 
+float UAesirCombatComponent::RecoveryDelay() const
+{
+	return bLandedPlayerHit ? FMath::Min(RecoveryCancelPostAttackWindowDelay, 0.025f)
+		: RecoveryCancelPostAttackWindowDelay;
+}
+
 bool UAesirCombatComponent::CanCancelRecovery() const
 {
 	if (!IsAttacking() || IsDamageWindowActive())
@@ -816,7 +866,7 @@ bool UAesirCombatComponent::CanCancelRecovery() const
 	const UWorld* World = GetWorld();
 	return bComboWindowOpen ||
 		(bHasCompletedAttackWindowThisStep && World &&
-			World->GetTimeSeconds() >= AttackWindowEndedTime + RecoveryCancelPostAttackWindowDelay);
+			World->GetTimeSeconds() >= AttackWindowEndedTime + RecoveryDelay());
 }
 
 void UAesirCombatComponent::ClearBufferedAttack()
@@ -1136,6 +1186,9 @@ void UAesirCombatComponent::PlayAttack(EAesirAttackType AttackType, int32 ComboI
 		ConfigurePlayerMove(Variant);
 	}
 	CurrentAttackType = AttackType;
+	BossPlayerHitsThisMove = 0;
+	bLandedPlayerHit = false;
+	LateComboUntil = -1.;
 	CurrentComboIndex = ComboIndex;
 	if (!bWasAttacking)
 	{
@@ -1326,7 +1379,8 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 		bHasCompletedAttackWindowThisStep = true;
 		AttackWindowEndedTime = World ? World->GetTimeSeconds() : -1.0;
 
-		if (World && RecoveryCancelPostAttackWindowDelay > KINDA_SMALL_NUMBER)
+		const float Delay = RecoveryDelay();
+		if (World && Delay > KINDA_SMALL_NUMBER)
 		{
 			World->GetTimerManager().SetTimer(
 				RecoveryCancelTimerHandle,
@@ -1337,12 +1391,12 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 						OnRecoveryCancelWindowOpened.Broadcast();
 					}
 				}),
-				RecoveryCancelPostAttackWindowDelay,
+				Delay,
 				false);
 		}
 
 		// A combo notify may have opened while the damage window still blocked cancellation.
-		if (bComboWindowOpen || RecoveryCancelPostAttackWindowDelay <= KINDA_SMALL_NUMBER)
+		if (bComboWindowOpen || Delay <= KINDA_SMALL_NUMBER)
 		{
 			OnRecoveryCancelWindowOpened.Broadcast();
 		}
@@ -1358,6 +1412,8 @@ void UAesirCombatComponent::HandleMontageNotifyEnd(
 		return;
 	}
 
+	if (bComboWindowOpen && bLandedPlayerHit && GetWorld())
+		LateComboUntil = GetWorld()->GetTimeSeconds() + 0.14;
 	bComboWindowOpen = false;
 	if (!bFollowUpPendingTraceEnd)
 		ClearBufferedAttack();
@@ -1367,8 +1423,12 @@ void UAesirCombatComponent::HandleMontageEnded(
 	UAnimMontage* Montage,
 	bool bInterrupted)
 {
-	if (Montage == GetCurrentMontage())
+	if (Montage && Montage == GetCurrentMontage())
 	{
+		// A replacement can reuse the same asset before the interrupted instance
+		// finishes blending out. Its late callback must not close the new tell.
+		if (const auto* Anim = GetOwnerAnimInstance(); bInterrupted && Anim && Anim->Montage_IsPlaying(Montage))
+			return;
 		ResetCombo();
 	}
 }
@@ -1392,6 +1452,9 @@ void UAesirCombatComponent::ResetCombo()
 	bFireStrike = false;
 	StrikeScale = 1.f;
 	CurrentAttackType = EAesirAttackType::None;
+	BossPlayerHitsThisMove = 0;
+	bLandedPlayerHit = false;
+	LateComboUntil = -1.;
 	CurrentComboIndex = INDEX_NONE;
 	CurrentAttackWindowIndex = INDEX_NONE;
 	bComboWindowOpen = false;
@@ -1426,6 +1489,16 @@ bool UAesirCombatComponent::GetActiveTelegraph(
 
 	OutAttackType = CurrentAttackType;
 	OutGuardInteraction = GetGuardInteractionForAttack(CurrentAttackType);
+	return true;
+}
+
+bool UAesirCombatComponent::ResumeAttackTelegraph(const UAnimMontage* Montage)
+{
+	if (!Montage || Montage != ActiveAttackVariant.Get() || !IsAttacking() ||
+		bTelegraphActive || IsDamageWindowActive() || CurrentAttackWindowIndex == INDEX_NONE)
+		return false;
+
+	BeginAttackTelegraph(CurrentAttackType);
 	return true;
 }
 
@@ -1590,7 +1663,7 @@ void UAesirCombatComponent::BeginAttackTrace()
 	}
 
 	const bool bArea = CurrentAttackType == EAesirAttackType::UnblockableArea;
-	if (!VFX || CurrentAttackWindowIndex != 0 || (!bArea && CurrentAttackType != EAesirAttackType::Heavy))
+	if (!VFX)
 	{
 		return;
 	}
@@ -1599,6 +1672,13 @@ void UAesirCombatComponent::BeginAttackTrace()
 	{
 		return;
 	}
+	const APawn* Pawn = Cast<APawn>(Owner);
+	const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
+	const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
+	VFX->StartBossSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart, CurrentAttackType,
+		Actions && Actions->IsPhaseTwo());
+	if (!bArea && CurrentAttackType != EAesirAttackType::Heavy) return;
+
 	// This is the authored strike window. The floor effect also plays on a missed swing.
 	const FVector Footprint = bArea ? Owner->GetActorLocation()
 		: Owner->GetActorLocation() + Owner->GetActorForwardVector() * 145.0;
@@ -1635,14 +1715,9 @@ void UAesirCombatComponent::EndAttackTrace()
 	}
 
 	bAttackTraceActive = false;
-	if (const ACharacter* Player = Cast<ACharacter>(GetOwner()); Player && Player->IsPlayerControlled())
-	{
-		if (UAesirCombatVFXSubsystem* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
-		{
-			VFX->StopPlayerSwing(GetOwner());
-		}
-	}
-	
+	if (auto* VFX = GetWorld() ? GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>() : nullptr)
+		VFX->StopWeaponSwing(GetOwner());
+
 	SetComponentTickEnabled(false);
 	HitActorsThisAttack.Reset();
 }

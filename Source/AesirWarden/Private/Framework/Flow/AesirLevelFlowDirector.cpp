@@ -208,6 +208,18 @@ void AAesirLevelFlowDirector::TryCompleteRetry()
 		{
 			bRestored = RetryGate->BeginTransfer(*this, *PlayerControllerRef, *Player, true);
 		}
+		else if (Player && RetryLesson.IsValid() &&
+			UGameplayStatics::ParseOption(GetWorld()->GetAuthGameMode()->OptionsString, TEXT("AesirBridge")) == TEXT("1"))
+		{
+			// The tutorial exit blocker intersects the bridge landing trace on a fresh map.
+			RetryLesson->RestoreCompletedLesson();
+			bRestored = AesirEncounter::MoveToBridge(*Player) || AesirEncounter::MoveToMarker(*Player, *RetryLesson.Get());
+			if (bRestored)
+			{
+				PlayerControllerRef->SetControlRotation(Player->GetActorRotation());
+				UE_LOG(LogAesirWarden, Display, TEXT("BRIDGE_RETRY: %s"), *Player->GetActorLocation().ToCompactString());
+			}
+		}
 		else if (Player && RetryLesson.IsValid() && AesirEncounter::MoveToMarker(*Player, *RetryLesson.Get()))
 		{
 			PlayerControllerRef->SetControlRotation(RetryLesson->GetActorRotation());
@@ -937,6 +949,17 @@ void AAesirLevelFlowDirector::SetFlowState(EAesirLevelFlowState NewState)
 	}
 	const EAesirLevelFlowState PreviousState = CurrentState;
 	CurrentState = NewState;
+	// Keep registration and policy warm-up intact for the drop gate's opening shot.
+	if (const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>())
+	{
+		if (AActor* Boss = Mode->GetMatchBoss(); Boss && Boss->ActorHasTag(TEXT("Aesir.MatchBoss")))
+		{
+			if (NewState == EAesirLevelFlowState::MainMenu || NewState == EAesirLevelFlowState::Exploration)
+				Boss->SetActorHiddenInGame(true);
+			else if (NewState == EAesirLevelFlowState::BossIntro || NewState == EAesirLevelFlowState::BossCombat)
+				Boss->SetActorHiddenInGame(false);
+		}
+	}
 	UE_LOG(LogAesirWarden, Display, TEXT("Level flow: %s -> %s"),
 		*UEnum::GetValueAsString(PreviousState), *UEnum::GetValueAsString(NewState));
 	OnFlowStateChanged.Broadcast(PreviousState, NewState);

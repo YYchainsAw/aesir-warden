@@ -14,7 +14,6 @@ class AAesirPlayerCharacter;
 class AController;
 class UAbilitySystemComponent;
 class UBoxComponent;
-class UInputAction;
 struct FGameplayEventData;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FAesirCombatTutorialCompleted);
@@ -27,6 +26,7 @@ class AESIRWARDEN_API AAesirCombatTutorial : public AActor
 
 public:
 	AAesirCombatTutorial();
+	void RestoreCompletedLesson();
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Combat Tutorial")
 	bool IsComplete() const { return bComplete; }
@@ -36,6 +36,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Aesir|Combat Tutorial")
 	bool IsActive() const { return !bComplete && LessonPlayer.IsValid() && Opponent.IsValid(); }
 
+	/** The HUD may be closed indefinitely. Never depend on it for lesson progression. */
+	enum class EFocus : uint8 { None, Strike, Defend, Finish, Incoming, Duel };
+	EFocus GetGuideFocus() const;
+	FKey GetRetryKey() const { return RetryKey; }
+	FKey GetSkipKey() const { return SkipKey; }
 	FKey GetGuardChallengeKey() const { return ChallengeKey; }
 	bool IsGuardChallengeQueued() const { return Challenge == EChallenge::Queued; }
 	AAesirEnemyCharacter* GetChallengeOpponent() const;
@@ -56,6 +61,7 @@ private:
 
 	void UpdateVolumes();
 	void CheckForPlayer();
+	AAesirEnemyCharacter* FindTrainingOpponent() const;
 	bool PrepareOpponent();
 	enum class EChallenge : uint8 { Off, Queued, Incoming, Fighting };
 	bool ConfigureOpponent(AAesirEnemyCharacter* Enemy);
@@ -71,8 +77,7 @@ private:
 	void UpdateOpponent(float DeltaSeconds);
 	void HandleGuard(const FGameplayEventData* Event);
 	void ObserveEvade(bool bAttacking, bool bDamageWindow, bool bEvadingWithImmunity, float PlayerHealth);
-	void ShowTip();
-	FText FormatAction(const UInputAction* Action, const FText& ActionName) const;
+	void RefreshShortcutKeys();
 
 	UFUNCTION()
 	void HandleOpponentHealthChanged(float CurrentHealth, float MaxHealth, float HealthDelta);
@@ -115,15 +120,6 @@ private:
 	UPROPERTY(EditAnywhere, Category = "Aesir|Combat Tutorial", meta = (ClampMin = "250.0", Units = "cm"))
 	float OpponentLeashRadius = 850.0f;
 
-	UPROPERTY()
-	TObjectPtr<UInputAction> LightAttackAction;
-
-	UPROPERTY()
-	TObjectPtr<UInputAction> GuardAction;
-
-	UPROPERTY()
-	TObjectPtr<UInputAction> EvadeAction;
-
 	TWeakObjectPtr<AAesirEnemyCharacter> Opponent;
 	TWeakObjectPtr<AAesirLevelFlowDirector> Flow;
 	TWeakObjectPtr<AAesirPlayerCharacter> LessonPlayer;
@@ -138,7 +134,8 @@ private:
 	bool bChallengeKeyHeld = false;
 	bool bWaitForRelease = true;
 	double NextAttackAt = 0.0;
-	double NextTipAt = 0.0;
+	double NextShortcutRefresh = 0.0;
+	bool bInLessonArea = false;
 	float HealthAtSwingStart = 0.0f;
 	bool bEvadedDuringSwing = false;
 	bool bLoggedUnavailable = false;

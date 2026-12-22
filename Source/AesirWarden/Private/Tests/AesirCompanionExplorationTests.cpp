@@ -3,7 +3,12 @@
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Combat/AesirCombatStateComponent.h"
+#include "Combat/AesirPoiseComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/DecalActor.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
@@ -28,8 +33,18 @@ bool FCompanionTeamworkTest::RunTest(const FString&)
 	TestFalse(TEXT("Cooldown suppresses repeated attacks"), Combat->HasTeamStrikeWindow(7.9));
 	TestTrue(TEXT("Hit window usable at cooldown boundary"), Combat->HasTeamStrikeWindow(8.0));
 	TestFalse(TEXT("Late attacks do not consume a stale window"), Combat->HasTeamStrikeWindow(9.1));
+	TestEqual(TEXT("Unassisted volley deals cover damage"), 12.f * Combat->AutonomousArrowScale(0.), 4.f);
+	Combat->PlayerPressureUntil = 11.;
+	TestEqual(TEXT("Pressure empowers an answering arrow"), 12.f * Combat->AutonomousArrowScale(10.), 8.f);
+	TestEqual(TEXT("Pressure expires without a new player hit"), 12.f * Combat->AutonomousArrowScale(11.), 4.f);
+	Combat->RecentArrowUntil = 8.9;
+	TestFalse(TEXT("Arrow-first respects teamwork cooldown"), Combat->CanLinkRecentArrow(7.9));
+	TestTrue(TEXT("A sword hit can meet a recent arrow"), Combat->CanLinkRecentArrow(8.5));
+	TestFalse(TEXT("Late sword cannot claim the arrow"), Combat->CanLinkRecentArrow(9.0));
 	Combat->DeferAutonomousBasicAttack();
 	TestFalse(TEXT("A player order supersedes queued assistance"), Combat->HasTeamStrikeWindow(8.5));
+	TestFalse(TEXT("Manual orders clear a recent arrow"), Combat->CanLinkRecentArrow(8.5));
+	Combat->ExecutionHoldUntil = 40.;
 	TestFalse(TEXT("No resurrection"), Combat->CanRescue(0.f, 150.f));
 	TestFalse(TEXT("No early rescue"), Combat->CanRescue(46.f, 150.f));
 	TestTrue(TEXT("Rescue at 30 percent"), Combat->CanRescue(45.f, 150.f));
@@ -37,6 +52,8 @@ bool FCompanionTeamworkTest::RunTest(const FString&)
 	TestFalse(TEXT("A second attack cannot be interrupted"), Combat->CanRescue(1.f, 150.f));
 	Combat->TeamStrikeUntil = 20.0;
 	Combat->EndLocalBossEncounter();
+	TestEqual(TEXT("Retry clears pressure"), 12.f * Combat->AutonomousArrowScale(0.), 4.f);
+	TestTrue(TEXT("Retry restores the execution opening"), Combat->ExecutionHoldUntil < 0.);
 	TestTrue(TEXT("Retry restores the rescue"), Combat->CanRescue(1.f, 150.f));
 	TestFalse(TEXT("Retry drops all old hit windows"), Combat->HasTeamStrikeWindow(10.0));
 	TestEqual(TEXT("Retry clears the teamwork cooldown"), Combat->NextTeamStrikeAt, 0.0);
@@ -49,6 +66,13 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionExplorationExecutionTest,
 
 bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 {
+	const auto Yield = &AAesirCompanionAIController::YieldSide;
+	const FVector Forward = FVector::ForwardVector;
+	TestTrue(TEXT("Make way toward the near side"), Yield(FVector(95, -23, 0), Forward, 102).Y < 0.);
+	TestTrue(TEXT("Leave a clear path alone"), Yield(FVector(95, 132, 0), Forward, 102).IsZero());
+	TestTrue(TEXT("Do not sidestep behind the player"), Yield(FVector(-105, 0, 0), Forward, 102).IsZero());
+	TestTrue(TEXT("No input means no forced movement"), Yield(FVector(98, 0, 0), FVector::ZeroVector, 102).IsZero());
+	TestTrue(TEXT("Do not cross floor levels"), Yield(FVector(90, 0, 95), Forward, 102).IsZero());
 	// InitializeStandalone creates a transient game World and its context, with no map/assets or navigation.
 	UGameInstance* Instance = NewObject<UGameInstance>(GEngine);
 	Instance->AddToRoot();
@@ -76,6 +100,16 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 	{
 		PlayerController->Possess(PlayerPawn);
 		Controller->Possess(Companion);
+		const FVector Far(1300., 0., 0.);
+		auto Stalled = [&](double Time, double X) { return Controller->NeedsFollowRepath(FVector(X,0.,0.), Far, Time); };
+		TestFalse(TEXT("First trail sample"), Stalled(0., 0.));
+		TestFalse(TEXT("Progress resets the stall clock"), Stalled(1.4, 49.));
+		TestTrue(TEXT("A stranded follower gets a new path"), Stalled(2.8, 50.));
+		TestFalse(TEXT("Do not restart the recovery every tick"), Stalled(2.9, 50.));
+		TestFalse(TEXT("No recovery at normal distance"), Stalled(4.4, 1020.));
+		Controller->bWaitingForPlayerCommand = true;
+		TestFalse(TEXT("Wait order suppresses path recovery"), Stalled(6., 50.) || Stalled(8., 50.));
+		Controller->bWaitingForPlayerCommand = false;
 		Chat->SelectedCompanionId = Companion->GetCompanionId().ToString();
 		Chat->Binding.RunId = TEXT("33333333-3333-4333-8333-333333333333");
 		Chat->ContextGeneration = 7;
@@ -117,6 +151,20 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		Controller->Discovery = EDiscovery::Read;
 		Controller->DiscoveryTarget = PlayerPawn;
 		Controller->DiscoverySince = 2.0;
+		Controller->LightClue(*Companion);
+		Controller->RevealClue(*Companion, *PlayerPawn);
+		auto* Rune = Controller->DiscoverySeal.Get();
+		if (TestNotNull(TEXT("A real wall inspection creates the rune"), Rune))
+		{
+			TestTrue(TEXT("The glyph is decorative"), Rune->IsRegistered() &&
+				Rune->GetCollisionEnabled() == ECollisionEnabled::NoCollision && !Rune->CanEverAffectNavigation());
+			Controller->RevealClue(*Companion, *PlayerPawn);
+			TestTrue(TEXT("The same inspection cannot duplicate the rune"), Controller->DiscoverySeal.Get() == Rune);
+			const double InitialHeight = Rune->GetComponentLocation().Z;
+			Controller->AnimateClue(.9, *PlayerPawn);
+			TestTrue(TEXT("The inscription rises from its source"), Rune->GetComponentLocation().Z > InitialHeight + 30.);
+			TestTrue(TEXT("One rune has no wing strokes"), Rune->GetInstanceCount() > 0 && Rune->GetInstanceCount() < 15);
+		}
 		auto UpdateClue = [&](double Now, bool bStill = true)
 		{
 			return Controller->UpdateDiscovery(*Companion, *PlayerPawn, Now, bStill);
@@ -124,6 +172,8 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestTrue(TEXT("Reading gives the initial nod time to finish"), UpdateClue(2.8) && Controller->Discovery == EDiscovery::Read);
 		TestTrue(TEXT("A stationary player gets one shared reaction"), UpdateClue(3.5) && Controller->Discovery == EDiscovery::Reacting);
 		TestFalse(TEXT("The extra reaction cannot extend the reading deadline"), UpdateClue(6.6));
+		TestFalse(TEXT("Leaving an inspection clears its seal and light"),
+			Controller->DiscoverySeal.IsValid() || Controller->DiscoveryLight.IsValid());
 		Controller->StationarySince = 7.0;
 		TestFalse(TEXT("A brief stop receives no hint"), UpdateClue(9.0));
 		TestTrue(TEXT("A long pause between clues gets a lead"), UpdateClue(13.5) &&
@@ -144,6 +194,124 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		Controller->Discovered.Add(0);
 		Controller->bSuggestedMissingClue = false;
 		TestFalse(TEXT("No missing clue remains after both finds"), UpdateClue(40.0));
+		// The second site always produces the same seal, whichever came first.
+		for (int32 Last : {0, 1})
+		{
+			Controller->RestoreDiscoveryCheckpoint(Last == 0 ? TEXT("?AesirRavenChest=1") : TEXT("?AesirRavenWall=1"));
+			TestEqual(TEXT("One clue never buys a strike"), Controller->SpendRavenCoin(50.f), 0.f);
+			Controller->Discovered.Add(Last);
+			TestTrue(TEXT("Either clue can unlock the coin"), Controller->HasRavenCoin());
+			Controller->DiscoveryIndex = Last;
+			Controller->DiscoveryTarget = PlayerPawn;
+			Controller->Discovery = EDiscovery::Read;
+			Controller->RevealClue(*Companion, *PlayerPawn);
+			if (auto* Complete = Controller->DiscoverySeal.Get())
+			{
+				TestTrue(TEXT("Both clues add the coin rim and wings"), Complete->GetInstanceCount() > 36);
+				FTransform Folded, Open;
+				const int32 Wing = Complete->GetInstanceCount() - 4;
+				const bool bFolded = Complete->GetInstanceTransform(Wing, Folded);
+				Controller->AnimateClue(1.25, *PlayerPawn);
+				TestTrue(TEXT("Raven spreads its wings during the reaction"), bFolded &&
+					Complete->GetInstanceTransform(Wing, Open) && Open.GetLocation().Y > Folded.GetLocation().Y + 12.);
+				Controller->AnimateClue(3.5, *PlayerPawn);
+				const FVector Shoulder = PlayerPawn->GetActorLocation() + PlayerPawn->GetActorRightVector() * 36. + FVector::UpVector * 46.;
+				TestTrue(TEXT("The folded coin arrives at the player"), Complete->GetComponentLocation().Equals(Shoulder, .1)
+					&& Complete->GetComponentScale().X < .25);
+			}
+			else AddError(TEXT("Missing two-clue reward"));
+			FString Unused;
+			Controller->AppendDiscoveryCheckpoint(Unused);
+			Controller->RestoreDiscoveryCheckpoint(Unused);
+			TestTrue(TEXT("A carried coin survives a retry"), Controller->HasRavenCoin());
+			TestTrue(TEXT("Retry restores discoveries without replaying the seal"),
+				!Controller->DiscoverySeal.IsValid() && Controller->GetDiscoveryCount() == 2);
+		}
+		// Resolve both directions of a confirmed team hit against a real poise component.
+		auto* Support = Instance->GetSubsystem<UCompanionCombatSubsystem>();
+		auto* Target = World->SpawnActor<AActor>(Spawn);
+		if (TestNotNull(TEXT("Combat support"), Support) && TestNotNull(TEXT("Poise target"), Target))
+		{
+			auto* HP = NewObject<UAesirHealthComponent>(Target);
+			HP->RegisterComponent();
+			HP->SynchronizeHealthFromGAS(100.f, 100.f);
+			NewObject<UAesirCombatStateComponent>(Target)->RegisterComponent();
+			auto* Poise = NewObject<UAesirPoiseComponent>(Target);
+			Poise->RegisterComponent();
+			Support->BeginLocalBossEncounter(Target);
+			Poise->OpenCounterWindow(1.f);
+			Support->ResolveTeamHit(false);
+			TestTrue(TEXT("A reserved counter cannot spend the coin"), Controller->HasRavenCoin() && Poise->IsCounterWindowOpen());
+			Poise->ResetPoise();
+			Poise->ApplyPoiseDamage(Poise->GetMaxPoise() - 17.f);
+			Support->ResolveTeamHit(true);
+			TestTrue(TEXT("No coin lost to overkill"), Controller->HasRavenCoin() && Poise->IsBroken());
+			Poise->ResetPoise();
+			Support->ResolveTeamHit(false);
+			TestEqual(TEXT("Raven strike earns eight bonus poise damage"), Poise->GetMaxPoise() - Poise->GetCurrentPoise(), 26.f);
+			FString Spent;
+			Controller->AppendDiscoveryCheckpoint(Spent);
+			Controller->RestoreDiscoveryCheckpoint(FString());
+			Controller->RestoreDiscoveryCheckpoint(Spent);
+			TestTrue(TEXT("Retry preserves the clues but not a consumed coin"),
+				!Controller->HasRavenCoin() && Controller->GetDiscoveryCount() == 2);
+			Support->ResolveTeamHit(true);
+			TestEqual(TEXT("Later combos return to eighteen poise damage"), Poise->GetMaxPoise() - Poise->GetCurrentPoise(), 44.f);
+			Poise->ResetPoise();
+			Poise->ApplyPoiseDamage(Poise->GetMaxPoise() - 22.f);
+			Controller->RestoreDiscoveryCheckpoint(TEXT("?AesirRavenChest=1?AesirRavenWall=1"));
+			Support->ResolveTeamHit(true);
+			TestTrue(TEXT("Arrow-first can spend a coin to break the last four points"), Poise->IsBroken() && !Controller->HasRavenCoin());
+			Support->EndLocalBossEncounter();
+			Target->Destroy();
+		}
+		// Recreate the actual authored wall without depending on the Main map.
+		Controller->RestoreDiscoveryCheckpoint(FString());
+		auto* Wall = World->SpawnActor<ADecalActor>(FVector(3377, 24, 2719), FRotator::ZeroRotator, Spawn);
+		PlayerPawn->SetActorLocation(FVector(3520, 125, 2630));
+		Companion->SetActorLocation(FVector(3500, 300, 2630));
+		TestTrue(TEXT("Passing a wall records a sighting without collecting it"),
+			Wall && UpdateClue(41.0, false) && Controller->Discovery == EDiscovery::Noticed &&
+			Controller->LastNoticedClue == 0 && Controller->GetDiscoveryCount() == 0);
+		PlayerPawn->SetActorLocation(FVector(3860, 125, 2630));
+		TestFalse(TEXT("Leaving the wall frees Alice before the edge of the site"), UpdateClue(41.7, false));
+		TestTrue(TEXT("The old prompt is gone"), Controller->GetDiscoveryHint().IsEmpty());
+		PlayerPawn->SetActorLocation(FVector(4450, -555, 2700));
+		Companion->SetActorLocation(FVector(4270, -555, 2700));
+		Controller->StationarySince = 42.0;
+		TestTrue(TEXT("First missed site can be revisited by invitation"),
+			UpdateClue(47.0) && Controller->Discovery == EDiscovery::Suggesting &&
+			Controller->DiscoveryTarget.Get() == Wall && Controller->GetDiscoveryHint().ToString().Contains(TEXT("[F]")));
+		TestFalse(TEXT("No navigation data means no guide movement"), Controller->StartClueGuide(*PlayerPawn));
+		TestFalse(TEXT("Ignoring the offer never forces a walk"), UpdateClue(47.2, false));
+		TestFalse(TEXT("Passing the same site cannot spam offers"), UpdateClue(53.0));
+
+		// Model a completed move, with the player still a few steps behind.
+		auto ArriveAtWall = [&]()
+		{
+			Controller->Discovery = EDiscovery::Guiding;
+			Controller->DiscoveryTarget = Wall;
+			Controller->DiscoveryIndex = 0;
+			Controller->DiscoverySince = 54.0;
+			Controller->ClosestClueDistance = 650.0;
+			Companion->SetActorLocation(FVector(3490, 123, 2630));
+			PlayerPawn->SetActorLocation(FVector(4100, 123, 2630));
+		};
+		ArriveAtWall();
+		TestTrue(TEXT("Guide looks back and waits"), UpdateClue(55.0) && Controller->Discovery == EDiscovery::Guiding);
+		PlayerPawn->SetActorLocation(FVector(4310, 123, 2630));
+		TestFalse(TEXT("Turning away releases the guide"), UpdateClue(55.5, false));
+		ArriveAtWall();
+		PlayerPawn->SetActorLocation(FVector(3690, 123, 2630));
+		TestTrue(TEXT("Catching up starts examination"), UpdateClue(56.0) && Controller->Discovery == EDiscovery::Studying);
+		TestEqual(TEXT("A guide never completes a clue for the player"), Controller->GetDiscoveryCount(), 0);
+		ArriveAtWall();
+		TestFalse(TEXT("Standing still cannot strand Alice indefinitely"), UpdateClue(70.1));
+		ArriveAtWall();
+		Controller->RestoreDiscoveryCheckpoint(TEXT("?AesirRavenWall=1?AesirRavenChest=1"));
+		TestTrue(TEXT("Restoring clears the guide, not just the text"), Controller->Discovery == EDiscovery::None &&
+			!Controller->DiscoveryTarget.IsValid() && Controller->LastNoticedClue == INDEX_NONE &&
+			!Controller->bSuggestedMissingClue && Controller->GetDiscoveryCount() == 2);
 		PlayerPawn->SetActorLocation(OriginalPlayer);
 		Companion->SetActorLocation(OriginalCompanion);
 

@@ -8,6 +8,7 @@
 #include "Misc/PackageName.h"
 #include "AnimNotifies/AnimNotify_PlayMontageNotify.h"
 #include "Engine/World.h"
+#include "Framework/AesirCombatPrototypeGameMode.h"
 #include "TimerManager.h"
 #include "AI/Boss/AesirBossActionComponent.h"
 #include "AI/Boss/AesirBossAIController.h"
@@ -45,30 +46,86 @@ namespace
 	}
 }
 
+const AesirBossAttackTiming::FBladeMove* AesirBossAttackTiming::SelectBladeMove(
+	EAesirBossAction Action, bool bPhaseTwo, bool bFollow, bool bAlternate)
+{
+	// Seconds on Kwang's FX_weapon_tip track. Ignore the low drag between Combo5's two cuts.
+	static constexpr FContact Sweeps[] = {{.49f, .68f}, {1.66f, 1.85f}, {2.90f, 3.08f}};
+	static constexpr FContact Flurry[] = {{.50f, .69f}, {1.40f, 1.61f}, {2.15f, 2.35f}};
+	static constexpr FContact Heavy[] = {{.77f, .97f}, {2.61f, 2.84f}};
+	// The return arc of Combo8 passes behind the boss at 1.47s.
+	static constexpr FContact Overheads[] = {{.98f, 1.17f}, {1.78f, 1.98f}};
+	static constexpr FContact Crosscuts[] = {{.41f, .60f}, {1.53f, 1.73f}, {2.94f, 3.14f}};
+	static constexpr FContact Slam[] = {{1.16f, 1.39f}};
+	static constexpr FContact Reverse[] = {{.46f, .66f}};
+	static constexpr FContact Cleave[] = {{.77f, .99f}};
+	static const FBladeMove First = {TEXT("7"), Sweeps};
+	static const FBladeMove Second = {TEXT("10"), Flurry};
+	static const FBladeMove DoubleCut = {TEXT("5"), Heavy};
+	static const FBladeMove OverheadPair = {TEXT("8"), Overheads, true};
+	static const FBladeMove CrossCombo = {TEXT("1"), Crosscuts, true};
+	static const FBladeMove GroundStrike = {TEXT("10_Stage2_Complete"), Slam};
+	static const FBladeMove Reversal = {TEXT("6"), Reverse};
+	static const FBladeMove Finisher = {TEXT("10_Stage3_Complete"), Cleave};
+	if (bFollow && !bPhaseTwo) return nullptr;
+	switch (Action)
+	{
+	case EAesirBossAction::LightAttack:
+		if (bFollow) return &Reversal;
+		if (bPhaseTwo) return &Second;
+		return bAlternate ? &CrossCombo : &First;
+	case EAesirBossAction::HeavyAttack:
+		if (bFollow) return &Finisher;
+		return bAlternate ? &OverheadPair : &DoubleCut;
+	case EAesirBossAction::UnblockableAreaSkill: return bFollow ? nullptr : &GroundStrike;
+	default: return nullptr; // The gap closer keeps its motion-warping montage.
+	}
+}
+
+UAnimSequence* AesirBossAttackTiming::LoadBladeSequence(const FBladeMove& Move)
+{
+	const FString Asset = FString::Printf(TEXT("A_GreatSwordCombatAnimationV1_AttackCombo%s_IP"), Move.Clip);
+	const FString Package = (Move.bCombatFolder ? TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Attack/")
+		: TEXT("/Game/Aesir/Animations/Enemies/Boss/Library/IP/")) + Asset;
+	return FPackageName::DoesPackageExist(Package) ?
+		LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset)) : nullptr;
+}
+
 UAnimMontage* AesirBossAttackTiming::BladeMontage(
-	const UAnimMontage& Opener, UAnimSequence* Sequence, float Start, float End)
+	const UAnimMontage& Opener, UAnimSequence* Sequence, TConstArrayView<FContact> Contacts)
 {
 	if (!IsValid(Sequence) || !Sequence->GetSkeleton() || Sequence->GetSkeleton() != Opener.GetSkeleton() ||
-		Opener.SlotAnimTracks.IsEmpty() || Start < 0.35f || End - Start < 0.1f ||
-		End + 0.3f > Sequence->GetPlayLength())
-		return nullptr;
-
+		Opener.SlotAnimTracks.IsEmpty() || Contacts.IsEmpty()) return nullptr;
+	float PreviousEnd = 0.f;
+	for (const FContact& Hit : Contacts)
+	{
+		if (Hit.Start < .35f || Hit.Start <= PreviousEnd || Hit.End - Hit.Start < .1f ||
+			Hit.End + .30f > Sequence->GetPlayLength()) return nullptr;
+		PreviousEnd = Hit.End;
+	}
 	for (const auto& Source : Opener.Notifies)
 	{
 		const auto* Window = Cast<UAnimNotify_PlayMontageNotifyWindow>(Source.NotifyStateClass.Get());
 		if (!Window || Window->GetNotifyName() != TEXT("AttackWindow")) continue;
-
+		// Ease into locomotion as the blade settles. Keep every swing and the
+		// phase link in real time, trimming only the long neutral tail of openers.
+		const float Tail = Sequence->GetPlayLength() - Contacts.Last().End;
+		const float BlendTrigger = Contacts.Num() > 1 ? FMath::Clamp(Tail - 1.25f, .28f, .74f) : .28f;
 		auto* Montage = UAnimMontage::CreateSlotAnimationAsDynamicMontage(
-			Sequence, Opener.SlotAnimTracks[0].SlotName, 0.15f, 0.2f);
+			Sequence, Opener.SlotAnimTracks[0].SlotName, .15f, .28f, 1.f, 1, BlendTrigger);
 		if (!Montage) return nullptr;
-		// Only borrow the stateless window notify, never source times, sections or combo inputs.
-		FAnimNotifyEvent& Event = Montage->Notifies.AddDefaulted_GetRef();
-		Event.NotifyStateClass = Source.NotifyStateClass;
-		Event.NotifyName = Source.NotifyName;
-		Event.MontageTickType = EMontageNotifyTickType::BranchingPoint;
-		Event.Link(Montage, Start);
-		Event.EndLink.Link(Montage, End);
-		Event.SetDuration(End - Start);
+		Montage->BlendIn.SetBlendOption(EAlphaBlendOption::Cubic);
+		Montage->BlendOut.SetBlendOption(EAlphaBlendOption::Cubic);
+		for (const FContact& Hit : Contacts)
+		{
+			FAnimNotifyEvent& Event = Montage->Notifies.AddDefaulted_GetRef();
+			Event.NotifyStateClass = Source.NotifyStateClass;
+			Event.NotifyName = Source.NotifyName;
+			Event.MontageTickType = EMontageNotifyTickType::BranchingPoint;
+			Event.Link(Montage, Hit.Start);
+			Event.EndLink.Link(Montage, Hit.End);
+			Event.SetDuration(Hit.End - Hit.Start);
+		}
 #if WITH_EDITOR
 		Montage->InitializeNotifyTrack();
 #endif
@@ -76,6 +133,19 @@ UAnimMontage* AesirBossAttackTiming::BladeMontage(
 		return Montage;
 	}
 	return nullptr;
+}
+
+bool AesirBossAttackTiming::IsReturnWindup(const UAnimMontage& Montage, float Position, float Lead)
+{
+	// A blade montage contains only ordered contact windows. Never repeat the
+	// opener cue or let an earlier strike arm the warning for a later one.
+	for (int32 Index = 1; Index < Montage.Notifies.Num(); ++Index)
+	{
+		const float Remaining = Montage.Notifies[Index].GetTriggerTime() - Position;
+		if (Remaining > 0.f)
+			return Remaining <= Lead && Position >= Montage.Notifies[Index - 1].GetEndTriggerTime();
+	}
+	return false;
 }
 
 float AesirBossAttackTiming::ReversalStart(const UAnimMontage& Montage)
@@ -192,21 +262,24 @@ void UAesirBossAttackAbility::ActivateAbility(
 	const bool bFollow = bPhaseTwo && Actions->IsStartingFollowThrough();
 	const bool bLight = AttackAction == EAesirBossAction::LightAttack;
 	bool bCustom = false;
-	if (bFollow)
+	const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	const auto* Move = Mode && Mode->GetMatchBoss() == AvatarActor
+		? AesirBossAttackTiming::SelectBladeMove(AttackAction, bPhaseTwo, bFollow,
+			Actions && Actions->UseAlternateOpener(AttackAction)) : nullptr;
+	if (Move)
 	{
-		const TCHAR* Asset = bLight ? TEXT("AS_Boss_Reversal") : TEXT("AS_Boss_Cleave");
-		const FString Package = FString(TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Attack/")) + Asset;
 		const EAesirAttackType Type = ResolveAttackType(AttackAction);
 		const auto* Opener = ActiveCombatComponent->GetAttackOpener(Type);
-		if (Opener && FPackageName::DoesPackageExist(Package))
+		auto* Sequence = AesirBossAttackTiming::LoadBladeSequence(*Move);
+		auto* Variant = Opener ? AesirBossAttackTiming::BladeMontage(*Opener, Sequence, Move->Contacts) : nullptr;
+		bCustom = Variant && ActiveCombatComponent->TryAttackVariant(Type, Variant);
+		if (!IsActive() || !IsValid(ActiveCombatComponent)) return;
+		if (bCustom)
 		{
-			auto* Sequence = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset));
-			auto* Variant = AesirBossAttackTiming::BladeMontage(*Opener, Sequence,
-				bLight ? AesirBossAttackTiming::ReversalWindowStart : AesirBossAttackTiming::CleaveWindowStart,
-				bLight ? AesirBossAttackTiming::ReversalWindowEnd : AesirBossAttackTiming::CleaveWindowEnd);
-			bCustom = Variant && ActiveCombatComponent->TryAttackVariant(Type, Variant);
-			if (!IsActive() || !IsValid(ActiveCombatComponent)) return;
-			if (bCustom) BladeVariant = Asset;
+			if (Actions && !bFollow) Actions->RecordBladeOpener(AttackAction);
+			BladeVariant = Sequence->GetName();
+			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_GREATSWORD clip=%s phase=%d follow=%d contacts=%d"),
+				*BladeVariant, bPhaseTwo ? 2 : 1, bFollow, Move->Contacts.Num());
 		}
 	}
 
@@ -285,13 +358,17 @@ void UAesirBossAttackAbility::ActivateAbility(
 	{
 		const float End = AesirBossAttackTiming::LastWindowEnd(*Instance->Montage);
 		if (End > 0.0f)
+		{
 			ComboPosition = End + AesirBossAttackTiming::LinkDelay(AttackAction);
+			if (bCustom && !bPhaseTwo) BladeRecoveryAt = End;
+		}
 	}
 	const float HeavyLead = bPhaseTwo
 		? FMath::Max(HeavyFacingLockLead, AesirBossAttackTiming::PhaseLockLead) : HeavyFacingLockLead;
-	FacingLockPosition = (bCustom || AttackAction == EAesirBossAction::HeavyAttack)
+	FacingLockPosition = ((bCustom && bFollow) || AttackAction == EAesirBossAction::HeavyAttack ||
+		(bCustom && AttackAction == EAesirBossAction::UnblockableAreaSkill))
 		? AesirBossAttackTiming::LockPosition(
-			AesirBossAttackTiming::FirstWindowPosition(*Instance->Montage), bCustom ? 0.36f : HeavyLead)
+			AesirBossAttackTiming::FirstWindowPosition(*Instance->Montage), bCustom && bFollow ? 0.36f : HeavyLead)
 		: -1.0f;
 
 	GetWorld()->GetTimerManager().SetTimer(PlaybackTimer, this,
@@ -343,6 +420,16 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		return;
 	}
 
+	if (bBladeWindowStarted && Instance->IsPlaying() && Instance->IsActive() &&
+		IsValid(ActiveCombatComponent) && AesirBossAttackTiming::IsReturnWindup(
+			*Instance->Montage, Instance->GetPosition(), AttackAction == EAesirBossAction::HeavyAttack ? .48f : .32f) &&
+		ActiveCombatComponent->ResumeAttackTelegraph(Instance->Montage))
+	{
+		UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_RETURN_TELL variant=%s instance=%d position=%.3f"),
+			*BladeVariant, AttackInstanceId, Instance->GetPosition());
+		return;
+	}
+
 	if (RestoreBladeRateAt > 0.f && Instance->GetPosition() >= RestoreBladeRateAt)
 	{
 		Anim->Montage_SetPlayRate(Instance->Montage, 1.f);
@@ -361,8 +448,8 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		if (FacingController.IsValid()) FacingController->LockActionFacing();
 	}
 
-	// Pay off defending the single-swing follow-up, never a cancelled windup
-	// or the pause between strikes in a fallback multi-hit montage.
+	// Wait for the last trace. Crossing half health before this point
+	// still permits a link, but never link after advertising a punish.
 	if (bBladeWindowStarted && BladeRecoveryAt > 0.f && Instance->GetPosition() >= BladeRecoveryAt &&
 		Instance->IsActive() && IsValid(ActiveCombatComponent) && !ActiveCombatComponent->IsDamageWindowActive())
 	{
@@ -370,9 +457,11 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 		const auto* Actions = FacingController.IsValid() ? FacingController->GetBossActionComponent() : nullptr;
 		AActor* Boss = ActorInfo->AvatarActor.Get();
 		auto* Poise = IsValid(Boss) ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
-		constexpr float Duration = 1.2f;
-		if (Actions && Actions->IsPhaseTwo() && Poise && Poise->OpenCounterWindow(Duration))
+		const float Duration = Actions ? AesirBossAttackTiming::OpeningDuration(
+			AttackAction, Actions->IsPhaseTwo(), ComboPosition < 0.f, false) : 0.f;
+		if (Duration > 0.f && Poise && Poise->OpenCounterWindow(Duration))
 		{
+			ComboPosition = -1.f;
 			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING variant=%s instance=%d duration=%.2f"),
 				*BladeVariant, AttackInstanceId, Duration);
 		}
@@ -394,6 +483,16 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 	FAesirBossComboSample Sample;
 	if (!Actions->PrepareFollowThrough(AttackAction, Sample))
 	{
+		// No opening between cuts or when a valid follow-through is pending.
+		const float Duration = AesirBossAttackTiming::OpeningDuration(AttackAction, true, false,
+			Sample.Result == TEXT("Cooldown") || Sample.Result == TEXT("OutsideArc"));
+		if (bBladeWindowStarted && Duration > 0.f)
+		{
+			AActor* Boss = ActorInfo->AvatarActor.Get();
+			auto* Poise = IsValid(Boss) ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+			if (Poise && !Poise->IsCounterWindowOpen() && Poise->OpenCounterWindow(Duration))
+				UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING recovery=%s duration=%.2f"), *Sample.Result, Duration);
+		}
 		if (IsValid(Telemetry) && Sample.Result != TEXT("InvalidState"))
 			Telemetry->RecordPhaseCombo(AttackAction, OpenerStartedAt, Sample);
 		return;

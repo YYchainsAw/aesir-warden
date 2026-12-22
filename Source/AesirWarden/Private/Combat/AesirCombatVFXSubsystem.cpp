@@ -13,6 +13,8 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "Kismet/GameplayStatics.h"
+#include "Camera/PlayerCameraManager.h"
 #include "GameFramework/Character.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
@@ -41,17 +43,22 @@ namespace
 
 	const FName TintParameter(TEXT("Tint"));
 	const FName GlowParameter(TEXT("Glow"));
-	const FName RightHand(TEXT("hand_r"));
+	const FName AliceBow(TEXT("bow_base"));
 
 	TAutoConsoleVariable<float> CVarBladeGlow(TEXT("Aesir.Player.BladeGlow"), 1.f,
 		TEXT("Player sword trail intensity for the Main map. Range 0 to 3."));
+
+	FLinearColor ScaleEmissive(FLinearColor Color, float Gain)
+	{
+		return FLinearColor(Color.R * Gain, Color.G * Gain, Color.B * Gain, Color.A);
+	}
 
 	FLinearColor BladeGlow(FLinearColor Color)
 	{
 		// Main uses daylight exposure around EV 9. The source systems were
 		// authored at preview-room exposure. Preserve opacity and tint.
 		const float Gain = 360.f * FMath::Clamp(CVarBladeGlow.GetValueOnGameThread(), 0.f, 3.f);
-		return FLinearColor(Color.R * Gain, Color.G * Gain, Color.B * Gain, Color.A);
+		return ScaleEmissive(Color, Gain);
 	}
 
 	// SoftTofu's ribbon facing and fire cylinder use local Z. TraceStart and
@@ -119,12 +126,14 @@ void UAesirCombatVFXSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	ChargeFire = LoadBladeFX(TEXT("Fire/NS_Sword_Fire"));
 	FireTrail = LoadBladeFX(TEXT("Fire/NS_SlashTrail_Fire_Loop"));
 	CounterTrail = LoadBladeFX(TEXT("Lightning/NS_SlashTrail_Lightning_Loop"));
+	IceTrail = LoadBladeFX(TEXT("Ice/NS_SlashTrail_Ice_Loop"));
+	IceImpact = LoadBladeFX(TEXT("Ice/NS_Hit_Ice_Once"));
 	PerfectHit = LoadBladeFX(TEXT("Lightning/NS_Hit_Lightning_once"));
 #if WITH_EDITORONLY_DATA
 	// Queue deferred Niagara compilation while the opening is still running in PIE.
 	for (UNiagaraSystem* System : {DirtImpactSystem.Get(), LightningSystem.Get(), MetalImpactSystem.Get(),
 		SparkBurstSystem.Get(), ArcaneBurstSystem.Get(), WeaponTrailSystem.Get(),
-		BladeTrail.Get(), BladeHit.Get(), ChargeFire.Get(), FireTrail.Get(), CounterTrail.Get(), PerfectHit.Get()})
+		BladeTrail.Get(), BladeHit.Get(), ChargeFire.Get(), FireTrail.Get(), CounterTrail.Get(), PerfectHit.Get(), IceTrail.Get(), IceImpact.Get()})
 	{
 		if (System && System->NeedsRequestCompile())
 		{
@@ -296,9 +305,9 @@ void UAesirCombatVFXSubsystem::SpawnAliceWarmup(AActor* Alice)
 	{
 		Visual->Actor = Alice;
 		Visual->HandMesh = Alice->FindComponentByClass<USkeletalMeshComponent>();
-		if (USkeletalMeshComponent* Mesh = Visual->HandMesh.Get(); Mesh && Mesh->DoesSocketExist(RightHand))
+		if (USkeletalMeshComponent* Mesh = Visual->HandMesh.Get(); Mesh && Mesh->DoesSocketExist(AliceBow))
 		{
-			Visual->HandSocket = RightHand;
+			Visual->HandSocket = AliceBow;
 		}
 		UpdateVisual(*Visual);
 		UE_LOG(LogAesirWarden, Display, TEXT("Combat VFX spawned: AliceWarmup"));
@@ -308,6 +317,39 @@ void UAesirCombatVFXSubsystem::SpawnAliceWarmup(AActor* Alice)
 void UAesirCombatVFXSubsystem::StopAliceWarmup(AActor* Alice)
 {
 	StopOwnedVisual(EEffect::AliceWarmup, Alice);
+}
+
+void UAesirCombatVFXSubsystem::SpawnAliceArrow(AActor* Alice, const FVector& Impact, bool bExplosion)
+{
+	if (!IsLiveVisualOwner(Alice)) return;
+	const auto* Mesh = Alice->FindComponentByClass<USkeletalMeshComponent>();
+	if (!Mesh || !Mesh->DoesSocketExist(AliceBow)) return;
+	const FVector Start = Mesh->GetSocketLocation(AliceBow);
+	const FVector Delta = Impact - Start;
+	if (Delta.SizeSquared() < FMath::Square(20.0)) return;
+	const FLinearColor Color = bExplosion ? FLinearColor(0.57f, 0.26f, 1.f) : FLinearColor(0.22f, 0.91f, 1.f);
+	if (FVisual* Trail = CreateVisual(EEffect::AliceArrow, Start, 10, bExplosion ? 0.24f : 0.16f, Color))
+	{
+		Trail->ArrowDelta = Delta;
+		UpdateVisual(*Trail);
+		UE_LOG(LogAesirWarden, Verbose, TEXT("Alice arrow trail: power=%d length=%.0f"), bExplosion, Delta.Size());
+	}
+}
+
+void UAesirCombatVFXSubsystem::ShowTeamMark(AActor* Boss, float Duration)
+{
+	if (!IsLiveVisualOwner(Boss)) return;
+	HideTeamMark(Boss);
+	if (FVisual* Mark = CreateVisual(EEffect::TeamMark, Boss->GetActorLocation(), 5, Duration, FLinearColor(0.12f, 0.92f, 1.f)))
+	{
+		Mark->Actor = Boss;
+		UpdateVisual(*Mark);
+	}
+}
+
+void UAesirCombatVFXSubsystem::HideTeamMark(AActor* Boss)
+{
+	StopOwnedVisual(EEffect::TeamMark, Boss);
 }
 
 void UAesirCombatVFXSubsystem::SpawnAliceExplosion(const FVector& Location)
@@ -377,6 +419,26 @@ void UAesirCombatVFXSubsystem::TrackNiagara(UNiagaraComponent& Component, float 
 	TrackedNiagara.Add({&Component, SwingOwner, Lifetime});
 }
 
+void UAesirCombatVFXSubsystem::SpawnBossReveal(AActor* Boss, const FVector& Tip)
+{
+	if (!IsLiveVisualOwner(Boss) || !CanSpawnNiagara()) return;
+	const FVector Origin = Tip + FVector::UpVector * 480. - Boss->GetActorRightVector() * 130.;
+	if (auto* Bolt = CreateNiagaraBurst(LightningSystem, Origin, FRotator::ZeroRotator, 1.f))
+	{
+		Bolt->SetVariablePosition(TEXT("User.PositionTarget"), Tip);
+		TrackNiagara(*Bolt, .44f);
+		ActivateNiagara(*Bolt, TEXT("BossRevealBolt"));
+	}
+	SpawnMetalImpact(Tip, -FVector::UpVector, FLinearColor(.39f, .78f, 1.f), .65f, TEXT("BossRevealTip"));
+	if (auto* Dust = CreateNiagaraBurst(DirtImpactSystem, GroundMarkPosition(*Boss), FRotator::ZeroRotator, .57f))
+	{
+		Dust->SetEmitterEnable(TEXT("NE_PostProcess"), false);
+		SetExposedColor(*Dust, TEXT("User.Dust Color"), FLinearColor(.25f, .37f, .48f));
+		TrackNiagara(*Dust, .9f);
+		ActivateNiagara(*Dust, TEXT("BossRevealDust"));
+	}
+}
+
 void UAesirCombatVFXSubsystem::SpawnBossPhaseShift(AActor* Boss)
 {
 	if (!IsLiveVisualOwner(Boss))
@@ -411,6 +473,34 @@ void UAesirCombatVFXSubsystem::SpawnBossPhaseShift(AActor* Boss)
 	}
 }
 
+void UAesirCombatVFXSubsystem::StartBossSwing(AActor* Boss, UMeshComponent* WeaponMesh, FName Socket,
+	const FVector& BladeStart, EAesirAttackType Type, bool bPhaseTwo)
+{
+	if (!CanSpawnNiagara() || !IsLiveVisualOwner(Boss) || !IsValid(WeaponMesh)) return;
+	StopWeaponSwing(Boss);
+	const bool bArea = Type == EAesirAttackType::UnblockableArea;
+	const bool bHeavy = bArea || Type == EAesirAttackType::Heavy;
+	const bool bLightning = bPhaseTwo || Type == EAesirAttackType::GapCloser;
+	UNiagaraSystem* System = bLightning && CounterTrail ? CounterTrail.Get() :
+		IceTrail ? IceTrail.Get() : BladeTrail.Get();
+	if (!System) return;
+	float Length = 0.f;
+	if (auto* Trail = AttachBladeEffect(System, *WeaponMesh, Socket, BladeStart, Length))
+	{
+		Trail->SetVariableFloat(TEXT("User.Lifetime_SlashTrail"), bHeavy ? .18f : .12f);
+		Trail->SetVariableFloat(TEXT("User.Trail Width"), Length * (bHeavy ? .88f : .64f));
+		Trail->SetVariableFloat(TEXT("User.SpawnRate_SlashTrail"), 96.f);
+		Trail->SetVariableVec3(TEXT("User.EndParticle_Position"), FVector(0, 0, Length * .5f));
+		// Lightning has its own emissive end particle. The daylight gain used for
+		// plain ribbons blows it out when the greatsword crosses the camera.
+		const FLinearColor Tint = bArea ? FLinearColor(140, 21, 3)
+			: bLightning ? FLinearColor(52, 55, 125) : FLinearColor(10, 60, 104);
+		SetExposedColor(*Trail, TEXT("User.Color_"), ScaleEmissive(Tint, System == CounterTrail ? 6.f : 360.f));
+		TrackNiagara(*Trail, 1.35f, Boss);
+		ActivateNiagara(*Trail, bArea ? TEXT("BossAreaBlade") : bLightning ? TEXT("BossStormBlade") : TEXT("BossFrostBlade"));
+	}
+}
+
 void UAesirCombatVFXSubsystem::SpawnBossAttackImpact(AActor* Boss, EAesirAttackType AttackType,
 	const FVector& GroundLocation)
 {
@@ -420,6 +510,14 @@ void UAesirCombatVFXSubsystem::SpawnBossAttackImpact(AActor* Boss, EAesirAttackT
 		return;
 	}
 
+	if (auto* Burst = CreateNiagaraBurst(IceImpact, GroundLocation, FRotator::ZeroRotator, bArea ? .95f : .62f))
+	{
+		Burst->SetVariableFloat(TEXT("User.Camera Offset Amount"), 0.f);
+		Burst->SetVariableFloat(TEXT("User.Brightness"), bArea ? 640.f : 320.f);
+		Burst->SetVariableInt(TEXT("User.Spawn Count_Spark"), bArea ? 40 : 22);
+		TrackNiagara(*Burst, 1.2f);
+		ActivateNiagara(*Burst, TEXT("BossFrostImpact"));
+	}
 	if (UNiagaraComponent* Dust = CreateNiagaraBurst(DirtImpactSystem, GroundLocation + FVector(0, 0, 8),
 		FRotator(0.0, Boss->GetActorRotation().Yaw, 0.0), bArea ? 1.12f : 0.84f))
 	{
@@ -474,6 +572,17 @@ void UAesirCombatVFXSubsystem::SpawnMetalImpact(const FVector& Location, const F
 	}
 }
 
+void UAesirCombatVFXSubsystem::SpawnGuardEmbers(const FVector& Location)
+{
+	// A world-space one-shot can outlive the fallen guard and its weapon.
+	if (auto* Sparks = CreateNiagaraBurst(SparkBurstSystem, Location, FVector::UpVector.Rotation(), .38f))
+	{
+		SetExposedColor(*Sparks, TEXT("User.Spark Color Gain"), FLinearColor(1.f, .46f, .10f));
+		Sparks->SetVariableFloat(TEXT("User.Speed"), .20f);
+		ActivateNiagara(*Sparks, TEXT("GuardEmbers"));
+	}
+}
+
 void UAesirCombatVFXSubsystem::SpawnGuardImpact(const FVector& Location, const FVector& OutgoingNormal, bool bPerfect)
 {
 	if (bPerfect)
@@ -510,7 +619,7 @@ void UAesirCombatVFXSubsystem::SpawnGuardImpact(const FVector& Location, const F
 void UAesirCombatVFXSubsystem::StartPlayerCharge(AActor* Player, UMeshComponent* WeaponMesh, FName Socket)
 {
 	if (!CanSpawnNiagara() || !ChargeFire || !IsLiveVisualOwner(Player) || !IsValid(WeaponMesh)) return;
-	StopPlayerSwing(Player);
+	StopWeaponSwing(Player);
 	const FName BaseSocket = WeaponMesh->DoesSocketExist(TEXT("TraceStart")) ?
 		TEXT("TraceStart") : TEXT("FX_Sword_Bottom");
 	if (!WeaponMesh->DoesSocketExist(Socket) || !WeaponMesh->DoesSocketExist(BaseSocket)) return;
@@ -534,7 +643,7 @@ void UAesirCombatVFXSubsystem::StartPlayerSwing(AActor* Player, UMeshComponent* 
 	{
 		return;
 	}
-	StopPlayerSwing(Player);
+	StopWeaponSwing(Player);
 	UNiagaraSystem* System = bCounter && CounterTrail ? CounterTrail.Get() :
 		bFire && FireTrail ? FireTrail.Get() : BladeTrail.Get();
 	if (System)
@@ -631,7 +740,7 @@ void UAesirCombatVFXSubsystem::SamplePlayerSwing(const AActor* Player, const FVe
 	UpdateVisual(*Swing);
 }
 
-void UAesirCombatVFXSubsystem::StopPlayerSwing(AActor* Player)
+void UAesirCombatVFXSubsystem::StopWeaponSwing(AActor* Player)
 {
 	if (!Player)
 	{
@@ -705,7 +814,7 @@ void UAesirCombatVFXSubsystem::Tick(float DeltaSeconds)
 	{
 		FVisual& Visual = Visuals[Index];
 		Visual.Age += DeltaSeconds;
-		const bool bUsesOwner = Visual.Kind == EEffect::Warning || Visual.Kind == EEffect::AliceWarmup;
+		const bool bUsesOwner = Visual.Kind == EEffect::Warning || Visual.Kind == EEffect::AliceWarmup || Visual.Kind == EEffect::TeamMark;
 		if (!Visual.Mesh.IsValid() || Visual.Age >= Visual.Lifetime || (bUsesOwner && !IsLiveVisualOwner(Visual.Actor.Get())))
 		{
 			RemoveVisual(Index);
@@ -781,6 +890,43 @@ void UAesirCombatVFXSubsystem::UpdateVisual(FVisual& Visual)
 		break;
 	}
 
+	case EEffect::TeamMark:
+	{
+		const AActor* Target = Visual.Actor.Get();
+		const auto* Camera = UGameplayStatics::GetPlayerCameraManager(this, 0);
+		if (!Target || !Camera) return;
+		const FVector Chest = Target->GetActorLocation() + FVector(0, 0, 43);
+		const FVector TowardCamera = (Camera->GetCameraLocation() - Chest).GetSafeNormal();
+		Mesh->SetWorldLocationAndRotation(Chest + TowardCamera * 69., TowardCamera.Rotation());
+		const float Pulse = 1.f + 0.09f * FMath::Sin(Visual.Age * 11.f);
+		const float Radius = (11.f + 5.f * Fade) * Pulse;
+		for (int32 I = 0; I < 4; ++I)
+		{
+			const FQuat Turn(FVector::ForwardVector, (I + 0.5f) * UE_HALF_PI);
+			Visual.Pieces[I] = FTransform(Turn, Turn.RotateVector(FVector(0, Radius, 0)),
+				FVector(0.016, 0.018, Radius * 0.014));
+		}
+		Visual.Pieces[4] = FTransform(FRotator(0, 0, 45), FVector::ZeroVector, FVector(0.045 * Pulse));
+		Glow = 4.f * Pulse * FMath::Min(1.f, Fade * 6.f);
+		break;
+	}
+	case EEffect::AliceArrow:
+	{
+		// GAS confirms an instant hit. Leave a taper that burns away towards
+		// the impact instead of showing a projectile arriving after damage.
+		const FQuat Aim = Visual.ArrowDelta.Rotation().Quaternion();
+		const double Step = (1.0 - EaseOut) / Visual.Pieces.Num();
+		const double Length = Visual.ArrowDelta.Size() * Step;
+		for (int32 Index = 0; Index < Visual.Pieces.Num(); ++Index)
+		{
+			const double T = (Index + 0.5) / Visual.Pieces.Num();
+			const double Width = (0.5 + 1.9 * T) * Fade;
+			Visual.Pieces[Index] = FTransform(Aim, Visual.ArrowDelta * (EaseOut + (Index + 0.5) * Step),
+				FVector(Length * 1.02, Width, Width) * 0.01);
+		}
+		Glow = 6.f * Fade;
+		break;
+	}
 	case EEffect::AliceExplosion:
 		DrawRing(Visual.Pieces, ExplosionRingPieces, FMath::Lerp(36.0f, 156.0f, EaseOut),
 			FMath::Lerp(10.0f, 2.0f, Progress), 4.0f, 9.0f, false, -25.0f);
