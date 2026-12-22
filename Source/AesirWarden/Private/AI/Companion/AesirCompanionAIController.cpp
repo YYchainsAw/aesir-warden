@@ -261,6 +261,7 @@ void AAesirCompanionAIController::StopFollowTrail()
 	if (UPathFollowingComponent* Path = GetPathFollowingComponent(); Path && Path->PostProcessMove.IsBoundToObject(this))
 		Path->PostProcessMove.Unbind();
 	FollowTrail.Reset();
+	SeparatedSince = -1.;
 	NextYieldAt = 0.;
 	FollowProgressAt = -1.;
 	TrailPlayer.Reset();
@@ -361,8 +362,8 @@ void AAesirCompanionAIController::RecoverFollow(ACharacter& Player)
 	auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
 	if (!Nav || !NeedsFollowRepath(Here, Feet, GetWorld()->GetTimeSeconds())) return;
 
-	// Rejoin a nearby point the player actually crossed. Do not teleport, reset
-	// the behavior tree, or replace a player-issued wait with autonomous movement.
+	// Rejoin a nearby point the player actually crossed. For nearby separations avoid resetting
+	// the behavior tree or replacing a player-issued wait with autonomous movement.
 	// Bound navigation work even if the whole sample trail is off the current navmesh.
 	int32 Requests = 0;
 	for (const FVector& Point : FollowTrail)
@@ -390,17 +391,87 @@ void AAesirCompanionAIController::RecoverFollow(ACharacter& Player)
 	}
 }
 
+bool AAesirCompanionAIController::TryCatchUpTeleport(ACharacter& Player)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetCharacter());
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice") || bWaitingForPlayerCommand ||
+		!Player.GetCharacterMovement()->IsMovingOnGround() || !Player.GetController() || Player.GetController()->IsMoveInputIgnored() ||
+		FVector::DistSquared(Player.GetActorLocation(), Alice->GetActorLocation()) < FMath::Square(2500.))
+	{
+		SeparatedSince = -1.;
+		return false;
+	}
+	if (SeparatedSince < 0.) SeparatedSince = Now;
+	if (Now - SeparatedSince < 2. || Now < NextCatchUpAt) return false;
+	NextCatchUpAt = Now + .5; // Bound retries while the navmesh streams in.
+	auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+	if (!Nav) return false;
+	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	const FVector Back = -Player.GetActorForwardVector().GetSafeNormal2D();
+	const auto* Capsule = Alice->GetCapsuleComponent();
+	const double HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AliceCatchUp), false, Alice);
+	// Prefer three metres directly behind. Try adjacent angles on narrow stairs.
+	const auto* PC = Cast<APlayerController>(Player.GetController());
+	int32 Width = 0, Height = 0;
+	if (PC) PC->GetViewportSize(Width, Height);
+	TOptional<FVector> VisibleFallback;
+	TOptional<FVector> Landing;
+	for (double Angle : {0., 24., -24., 48., -48.})
+	{
+		const FVector Spot = Feet + Back.RotateAngleAxis(Angle, FVector::UpVector) * 300.;
+		FNavLocation Goal;
+		FVector Block;
+		if (!Nav->ProjectPointToNavigation(Spot, Goal, FVector(45,45,140), &Alice->GetNavAgentPropertiesRef()) ||
+			UNavigationSystemV1::NavigationRaycast(this, Feet, Goal.Location, Block, nullptr, this)) continue;
+		FHitResult Floor;
+		if (!GetWorld()->LineTraceSingleByChannel(Floor, Goal.Location + FVector(0,0,60),
+			Goal.Location - FVector(0,0,65), ECC_Pawn, Query) ||
+			!Alice->GetCharacterMovement()->IsWalkable(Floor)) continue;
+		const FVector Center = Floor.ImpactPoint + FVector(0,0,HalfHeight + 3.);
+		if (GetWorld()->OverlapBlockingTestByProfile(Center, FQuat::Identity,
+			Capsule->GetCollisionProfileName(), Capsule->GetCollisionShape(), Query)) continue;
+		FVector2D Screen;
+		if (Width > 0 && Height > 0 && PC && PC->ProjectWorldLocationToScreen(Center, Screen) &&
+			Screen.X >= 0 && Screen.X <= Width && Screen.Y >= 0 && Screen.Y <= Height)
+		{
+			if (!VisibleFallback) VisibleFallback = Center;
+			continue;
+		}
+		Landing = Center;
+		break;
+	}
+	if (!Landing) Landing = VisibleFallback;
+	if (Landing && Alice->TeleportTo(Landing.GetValue(), Player.GetActorRotation(), false, true))
+	{
+		StopMovement();
+		Alice->StopExplorationGesture();
+		Alice->GetCharacterMovement()->StopMovementImmediately();
+		Alice->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+		FollowTrail.Reset();
+		FollowProgressAt = SeparatedSince = -1.;
+		NextCatchUpAt = Now + 5.;
+		RestoreFollowMovement();
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CATCH_UP: distance=%.0f"), FVector::Dist2D(Landing.GetValue(), Feet));
+		return true;
+	}
+	return false;
+}
+
 void AAesirCompanionAIController::SampleFollowTrail()
 {
 	ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0);
 	if (!Player || !GetCharacter() || !LevelFlowDirector.IsValid() || !IsExplorationAllowed())
 	{
 		FollowTrail.Reset();
+		SeparatedSince = -1.;
 		TrailPlayer.Reset();
 		RestoreFollowMovement();
 		return;
 	}
 
+	if (TryCatchUpTeleport(*Player)) return;
 	YieldToPlayer(*Player);
 
 	// Retain a short trail even during wait, so a subsequent follow can retrace the turn.

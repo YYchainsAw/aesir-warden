@@ -27,6 +27,10 @@
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirBossDropGate.h"
+#include "Framework/Flow/AesirEncounterReset.h"
+#include "Abilities/AesirAttributeSet.h"
+#include "AbilitySystemBlueprintLibrary.h"
+#include "AbilitySystemComponent.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "GameFramework/Character.h"
@@ -42,6 +46,8 @@ void AAesirCombatPrototypeGameMode::BeginPlay()
 {
 	Super::BeginPlay();
 	RegisterMatchPlayer(UGameplayStatics::GetPlayerPawn(this, 0));
+	if (UGameplayStatics::GetCurrentLevelName(this) == TEXT("Main"))
+		GetWorldTimerManager().SetTimer(BridgeTimer, this, &ThisClass::CheckBridgeFall, 1.f / 60.f, true);
 	DiscoverTaggedBoss();
 	GetWorldTimerManager().SetTimer(BossEncounterTimer, this,
 		&AAesirCombatPrototypeGameMode::MonitorBossEncounter, 0.2f, true);
@@ -127,6 +133,26 @@ void AAesirCombatPrototypeGameMode::HandleBossEntranceOverlap(const AAesirBossEn
 	if (BossEntrance.Get() == &Entrance && UGameplayStatics::GetPlayerPawn(this, 0) == &Player)
 	{
 		MonitorBossEncounter();
+	}
+}
+
+void AAesirCombatPrototypeGameMode::CheckBridgeFall()
+{
+	// Check at movement cadence, independently of the much slower Boss monitor.
+	APawn* Player = MatchPlayer.Get();
+	if (!Player || !AesirEncounter::BelowBridge(Player->GetActorLocation()) ||
+		!PlayerHealth.IsValid() || PlayerHealth->IsDead() || MatchResult != EAesirMatchResult::None) return;
+	for (TActorIterator<AAesirLevelFlowDirector> Flow(GetWorld()); Flow; ++Flow)
+	{
+		if (Flow->GetFlowState() != EAesirLevelFlowState::Exploration) return;
+		if (auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Player))
+		{
+			for (TActorIterator<AAesirCombatTutorial> Lesson(GetWorld()); Lesson; ++Lesson)
+				if (Lesson->IsComplete()) { RetryBridgeLesson = Lesson->GetFName(); break; }
+			UE_LOG(LogAesirWarden, Display, TEXT("BRIDGE_FALL: %s"), *Player->GetActorLocation().ToCompactString());
+			ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.f);
+		}
+		break;
 	}
 }
 
@@ -262,6 +288,7 @@ void AAesirCombatPrototypeGameMode::FinishCombat(EAesirMatchResult NewResult)
 	if (MatchResult != EAesirMatchResult::None || NewResult == EAesirMatchResult::None) return;
 	MatchResult = NewResult; // Set the terminal guard before cancellation can dispatch callbacks.
 	GetWorldTimerManager().ClearTimer(BossEncounterTimer);
+	GetWorldTimerManager().ClearTimer(BridgeTimer);
 	UnbindMatchDeaths();
 	StopMatchCombat();
 
@@ -502,8 +529,9 @@ bool AAesirCombatPrototypeGameMode::RequestRetryMatch()
 	// Absolute travel makes checkpoints single-use. A fresh menu start never inherits them.
 	FString Options(TEXT("AesirRetry=1"));
 	if (CanRetryBoss()) Options += TEXT("?AesirRetryGate=") + RetryGate.ToString();
+	else if (CanRetryBridge()) Options += TEXT("?AesirBridge=1?AesirRetryLesson=") + RetryBridgeLesson.ToString();
 	else if (CanRetryTutorial()) Options += TEXT("?AesirRetryLesson=") + RetryTutorial.ToString();
-	if (CanRetryBoss() || CanRetryTutorial())
+	if (CanRetryBoss() || CanRetryTutorial() || CanRetryBridge())
 	{
 		for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
 			It->AppendDiscoveryCheckpoint(Options);
@@ -541,6 +569,7 @@ void AAesirCombatPrototypeGameMode::EndPlay(const EEndPlayReason::Type EndPlayRe
 		TravelFailureHandle.Reset();
 	}
 	GetWorldTimerManager().ClearTimer(BossEncounterTimer);
+	GetWorldTimerManager().ClearTimer(BridgeTimer);
 	GetWorldTimerManager().ClearTimer(ResultResolutionTimer);
 	GetWorldTimerManager().ClearTimer(ExecutionSampleTimer);
 	if (bPresentingExecution)

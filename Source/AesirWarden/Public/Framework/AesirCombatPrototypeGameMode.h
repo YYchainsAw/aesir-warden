@@ -51,6 +51,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
 	bool RequestRetryMatch();
 	bool CanRetryBoss() const { return MatchResult == EAesirMatchResult::Defeat && !RetryGate.IsNone(); }
+	bool CanRetryBridge() const { return MatchResult == EAesirMatchResult::Defeat && !RetryBridgeLesson.IsNone(); }
 	bool CanRetryTutorial() const { return MatchResult == EAesirMatchResult::Defeat && !RetryTutorial.IsNone(); }
 	bool RequestRestartFromBeginning();
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
@@ -95,6 +96,7 @@ private:
 	bool RequestReload(const FString& Options);
 	FName RetryGate;
 	FName RetryTutorial;
+	FName RetryBridgeLesson;
 	void HandleMatchTravelFailure(UWorld* FailedWorld, ETravelFailure::Type FailureType, const FString& Error);
 	void DiscoverTaggedBoss();
 	void UnbindMatchDeaths();
@@ -118,6 +120,8 @@ private:
 	bool bTravelRequested = false;
 	void MonitorBossEncounter();
 	FTimerHandle BossEncounterTimer;
+	FTimerHandle BridgeTimer;
+	void CheckBridgeFall();
 	float LastBossHealth = 0.0f;
 
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly,

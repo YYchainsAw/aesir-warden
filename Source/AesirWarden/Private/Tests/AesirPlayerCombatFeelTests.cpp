@@ -520,6 +520,96 @@ bool FAesirGuardCounterTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirEvadeChainTest,
+	"Aesir.Player.CombatFeel.EvadeChain",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAesirEvadeChainTest::RunTest(const FString&)
+{
+	using namespace AesirPlayerCombatFeelTests;
+	using EDir = EAesirEvadeDirection;
+	FCombatWorld Fixture;
+	if (!Fixture.SpawnCombatComponent() || !Fixture.AnimInstance) return false;
+	auto* Player = Fixture.World->SpawnActor<AAesirPlayerCharacter>(FVector(500, 0, 0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Player"), Player)) return false;
+	Player->GetMesh()->SetSkeletalMesh(Fixture.AnimInstance->GetSkelMeshComponent()->GetSkeletalMeshAsset());
+	Player->GetMesh()->SetAnimInstanceClass(UAnimInstance::StaticClass());
+	Player->GetMesh()->InitAnim(true);
+	Player->HealthComponent->SynchronizeHealthFromGAS(Player->GetGASHealth(), Player->GetGASMaxHealth());
+	Player->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+	auto* Dash = Fixture.MakeAttackMontage();
+	auto* Roll = Fixture.MakeAttackMontage();
+	Dash->Notifies.Reset();
+	Roll->Notifies.Reset();
+	Player->DashMontages.Add(EDir::Backward, Dash);
+	Player->DashMontages.Add(EDir::Right, Dash);
+	Player->RollMontages.Add(EDir::Right, Roll);
+
+	Player->DoEvade();
+	TestTrue(TEXT("Neutral tap starts a backward dodge"), Player->ActiveEvadeMontage == Dash &&
+		Player->ActiveEvadeDirection == EDir::Backward && Player->CanChainRoll());
+	Fixture.AdvanceWorldTime(.12f);
+	Player->AddMovementInput(Player->GetActorRightVector(), 1.f, true);
+	Player->DoEvade();
+	TestTrue(TEXT("Second tap redirects the roll"), Player->ActiveEvadeMontage == Roll &&
+		Player->ActiveEvadeDirection == EDir::Right && !Player->CanChainRoll());
+	const int32 Instance = Player->EvadeInstanceId;
+	const double Deadline = Player->FallbackEvadeDeadline;
+	Player->HandleEvadeMontageEnded(Dash, true);
+	Player->DoEvade();
+	TestTrue(TEXT("Old dash completion and third tap cannot restart the roll or refresh protection"),
+		Player->ActiveEvadeMontage == Roll && Player->EvadeInstanceId == Instance &&
+		Player->FallbackEvadeDeadline == Deadline && Player->HealthComponent->IsInvulnerable());
+	Player->HandleEvadeMontageEnded(Roll, false);
+	TestFalse(TEXT("Normal roll exit removes protection"), Player->HealthComponent->IsInvulnerable());
+
+	Player->ConsumeMovementInputVector();
+	Player->ConsumeMovementInputVector();
+	Player->RequestEvade(EDir::Right);
+	TestEqual(TEXT("Release after a directional dash keeps the original heading"),
+		Player->DetermineEvadeDirection(), EDir::Right);
+	Player->HandleEvadeMontageEnded(Dash, false);
+	// A single long Tick is clamped by WorldSettings. Cross the real gameplay deadline.
+	const double RollDeadline = Fixture.World->GetTimeSeconds() + Player->RollDoubleTapWindow;
+	for (int32 Frame = 0; Frame < 120 && Fixture.World->GetTimeSeconds() <= RollDeadline; ++Frame)
+		Fixture.AdvanceWorldTime(1.f / 60.f);
+	TestTrue(TEXT("The fixture advanced past the roll window"), Fixture.World->GetTimeSeconds() > RollDeadline);
+	TestFalse(TEXT("The expired dodge cannot chain"), Player->CanChainRoll());
+	Player->DoEvade();
+	TestTrue(TEXT("A late press starts another dodge"), Player->ActiveEvadeMontage == Dash &&
+		Player->ActiveEvadeDirection == EDir::Backward);
+	Player->HandleEvadeMontageEnded(Dash, true);
+	TestFalse(TEXT("Interrupt invalidates the chain"), Player->CanChainRoll());
+
+	// Exercise the real sparse montage maps as well as the synthetic input fixture.
+	auto* Class = LoadClass<AAesirPlayerCharacter>(nullptr,
+		TEXT("/Game/Aesir/Characters/Player/BP_AesirPlayerCharacter.BP_AesirPlayerCharacter_C"));
+	if (!TestNotNull(TEXT("Playable Blueprint"), Class)) return false;
+	auto* Hero = Fixture.World->SpawnActor<AAesirPlayerCharacter>(Class, FVector(1000,0,0), FRotator::ZeroRotator);
+	if (!TestNotNull(TEXT("Playable character"), Hero)) return false;
+	for (int32 Index = 0; Index < 8; ++Index)
+	{
+		const auto Direction = static_cast<EDir>(Index);
+		const FVector Expected = FRotator(0., Index * 45., 0.).Vector();
+		for (const bool bRolling : {false, true})
+		{
+			const auto& Map = bRolling ? Hero->RollMontages : Hero->DashMontages;
+			if (!TestTrue(TEXT("Each octant resolves a playable montage"),
+				Hero->TryPlayEvadeMontage(Map, Direction, bRolling ? EAesirEvadeState::Rolling : EAesirEvadeState::Dashing))) return false;
+			UAnimMontage* Clip = Hero->ActiveEvadeMontage;
+			const FTransform Local = Clip->ExtractRootMotionFromTrackRange(0.f, Clip->GetPlayLength(), FAnimExtractContext());
+			FTransform Motion = Hero->GetMesh()->ConvertLocalRootMotionToWorld(Local);
+			auto* Move = Hero->GetCharacterMovement();
+			if (Move->ProcessRootMotionPostConvertToWorld.IsBound())
+				Motion = Move->ProcessRootMotionPostConvertToWorld.Execute(Motion, Move, Clip->GetPlayLength());
+			TestTrue(FString::Printf(TEXT("Octant %d travel follows input for %s"), Index, *Clip->GetName()),
+				FVector::DotProduct(Motion.GetTranslation().GetSafeNormal2D(), Expected) > .99);
+			Hero->HandleEvadeMontageEnded(Clip, false);
+		}
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirEvadeFollowUpTest,
 	"Aesir.Player.CombatFeel.RollFollowUp",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
@@ -540,22 +630,25 @@ bool FAesirEvadeFollowUpTest::RunTest(const FString&)
 	Player->RollMontages.Add(EAesirEvadeDirection::Right, Roll);
 	Player->CombatComponent->LightAttackMontages = {Fixture.MakeAttackMontage()};
 	Player->CombatComponent->HeavyAttackMontages = {Fixture.MakeAttackMontage()};
-	Player->RequestEvade(EAesirEvadeDirection::Right, true);
+	Player->DashMontages.Add(EAesirEvadeDirection::Right, Fixture.MakeAttackMontage());
+	Player->RequestEvade(EAesirEvadeDirection::Right);
+	Player->RequestEvade(EAesirEvadeDirection::Right);
+	TestTrue(TEXT("The second tap uses the roll clip"), Player->ActiveEvadeMontage == Roll);
 	if (!TestTrue(TEXT("Directional roll starts"), Player->IsEvading())) return false;
 	auto* Anim = Player->GetMesh()->GetAnimInstance();
 	Player->DoLightAttack();
-	Player->TryLinkEvadeAttack();
+	Player->TryLinkEvadeRecovery();
 	TestTrue(TEXT("Early input does not truncate travel"), Player->IsEvading());
 	Fixture.AdvanceWorldTime(Player->ActionInputBufferDuration + .03f);
 	Anim->Montage_SetPosition(Roll, Roll->GetPlayLength() - .04f);
-	Player->TryLinkEvadeAttack();
+	Player->TryLinkEvadeRecovery();
 	TestTrue(TEXT("Stale taps do not cut the recovery"), Player->IsEvading());
 	Player->SetDamageInvulnerable(true);
 	Player->DoHeavyAttack();
-	Player->TryLinkEvadeAttack();
+	Player->TryLinkEvadeRecovery();
 	TestTrue(TEXT("Ordinary heavy cannot cut protection"), Player->IsEvading());
 	Player->SetDamageInvulnerable(false);
-	Player->TryLinkEvadeAttack();
+	Player->TryLinkEvadeRecovery();
 	TestFalse(TEXT("Recent attack releases the roll"), Player->IsEvading());
 	TestTrue(TEXT("The last input starts a heavy"), Player->CombatComponent->IsAttacking() &&
 		Player->CombatComponent->CurrentAttackType == EAesirAttackType::Heavy);

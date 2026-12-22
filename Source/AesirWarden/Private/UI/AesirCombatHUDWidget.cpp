@@ -1,6 +1,8 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved.
 
 #include "UI/AesirCombatHUDWidget.h"
+#include "UI/SAesirSkillGuide.h"
+#include "Widgets/SOverlay.h"
 
 #include "Abilities/AesirAttributeSet.h"
 #include "Abilities/AesirPlayerAttributeSet.h"
@@ -110,7 +112,14 @@ float UAesirCombatHUDWidget::SafeRatio(float Value, float Maximum)
 TSharedRef<SWidget> UAesirCombatHUDWidget::RebuildWidget()
 {
 	BuildDefaultHUDTree(WidgetTree);
-	return Super::RebuildWidget();
+	TSharedRef<SWidget> Content = Super::RebuildWidget();
+	SkillGuide.Reset();
+	if (IsDesignTime()) return Content;
+	TSharedRef<SAesirSkillGuide> Guide = SNew(SAesirSkillGuide);
+	SkillGuide = Guide;
+	return SNew(SOverlay)
+		+ SOverlay::Slot()[Content]
+		+ SOverlay::Slot()[Guide];
 }
 
 void UAesirCombatHUDWidget::ResolveWidgets()
@@ -889,10 +898,18 @@ void UAesirCombatHUDWidget::RefreshBossPoise()
 void UAesirCombatHUDWidget::NativeTick(const FGeometry& MyGeometry, float DeltaSeconds)
 {
 	Super::NativeTick(MyGeometry, DeltaSeconds);
+	if (auto Guide = SkillGuide.Pin(); Guide && HealthValueText)
+	{
+		auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
+		const auto Phase = FlowDirector.IsValid() ? FlowDirector->GetFlowState() : EAesirLevelFlowState::Exploration;
+		const bool bGameplay = (Phase == EAesirLevelFlowState::Exploration || Phase == EAesirLevelFlowState::BossCombat)
+			&& LastHealth > 0.f && PC && PC->GetPawn() && !PC->IsPaused() && !PC->IsCompanionChatOpen();
+		Guide->Update(bGameplay ? PC : nullptr, RouteLesson.Get(), HealthValueText->GetFont(), DeltaSeconds);
+	}
 	if (MessageStrip.IsValid())
 	{
 		// Use the scaled Slate geometry rather than physical pixels. Keep long
-		// companion lines and multi-line tutorial bindings clear of the corners.
+		// companion lines and multi-line combat callouts clear of the corners.
 		const float Width = FMath::Clamp(float(MyGeometry.GetLocalSize().X) * .62f - 76.f, 240.f, 820.f);
 		for (UTextBlock* Label : {DiscoveryText.Get(), CombatCalloutText.Get()})
 		{

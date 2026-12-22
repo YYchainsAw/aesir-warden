@@ -572,6 +572,17 @@ void UAesirCombatVFXSubsystem::SpawnMetalImpact(const FVector& Location, const F
 	}
 }
 
+void UAesirCombatVFXSubsystem::SpawnGuardEmbers(const FVector& Location)
+{
+	// A world-space one-shot can outlive the fallen guard and its weapon.
+	if (auto* Sparks = CreateNiagaraBurst(SparkBurstSystem, Location, FVector::UpVector.Rotation(), .38f))
+	{
+		SetExposedColor(*Sparks, TEXT("User.Spark Color Gain"), FLinearColor(1.f, .46f, .10f));
+		Sparks->SetVariableFloat(TEXT("User.Speed"), .20f);
+		ActivateNiagara(*Sparks, TEXT("GuardEmbers"));
+	}
+}
+
 void UAesirCombatVFXSubsystem::SpawnGuardImpact(const FVector& Location, const FVector& OutgoingNormal, bool bPerfect)
 {
 	if (bPerfect)

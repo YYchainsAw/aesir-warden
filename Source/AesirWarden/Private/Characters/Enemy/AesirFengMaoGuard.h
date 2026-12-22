@@ -27,6 +27,9 @@ public:
 
 private:
 	friend struct FFengMaoAnimProxy;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAesirFengMaoReactionTest;
+#endif
 	friend class UAesirBTTask_FengMao;
 	virtual void BeginPlay() override;
 
@@ -38,6 +41,9 @@ private:
 
 	UFUNCTION()
 	void OnDefeated(AController* InstigatorController, AActor* Causer);
+
+	void BeginDissolve();
+	void UpdateDissolve();
 
 	UPROPERTY(EditDefaultsOnly, Category="Guard")
 	TObjectPtr<UAnimSequence> Idle;
@@ -54,6 +60,11 @@ private:
 	double NextAttackAt = 0.;
 	bool bUltimateNext = false;
 	bool bWaitingForPlayer = false;
+	bool bDefeated = false;
+	FTimerHandle DissolveTimer;
+	double DissolveAt = 0.;
+	int32 NextEmber = 0;
+	TWeakObjectPtr<class UPointLightComponent> GuardFill;
 };
 
 UCLASS()

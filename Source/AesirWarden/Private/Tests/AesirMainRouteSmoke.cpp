@@ -14,6 +14,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "Camera/CameraActor.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "AI/Companion/AesirCompanionAIController.h"
@@ -1363,6 +1364,20 @@ private:
 				{
 					return Finish(TEXT("BossIntro did not hold player input and Boss combat."));
 				}
+				if (const auto* Camera = Cast<ACameraActor>(Controller->GetViewTarget());
+					Camera && Player->GetCharacterMovement()->IsFalling())
+				{
+					const double Drop = EdgeHeight - Player->GetActorLocation().Z;
+					if (!bOverhead && Drop > 380. && Camera->GetActorRotation().Pitch < -70. &&
+						Camera->GetActorLocation().Z > EdgeHeight + 180.)
+					{
+						bOverhead = true;
+						if (FParse::Param(FCommandLine::Get(), TEXT("AesirDropCapture")))
+							FScreenshotRequest::RequestScreenshot(TEXT("CliffOverhead"), true, false);
+					}
+					if (Drop > 650. && Controller->PlayerCameraManager && Controller->PlayerCameraManager->FadeAmount > .8f)
+						bDarkened = true;
+				}
 				if (!bCapturedStrike && bDiscoverySmoke)
 				{
 					auto* Enemy = Cast<ACharacter>(Boss.Get());
@@ -1380,6 +1395,8 @@ private:
 			}
 			const UAesirHealthComponent* Health = Boss.IsValid() ? Boss->FindComponentByClass<UAesirHealthComponent>() : nullptr;
 			const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+			if (!bOverhead || !bDarkened)
+				return Finish(TEXT("Cliff descent did not frame the abyss and fade before transfer."));
 			if (Phase != EAesirLevelFlowState::BossCombat || IntroTicks < 2 || !bObservedDescent ||
 				Controller->IsMoveInputIgnored() || !Tutorial.IsValid() || !Tutorial->IsComplete() ||
 				!Boss.IsValid() || !Mode || Mode->GetMatchBoss() != Boss.Get() ||
@@ -1410,6 +1427,7 @@ private:
 				return Finish(TEXT("The route entered BossIntro before the character was observed descending."));
 			}
 			if (!Boss.IsValid() || Boss->IsHidden()) return Finish(TEXT("Boss missing at the reveal."));
+			EdgeHeight = Player->GetActorLocation().Z;
 			Stage = EStage::BossIntro;
 			UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_INTRO: physical cliff descent reached BossIntro."));
 			return true;
@@ -1606,6 +1624,32 @@ private:
 				return Finish(TEXT("Holding the default skip key did not open the exit."));
 			}
 			if (!Tutorial->IsActive() || bTutorialDamageApplied) { return true; }
+			if (FParse::Param(FCommandLine::Get(), TEXT("AesirDropCapture")) && GuideStep < 7)
+			{
+				const double GuideTime = World->GetTimeSeconds();
+				if (GuideStep == 0) { NextGuideStep = GuideTime + .65; ++GuideStep; }
+				if (GuideTime < NextGuideStep) return true;
+				if (GuideStep == 1 || GuideStep == 4)
+				{
+					FScreenshotRequest::RequestScreenshot(GuideStep == 1 ? TEXT("SkillsAuto") : TEXT("SkillsHidden"), true, false);
+					NextGuideStep = GuideTime + .12;
+				}
+				else
+				{
+					const bool bPressed = GuideStep == 2 || GuideStep == 5;
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::P, bPressed ? IE_Pressed : IE_Released, 0));
+					NextGuideStep = GuideTime + (bPressed ? .1 : .45);
+				}
+				++GuideStep;
+				return true;
+			}
+			if (GuideStep == 7)
+			{
+				if (World->GetTimeSeconds() < NextGuideStep) return true;
+				FScreenshotRequest::RequestScreenshot(TEXT("SkillsReopened"), true, false);
+				++GuideStep;
+				return true;
+			}
 			if (bCheckpoints && !bRetriedLesson) { return DefeatPlayer(); }
 			for (TActorIterator<AActor> It(World.Get()); It; ++It)
 			{
@@ -1839,6 +1883,8 @@ private:
 	double ScreenshotAt = 0.0;
 	double ClickedAt = 0.0;
 	bool bRetriedLesson = false;
+	int32 GuideStep = 0;
+	double NextGuideStep = 0.;
 	bool bPracticeCaptured = false;
 	bool bRehearsePressed = false;
 	bool bSkipPressed = false;
@@ -1852,6 +1898,9 @@ private:
 	bool bGuardReleased = false, bHitGuard = false, bCapturedApproach = false;
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
+	double EdgeHeight = 0.;
+	bool bOverhead = false;
+	bool bDarkened = false;
 	int32 IntroTicks = 0;
 	double FallStarted = -1.;
 	bool bSawFall = false, bSawPortrait = false, bQueuedDeath = false, bCapturedArena = false;

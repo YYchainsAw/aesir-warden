@@ -29,7 +29,7 @@ struct FFengMaoAnimProxy final : FAnimInstanceProxy
 
 		const double SinceHit = Guard->GetWorld()->GetTimeSeconds() - Guard->HitAt;
 		UAnimSequence* Next = nullptr;
-		if (Guard->IsDead()) Next = Guard->Death;
+		if (Guard->bDefeated) Next = Guard->Death;
 		else if (Guard->IsStunned()) Next = Guard->Stagger;
 		else if (SinceHit < .38 && !Guard->IsAttacking()) Next = Guard->Hit;
 		if (Next != Reaction) ReactionTime = 0.f;
@@ -57,24 +57,44 @@ struct FFengMaoAnimProxy final : FAnimInstanceProxy
 			FAnimationPoseData Data(Pose);
 			Clip->GetAnimationPose(Data, FAnimExtractContext(double(Time)));
 		};
-		FPoseContext Stand(Output), Run(Output), Base(Output);
+		FPoseContext Stand(Output), JogPose(Output), Base(Output);
 		Sample(Idle, FMath::Fmod(IdleTime, Idle->GetPlayLength()), Stand);
-		Sample(Jog, FMath::Fmod(JogTime, Jog->GetPlayLength()), Run);
-		FAnimationPoseData A(Stand), B(Run), Source(Base), Result(Output);
+		Sample(Jog, FMath::Fmod(JogTime, Jog->GetPlayLength()), JogPose);
+		FAnimationPoseData A(Stand), B(JogPose), Source(Base), Result(Output);
 		FAnimationRuntime::BlendTwoPosesTogether(A, B, 1.f - MoveWeight, Source);
 		if (SlotWeight > ZERO_ANIMWEIGHT_THRESH)
 			SlotEvaluatePose(Slot, Source, SourceWeight, Result, SlotWeight, TotalWeight);
 		else Output = Base;
 		if (Reaction)
 		{
-			FPoseContext React(Output), Blended(Output);
+			FPoseContext React(Output);
 			Sample(Reaction, FMath::Min(ReactionTime, Reaction->GetPlayLength()), React);
-			FAnimationPoseData Other(React), Final(Blended);
-			FAnimationRuntime::BlendTwoPosesTogether(Result, Other, 1.f - ReactionWeight, Final);
-			Output = Blended;
+			FAnimationPoseData Other(React);
+			if (Reaction->IsValidAdditive())
+			{
+				// HitReact_Fwd stores deltas. Blending its zero scale as an absolute
+				// pose shrinks every child bone again at each level of the skeleton.
+				FAnimationRuntime::AccumulateAdditivePose(Result, Other, ReactionWeight, Reaction->GetAdditiveAnimType());
+			}
+			else
+			{
+				FPoseContext Blended(Output);
+				FAnimationPoseData Final(Blended);
+				FAnimationRuntime::BlendTwoPosesTogether(Result, Other, 1.f - ReactionWeight, Final);
+				Output = Blended;
+			}
 		}
 		Output.Pose[FCompactPoseBoneIndex(0)].SetTranslation(FVector::ZeroVector);
 		return true;
+	}
+
+	virtual void PostEvaluate(UAnimInstance* Anim) override
+	{
+		FAnimInstanceProxy::PostEvaluate(Anim);
+		if (!Reaction || ReactionTime < Reaction->GetPlayLength()) return;
+		auto* Guard = Cast<AAesirFengMaoGuard>(Anim->TryGetPawnOwner());
+		if (Guard && Guard->bDefeated && Reaction == Guard->Death)
+			Guard->BeginDissolve();
 	}
 
 private:

@@ -85,6 +85,13 @@ protected:
 
 private:
 	void ToggleCompanionChat();
+	void TalkToNearbyAlice();
+	void UpdateConversationCamera();
+	void ReleaseConversationCamera(bool bRestore);
+	TWeakObjectPtr<class AAesirCompanionCharacter> SpeakingAlice;
+	TWeakObjectPtr<class ACameraActor> ConversationCamera;
+	FTimerHandle ConversationTimer;
+	FRotator ViewBeforeChat = FRotator::ZeroRotator;
 	void ToggleCompanionPoiseBurst();
 	void GreetCompanion();
 	void InspectCompanionDiscovery();

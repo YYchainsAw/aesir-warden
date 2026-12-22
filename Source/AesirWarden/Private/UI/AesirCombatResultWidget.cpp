@@ -229,6 +229,7 @@ void UAesirCombatResultWidget::RefreshResult()
 	const UWorld* World = GetWorld();
 	const auto* Mode = bTerminal && World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
 	const bool bRetryBoss = Mode && Mode->CanRetryBoss();
+	const bool bRetryBridge = Mode && Mode->CanRetryBridge();
 	const bool bRetryTutorial = Mode && Mode->CanRetryTutorial();
 	bool bShowAlice = false;
 	VictorySpeaker.Reset();
@@ -269,7 +270,7 @@ void UAesirCombatResultWidget::RefreshResult()
 				Panel->SetAnchors(FAnchors(0.5f));
 				Panel->SetAlignment(FVector2D(0.5, 0.5));
 				Panel->SetPosition(FVector2D(0.0, -30.0));
-				const double Height = (bRetryBoss || bRetryTutorial) ? 454.0 : 364.0;
+				const double Height = (bRetryBoss || bRetryTutorial || bRetryBridge) ? 454.0 : 364.0;
 				Panel->SetSize(FVector2D(480.0, Height + (bShowAlice ? 106.0 : 0.0)));
 			}
 		}
@@ -277,13 +278,14 @@ void UAesirCombatResultWidget::RefreshResult()
 		if (auto* Label = Cast<UTextBlock>(BTN_Restart->GetContent()))
 		{
 			Label->SetText(bRetryBoss ? NSLOCTEXT("AesirResult", "RetryBoss", "再战首领")
+				: bRetryBridge ? NSLOCTEXT("AesirResult", "RetryBridge", "返回桥头")
 				: bRetryTutorial ? NSLOCTEXT("AesirResult", "RetryTutorial", "重试教学")
 				: NSLOCTEXT("AesirResult", "Retry", "重试"));
 		}
 	}
 	if (BTN_RestartFromBeginning.IsValid())
 	{
-		const bool bHasCheckpoint = bRetryBoss || bRetryTutorial;
+		const bool bHasCheckpoint = bRetryBoss || bRetryTutorial || bRetryBridge;
 		BTN_RestartFromBeginning->SetIsEnabled(bHasCheckpoint);
 		BTN_RestartFromBeginning->SetVisibility(bHasCheckpoint ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	}
@@ -329,7 +331,7 @@ void UAesirCombatResultWidget::HandleRestartFromBeginning()
 	UWorld* World = GetWorld();
 	if (!World || DisplayedResult == EAesirMatchResult::None) { return; }
 	if (auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
-		Mode && (Mode->CanRetryBoss() || Mode->CanRetryTutorial()))
+		Mode && (Mode->CanRetryBoss() || Mode->CanRetryTutorial() || Mode->CanRetryBridge()))
 	{
 		Mode->RequestRestartFromBeginning();
 	}

@@ -163,6 +163,9 @@ private:
 	void StartFollowTrail();
 	void StopFollowTrail();
 	void SampleFollowTrail();
+	bool TryCatchUpTeleport(ACharacter& Player);
+	double SeparatedSince = -1.;
+	double NextCatchUpAt = 0.;
 	bool NeedsFollowRepath(const FVector& Here, const FVector& Leader, double Now);
 	void RecoverFollow(ACharacter& Player);
 	double FollowProgressAt = -1.;

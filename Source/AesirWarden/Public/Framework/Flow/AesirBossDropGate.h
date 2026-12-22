@@ -45,6 +45,17 @@ private:
 	bool BeginTransfer(AAesirLevelFlowDirector& Flow, APlayerController& Controller, ACharacter& Player, bool bRetry);
 	void RollbackTransfer();
 	void AdvanceTransfer();
+	void StartDescent(ACharacter& Player, APlayerController& Controller);
+	void UpdateDescent(ACharacter& Player, double Elapsed);
+	void ReleaseDescent();
+
+	TWeakObjectPtr<class ACameraActor> DescentCamera;
+	TWeakObjectPtr<class UAudioComponent> DescentWind;
+	FVector EyeAtEdge = FVector::ZeroVector;
+	FRotator LookAtEdge = FRotator::ZeroRotator;
+	float EdgeFOV = 90.f;
+	bool bDescending = false;
+	bool bMovementTickWasEnabled = false;
 	void HandleMontageEnded(UAnimMontage* Montage, bool bInterrupted);
 	void EndTransfer(bool bCompleted);
 	void ReleaseTransferResources(bool bStopAnimation);
