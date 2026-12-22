@@ -10,6 +10,15 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequenceBase.h"
 #include "Camera/CameraActor.h"
+#include "Components/AudioComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundWaveProcedural.h"
+#include "Camera/CameraComponent.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Combat/AesirCombatVFXSubsystem.h"
+#include "Components/PointLightComponent.h"
+#include "Framework/Flow/AesirBossReveal.h"
+#include "HAL/IConsoleManager.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
@@ -35,6 +44,8 @@
 
 namespace
 {
+constexpr double DescentDuration = 4.2;
+constexpr double DarkenAt = 3.2;
 constexpr float DropSpeed = 50.0f;
 constexpr float FadeOutSeconds = 0.22f;
 constexpr float FadeInSeconds = 0.35f;
@@ -219,9 +230,14 @@ bool AAesirBossDropGate::BeginTransfer(AAesirLevelFlowDirector& Flow, APlayerCon
 		}
 	}
 
-	Player->GetCharacterMovement()->StopMovementImmediately();
-	Player->GetCharacterMovement()->DisableMovement();
-	ApplyPlayerFade(bFastRetry ? 1.0f : 0.0f, 1.0f, FadeOutSeconds, true);
+	if (!bFastRetry && LocalController.PlayerCameraManager)
+		StartDescent(*Player, LocalController);
+	if (!bDescending)
+	{
+		Player->GetCharacterMovement()->StopMovementImmediately();
+		Player->GetCharacterMovement()->DisableMovement();
+		ApplyPlayerFade(bFastRetry ? 1.0f : 0.0f, 1.0f, FadeOutSeconds, true);
+	}
 
 	if (World->GetWorldPartition())
 	{
@@ -237,6 +253,107 @@ bool AAesirBossDropGate::BeginTransfer(AAesirLevelFlowDirector& Flow, APlayerCon
 	return true;
 }
 
+void AAesirBossDropGate::StartDescent(ACharacter& Player, APlayerController& Controller)
+{
+	const auto& View = Controller.PlayerCameraManager->GetCameraCacheView();
+	EyeAtEdge = View.Location;
+	LookAtEdge = View.Rotation;
+	EdgeFOV = View.FOV;
+
+	FActorSpawnParameters Params;
+	Params.ObjectFlags |= RF_Transient;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	auto* Camera = GetWorld()->SpawnActor<ACameraActor>(EyeAtEdge, LookAtEdge, Params);
+	if (!Camera) return;
+	DescentCamera = Camera;
+	Camera->GetCameraComponent()->SetConstraintAspectRatio(false);
+	Camera->GetCameraComponent()->SetFieldOfView(EdgeFOV);
+	Controller.SetViewTarget(Camera);
+
+	// Keep MOVE_Falling for the player's descending pose while the shot controls travel.
+	auto* Movement = Player.GetCharacterMovement();
+	bMovementTickWasEnabled = Movement->IsComponentTickEnabled();
+	Movement->SetComponentTickEnabled(false);
+	bDescending = true;
+	SetActorTickInterval(0.f);
+
+	if (GetWorld()->GetAudioDeviceRaw())
+	{
+		// Two bands of filtered noise swell then die away with the camera fade.
+		constexpr int32 Rate = 24000;
+		auto* Wave = NewObject<USoundWaveProcedural>(this);
+		Wave->SetSampleRate(Rate);
+		Wave->NumChannels = 1;
+		Wave->Duration = float(DescentDuration);
+		TArray<int16> Samples;
+		Samples.SetNumUninitialized(int32(DescentDuration * Rate));
+		FRandomStream Random(487);
+		float Low = 0.f, Mid = 0.f;
+		for (int32 I = 0; I < Samples.Num(); ++I)
+		{
+			const float T = float(I) / Rate;
+			const float Noise = Random.FRandRange(-1.f, 1.f);
+			Low += .022f * (Noise - Low);
+			Mid += .16f * (Noise - Mid);
+			const float Envelope = FMath::SmoothStep(0.f, 2.7f, T) * (1.f - FMath::SmoothStep(3.f, 4.1f, T));
+			Samples[I] = int16(Envelope * (Low * 15000.f + Mid * 2800.f));
+		}
+		Wave->QueueAudio(reinterpret_cast<const uint8*>(Samples.GetData()), Samples.Num() * sizeof(int16));
+		DescentWind = UGameplayStatics::SpawnSound2D(this, Wave);
+	}
+}
+
+void AAesirBossDropGate::UpdateDescent(ACharacter& Player, double Elapsed)
+{
+	auto* Camera = DescentCamera.Get();
+	auto* PC = ActiveController.Get();
+	if (!Camera || !PC || !PC->PlayerCameraManager || !ReturnPoint.IsValid())
+	{
+		EndTransfer(false);
+		return;
+	}
+
+	const FVector Start = PlayerBeforeTransfer.GetLocation();
+	const FVector Forward = (GetActorLocation() - ReturnPoint->GetActorLocation()).GetSafeNormal2D();
+	const double T = FMath::Clamp(Elapsed / DescentDuration, 0., 1.);
+	const FVector Position = Start + Forward * (175. * (2. - T) * T) - FVector::UpVector * (760. * T * (.6 + .4*T));
+	Player.SetActorLocation(Position, false, nullptr, ETeleportType::TeleportPhysics);
+
+	const FVector EndEye = GetActorLocation() - Forward * 80. + FVector::UpVector * 745.;
+	const double Ease = FMath::SmoothStep(0., 2.65, Elapsed);
+	const double Turn = FMath::SmoothStep(.12, 2.42, Elapsed);
+	const FVector Eye = FMath::Lerp(EyeAtEdge, EndEye, Ease);
+	const FRotator Target(-75., Forward.Rotation().Yaw, 0.);
+	FRotator Look = FQuat::Slerp(LookAtEdge.Quaternion(), Target.Quaternion(), Turn).Rotator();
+	const auto* Shake = IConsoleManager::Get().FindConsoleVariable(TEXT("aesir.Combat.ImpactShake"));
+	const double Motion = Shake ? FMath::Clamp(Shake->GetFloat(), 0.f, 1.f) : 1.;
+	Look.Pitch += .15 * Motion * FMath::Sin(Elapsed * 9.) * FMath::Sin(T * UE_PI);
+	Camera->SetActorLocationAndRotation(Eye, Look);
+	Camera->GetCameraComponent()->SetFieldOfView(FMath::Lerp(EdgeFOV, 77.f, float(Ease)));
+	const float Black = FMath::SmoothStep(DarkenAt, DescentDuration, Elapsed);
+	PC->PlayerCameraManager->SetManualCameraFade(Black, FLinearColor::Black, false);
+	if (Elapsed < DescentDuration) return;
+
+	UE_LOG(LogAesirWarden, Display, TEXT("CLIFF_DESCENT: distance=%.0f pitch=%.1f duration=%.2f"),
+		Start.Z - Player.GetActorLocation().Z, Look.Pitch, Elapsed);
+	ReleaseDescent();
+	Player.GetCharacterMovement()->StopMovementImmediately();
+	Player.GetCharacterMovement()->DisableMovement();
+	StageStartedAt = GetWorld()->GetTimeSeconds();
+}
+
+void AAesirBossDropGate::ReleaseDescent()
+{
+	if (!bDescending) return;
+	bDescending = false;
+	if (auto* Player = ActivePlayer.Get())
+		Player->GetCharacterMovement()->SetComponentTickEnabled(bMovementTickWasEnabled);
+	if (auto* Sound = DescentWind.Get()) Sound->Stop();
+	DescentWind.Reset();
+	if (auto* Camera = DescentCamera.Get()) Camera->Destroy();
+	DescentCamera.Reset();
+}
+
 void AAesirBossDropGate::AdvanceTransfer()
 {
 	AAesirLevelFlowDirector* Flow = ActiveFlow.Get();
@@ -250,8 +367,21 @@ void AAesirBossDropGate::AdvanceTransfer()
 		return;
 	}
 
+	if (bDescending)
+	{
+		UpdateDescent(*Player, Now - StageStartedAt);
+		return;
+	}
+
 	if (Stage == ETransferStage::PlayingIntro)
 	{
+		if (UAnimInstance* Anim = ActiveAnimInstance.Get(); Anim && ActiveMontage.IsValid())
+		{
+			// A blending-out montage can disappear from the active list before the end delegate.
+			const float Length = ActiveMontage->GetPlayLength();
+			if (Length > 0.f)
+				UpdateReveal(Anim->Montage_GetPosition(ActiveMontage.Get()) / Length);
+		}
 		if (Now >= IntroDeadline)
 		{
 			UE_LOG(LogAesirWarden, Warning, TEXT("Boss intro did not report montage completion for %s."), *GetName());
@@ -351,10 +481,15 @@ void AAesirBossDropGate::AdvanceTransfer()
 	ActiveAnimInstance = Anim;
 	ActiveMontage = Montage;
 	Stage = ETransferStage::PlayingIntro;
+	SetActorTickInterval(0.f);
+	RevealProgress = 0.f;
+	UpdateReveal(0.f);
 	IntroDeadline = Now + Duration + 2.0f;
 	FOnMontageEnded MontageEnded;
 	MontageEnded.BindUObject(this, &ThisClass::HandleMontageEnded);
 	Anim->Montage_SetEndDelegate(MontageEnded, Montage);
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->SetEncounterPhase(EAesirLevelFlowState::BossCombat);
 	ApplyPlayerFade(1.0f, 0.0f, FadeInSeconds, false);
 	UE_LOG(LogAesirWarden, Display, TEXT("Boss intro started: gate=%s asset=%s duration=%.2f"),
 		*GetName(), *IntroAnimation->GetName(), Duration);
@@ -426,6 +561,10 @@ void AAesirBossDropGate::RollbackTransfer()
 
 void AAesirBossDropGate::ReleaseTransferResources(bool bStopAnimation)
 {
+	ReleaseDescent();
+	SetActorTickInterval(0.04f);
+	if (auto* Light = RevealLight.Get()) Light->DestroyComponent();
+	RevealLight.Reset();
 	for (UAbilitySystemComponent* AbilitySystem : {ProtectedPlayerAbilitySystem.Get(), ProtectedBossAbilitySystem.Get()})
 	{
 		if (AbilitySystem)
@@ -501,10 +640,9 @@ bool AAesirBossDropGate::ReturnToCliff(ACharacter& Player) const
 
 AActor* AAesirBossDropGate::CreateIntroCamera()
 {
-	if (AActor* Camera = IntroCamera.Get())
-	{
-		return Camera;
-	}
+	// Only the shipped Recall has known blade timing. Keep other authored shots intact.
+	if (IntroAnimation->GetFName() != TEXT("Recall") && IntroCamera.IsValid())
+		return IntroCamera.Get();
 
 	const ACharacter* Player = ActivePlayer.Get();
 	const AAesirEnemyCharacter* Boss = ActiveBoss.Get();
@@ -523,8 +661,101 @@ AActor* AAesirBossDropGate::CreateIntroCamera()
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	ACameraActor* Camera = GetWorld()->SpawnActor<ACameraActor>(
 		Position, (Focus - Position).Rotation(), Params);
+	if (!Camera) return IntroCamera.Get();
 	TransientCamera = Camera;
+	if (IntroAnimation->GetFName() == TEXT("Recall"))
+	{
+		const auto* Motion = IConsoleManager::Get().FindConsoleVariable(TEXT("aesir.Combat.ImpactShake"));
+		RevealMotion = Motion ? FMath::Clamp(Motion->GetFloat(), 0.f, 1.f) : 1.f;
+		Camera->GetCameraComponent()->SetConstraintAspectRatio(false);
+		Camera->GetCameraComponent()->SetFieldOfView(AesirBossReveal::HorizontalFOV);
+		FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirBossReveal), false, Boss);
+		Query.AddIgnoredActor(Player);
+		if (ActiveAlice.IsValid()) Query.AddIgnoredActor(ActiveAlice.Get());
+		for (float Sign : {1.f, -1.f})
+		{
+			bool bClear = true;
+			for (int32 I = 0; I <= 12; ++I)
+			{
+				const FVector Local = AesirBossReveal::Sample(I / 12.f, RevealMotion).Offset;
+				const FVector Eye = BossLocation + TowardPlayer * Local.X + Side * Sign * Local.Y + FVector::UpVector * Local.Z;
+				if (GetWorld()->SweepTestByChannel(Focus, Eye, FQuat::Identity, ECC_Camera,
+					FCollisionShape::MakeSphere(16.f), Query))
+				{
+					bClear = false;
+					break;
+				}
+			}
+			if (bClear)
+			{
+				RevealSide = Sign;
+				return Camera;
+			}
+		}
+		// Fall back to the level's camera if neither orbit fits.
+		if (IntroCamera.IsValid())
+		{
+			Camera->Destroy();
+			TransientCamera.Reset();
+			return IntroCamera.Get();
+		}
+		RevealSide = 0.f;
+	}
 	return Camera;
+}
+
+void AAesirBossDropGate::UpdateReveal(float Progress)
+{
+	using namespace AesirBossReveal;
+	if (!IntroAnimation || IntroAnimation->GetFName() != TEXT("Recall") || !ActiveBoss.IsValid() ||
+		!ActivePlayer.IsValid() || !ActiveBossMesh.IsValid() || Progress < RevealProgress) return;
+
+	auto* Boss = ActiveBoss.Get();
+	const FVector Center = Boss->GetActorLocation();
+	const FVector Axis = (ActivePlayer->GetActorLocation() - Center).GetSafeNormal2D();
+	const auto Frame = Sample(Progress, RevealMotion);
+	if (auto* Camera = TransientCamera.Get(); Camera && RevealSide != 0.f)
+	{
+		const FVector Eye = Center + Axis * Frame.Offset.X + FVector::CrossProduct(FVector::UpVector, Axis)
+			* RevealSide * Frame.Offset.Y + FVector::UpVector * Frame.Offset.Z;
+		Camera->SetActorLocationAndRotation(Eye, (Center + FVector::UpVector * Frame.AimHeight - Eye).Rotation());
+	}
+	if (Progress == 0.f && !RevealLight.IsValid() && GetNetMode() != NM_DedicatedServer)
+	{
+		auto* Light = NewObject<UPointLightComponent>(this);
+		Light->SetMobility(EComponentMobility::Movable);
+		Light->SetCastShadows(false);
+		Light->SetLightColor(FLinearColor(.32f, .68f, 1.f));
+		Light->SetAttenuationRadius(445.f);
+		Light->SetIntensityUnits(ELightUnits::Candelas);
+		Light->SetIntensity(0.f);
+		Light->RegisterComponent();
+		RevealLight = Light;
+	}
+	const FName TipSocket(TEXT("FX_weapon_tip"));
+	const FVector Tip = ActiveBossMesh->DoesSocketExist(TipSocket) ?
+		ActiveBossMesh->GetSocketLocation(TipSocket) : Center + FVector::UpVector * 205.;
+	if (auto* Light = RevealLight.Get())
+	{
+		Light->SetWorldLocation(FMath::Lerp(Center, Tip, .57) + Axis * 80.);
+		Light->SetIntensity(Frame.Light);
+	}
+	if (Crossed(RevealProgress, Progress, Draw))
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayPlayerSwing(Center, true);
+	if (Crossed(RevealProgress, Progress, Strike))
+	{
+		if (auto* FX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>()) FX->SpawnBossReveal(Boss, Tip);
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>()) Audio->PlayPoiseBreak(Tip);
+		UE_LOG(LogAesirWarden, Display, TEXT("BOSS_REVEAL_STRIKE: progress=%.3f tip=%s side=%.0f motion=%.2f"),
+			Progress, *(Tip - Center).ToCompactString(), RevealSide, RevealMotion);
+	}
+	if (Crossed(RevealProgress, Progress, Hold) && ActiveAnimInstance.IsValid() && ActiveMontage.IsValid())
+	{
+		// Shorten only the long raised-sword hold. End delegate still owns handoff.
+		ActiveAnimInstance->Montage_SetPlayRate(ActiveMontage.Get(), FMath::Max(.1f, IntroPlayRate) * TailRate);
+	}
+	RevealProgress = Progress;
 }
 
 void AAesirBossDropGate::EndPlay(const EEndPlayReason::Type EndPlayReason)

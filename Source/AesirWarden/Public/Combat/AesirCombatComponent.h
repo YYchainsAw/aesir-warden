@@ -75,6 +75,10 @@ public:
 	UAnimMontage* PlayConfirmedExecution(int32& OutVariant);
 	void TryLightAttack();
 	void TryHeavyAttack();
+	UAnimMontage* GetPlayerMove(FName Name) const;
+	bool IsPlayerMove(FName Name) const { return ActiveAttackVariant && ActiveAttackVariant == GetPlayerMove(Name); }
+	bool GetBladeFocusPoint(FVector& OutPoint) const;
+	void SetPlayerChargeFX(bool bActive);
 	const UAnimMontage* GetAttackOpener(EAesirAttackType Type) const;
 	bool TryAttackVariant(EAesirAttackType Type, UAnimMontage* Montage);
 	void TryGapCloserSkill();
@@ -93,6 +97,9 @@ public:
 
 	/** Populates both outputs when an attack telegraph is active. */
 	bool GetActiveTelegraph(EAesirAttackType& OutAttackType, EAesirGuardInteraction& OutGuardInteraction) const;
+
+	/** Reopen the cue for a later swing of the same multi-hit montage. */
+	bool ResumeAttackTelegraph(const UAnimMontage* Montage);
 
 	void CancelAttack(float BlendOutTime = 0.1f);
 
@@ -129,12 +136,23 @@ private:
 	friend class FAesirRecoveryCancelGatingTest;
 	friend class FAesirGuardCounterTest;
 	friend class FAesirPerfectEvadeTest;
+	friend class FAesirEvadeFollowUpTest;
 	friend class FAesirExecutionTest;
 #endif
 
 	static bool IsInExecutionRange(float Health, float MaxHealth);
 	UAnimInstance* GetOwnerAnimInstance() const;
 	UAnimMontage* GetCurrentMontage() const;
+	void BuildPlayerMoves();
+	UAnimMontage* SelectPlayerMove(EAesirAttackType Type, int32 Index) const;
+	void ConfigurePlayerMove(UAnimMontage* Montage);
+
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UAnimMontage>> PlayerMoves;
+	float StrikeScale = 1.f;
+	bool bSecondStrikePending = false;
+	bool bFireStrike = false;
+
 	void TryComboAttack(EAesirAttackType RequestedType);
 	void PlayAttack(EAesirAttackType AttackType, int32 ComboIndex, UAnimMontage* Variant = nullptr);
 
@@ -347,16 +365,21 @@ private:
 	FVector PreviousTraceEnd = FVector::ZeroVector;
 	EAesirAttackType CurrentAttackType = EAesirAttackType::None;
 	int32 CurrentComboIndex = INDEX_NONE;
+	int32 BossPlayerHitsThisMove = 0;
 	int32 CurrentAttackWindowIndex = INDEX_NONE;
 	EAesirAttackType BufferedAttackType = EAesirAttackType::None;
 	double BufferedAttackExpireTime = -1.0;
 	float BufferedOpenerEndPosition = -1.0f;
 	bool bAttackInputBuffered = false;
 	bool bFollowUpPendingTraceEnd = false;
+	bool bLandedPlayerHit = false;
+	double LateComboUntil = -1.0;
+	float RecoveryDelay() const;
 	bool bComboWindowOpen = false;
 	bool bHasCompletedAttackWindowThisStep = false;
 	double AttackWindowEndedTime = -1.0;
 	bool bAttackTraceActive = false;
+	bool bResolvingWeaponSweep = false;
 	bool bTelegraphActive = false;
 	FTimerHandle RecoveryCancelTimerHandle;
 	FTimerHandle AttackRecoilTimerHandle;

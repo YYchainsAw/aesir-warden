@@ -24,6 +24,8 @@ public:
 	void BeginEncounter();
 	void EndEncounter();
 	bool IsPhaseTwo() const { return bPhaseTwo; }
+	bool UseAlternateOpener(EAesirBossAction Action) const;
+	void RecordBladeOpener(EAesirBossAction Action);
 	bool IsStartingFollowThrough() const { return bStartingFollowThrough; }
 	void SetFollowThroughVariant(const FString& Name)
 	{
@@ -62,6 +64,8 @@ private:
 	void RefreshPhase();
 	FDelegateHandle PhaseHealthHandle;
 	bool bPhaseTwo = false;
+	bool bAlternateLight = false;
+	bool bAlternateHeavy = false;
 	bool bStartingFollowThrough = false;
 	FString FollowThroughVariant;
 	double ComboReadyAt = 0.0;

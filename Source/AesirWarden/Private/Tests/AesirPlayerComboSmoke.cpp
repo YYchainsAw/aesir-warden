@@ -46,6 +46,12 @@ struct FCase
 	double Delay;
 	bool bChain;
 	ECheck Check = ECheck::Timing;
+	EAttack Third = EAttack::None;
+	const TCHAR* SecondClip = nullptr;
+	const TCHAR* ThirdClip = nullptr;
+	int32 WindowsPerClip = 1;
+
+	int32 ExpectedSteps() const { return Third != EAttack::None ? 3 : bChain ? 2 : 1; }
 };
 
 // Run at a fixed 60 Hz for comparable press times. All inputs go through the actual pawn.
@@ -63,6 +69,9 @@ constexpr FCase Cases[] =
 	{TEXT("LL033"), Light, Light, 1.0 / 30.0, false},
 	{TEXT("LL100"), Light, Light, 0.10, true},
 	{TEXT("LH200"), Light, Heavy, 0.20, true},
+	{TEXT("LHH_DoubleSweep"), Light, Heavy, 0.20, true, ECheck::Timing, Heavy, TEXT("Attack_C_01"), TEXT("Attack_C_02"), 2},
+	{TEXT("HLL_Rising"), Heavy, Light, 0.20, true, ECheck::Timing, Light, TEXT("Attack_D_01"), TEXT("Attack_D_02")},
+	{TEXT("LLH_Finisher"), Light, Light, 0.20, true, ECheck::Timing, Heavy, nullptr, TEXT("Attack_B_03_C")},
 	{TEXT("HH200_Guard"), Heavy, Heavy, 0.20, false, ECheck::Guard},
 	{TEXT("HH200_Evade"), Heavy, Heavy, 0.20, false, ECheck::Evade},
 	{TEXT("Light_HitStop"), Light, EAttack::None, 0.0, false, ECheck::Contact},
@@ -136,9 +145,22 @@ private:
 	{
 		if (Stage != EStage::Swing) return;
 		Trace(TEXT("step"));
-		if (Step != Steps || Type != (Steps == 0 ? Cases[Index].First : Cases[Index].Next))
+		const FCase& Test = Cases[Index];
+		const EAttack Expected = Steps == 0 ? Test.First : Steps == 1 ? Test.Next : Test.Third;
+		if (Step != Steps || Type != Expected)
 		{
 			bWrongStep = true;
+		}
+		const TCHAR* Clip = Step == 1 ? Test.SecondClip : Step == 2 ? Test.ThirdClip : nullptr;
+		if (Clip)
+		{
+			const UAnimInstance* Anim = Player->GetMesh()->GetAnimInstance();
+			const UAnimMontage* Move = Combat->GetPlayerMove(Clip);
+			if (!Move || !Anim || !Anim->Montage_IsPlaying(Move))
+			{
+				UE_LOG(LogAesirWarden, Error, TEXT("Expected player clip %s at step %d."), Clip, Step);
+				bWrongStep = true;
+			}
 		}
 		++Steps;
 	}
@@ -172,6 +194,8 @@ private:
 		Stage = EStage::Swing;
 		StartedSwing = World->GetTimeSeconds();
 		Steps = 0;
+		SecondWindows = ThirdWindows = 0;
+		bThirdPressed = false;
 		PressAt = ComboAt = -1.0;
 		bWrongStep = bDamage = bCombo = bSawDamage = bDefensePressed = bSawDefense = bHitStop = false;
 		Press(Cases[Index].First);
@@ -187,7 +211,7 @@ private:
 		const bool bDefense = Test.Check == ECheck::Guard || bEvade;
 		const bool bContact = Test.Check == ECheck::Contact;
 		if (T > 4.0) return Finish(TEXT("Attack never recovered."));
-		if (bWrongStep || Steps > (Test.bChain ? 2 : 1)) return Finish(TEXT("Unexpected step count, index or attack type."));
+		if (bWrongStep || Steps > Test.ExpectedSteps()) return Finish(TEXT("Unexpected step count, index or attack type."));
 		if (Combat->IsDamageWindowActive() != bDamage || Combat->IsComboWindowOpen() != bCombo)
 		{
 			if (bDamage && !Combat->IsDamageWindowActive() && Steps == 1)
@@ -196,6 +220,12 @@ private:
 				if (Index == 0) HeavyWindowEnd = T;
 				if (bDefense && (HeavyWindowEnd <= 0.0 || T + 0.025 < HeavyWindowEnd))
 					return Finish(TEXT("Buffered defense shortened the first damage window."));
+			}
+			// Count rising edges on the live weapon trace, not the authored notify count.
+			if (!bDamage && Combat->IsDamageWindowActive())
+			{
+				if (Steps == 2) ++SecondWindows;
+				if (Steps == 3) ++ThirdWindows;
 			}
 			bDamage = Combat->IsDamageWindowActive();
 			bCombo = Combat->IsComboWindowOpen();
@@ -209,6 +239,17 @@ private:
 			if (T > Test.Delay + 0.025) return Finish(TEXT("Input missed its timing tolerance. Run -UseFixedTimeStep -FPS=60."));
 			if (!Combat->IsAttacking() || Steps != 1) return Finish(TEXT("The first attack ended before the follow-up input."));
 			Press(Test.Next);
+		}
+		if (Test.WindowsPerClip == 2 && Steps >= 2 && (Steps == 2 ? SecondWindows : ThirdWindows) == 1 &&
+			(Combat->CanCancelRecovery() || Combat->IsComboWindowOpen()))
+			return Finish(TEXT("Recovery opened between the two contacts of a double sweep."));
+		// Buffer the finisher during C01's second contact. Other routes use the open combo window.
+		if (Test.Third != EAttack::None && Steps == 2 && !bThirdPressed &&
+			(Test.WindowsPerClip == 2 ? (SecondWindows == 2 && bDamage) : bCombo))
+		{
+			bThirdPressed = true;
+			Trace(TEXT("third_input"));
+			Press(Test.Third);
 		}
 		if (bContact && !bHitStop)
 		{
@@ -262,7 +303,14 @@ private:
 		if (bContact && !bHitStop) return Finish(TEXT("No real damage and hitstop observed."));
 		if (!bSawDamage || (Test.Next != EAttack::None && PressAt < 0.0)) return Finish(TEXT("Missing first damage window or follow-up input."));
 		if (!bDefense && ComboAt < 0.0) return Finish(TEXT("First combo window did not fire."));
-		if (Steps != (Test.bChain ? 2 : 1)) return Finish(TEXT("Final step count does not match expected chain."));
+		if (Steps != Test.ExpectedSteps()) return Finish(TEXT("Final step count does not match expected chain."));
+		if (Test.Third != EAttack::None)
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("PLAYER_COMBO_SMOKE_BRANCH: case=%s second=%d third=%d"),
+				Test.Name, SecondWindows, ThirdWindows);
+			if (!bThirdPressed || (Test.SecondClip && SecondWindows != Test.WindowsPerClip) || ThirdWindows != Test.WindowsPerClip)
+				return Finish(TEXT("Missing finisher input or incorrect number of distinct damage windows."));
+		}
 		UE_LOG(LogAesirWarden, Display, TEXT("PLAYER_COMBO_SMOKE_CASE_PASS: case=%s desired=%.4f press=%.4f combo=%.4f steps=%d end=%.4f"),
 			Test.Name, Test.Delay, PressAt, ComboAt, Steps, T);
 		if (Index + 1 == int32(UE_ARRAY_COUNT(Cases))) return Finish();
@@ -444,6 +492,9 @@ private:
 	float InitialHealth = 0.0f;
 	int32 Index = 0;
 	int32 Steps = 0;
+	int32 SecondWindows = 0;
+	int32 ThirdWindows = 0;
+	bool bThirdPressed = false;
 	bool bWrongStep = false;
 	bool bDamage = false;
 	bool bCombo = false;

@@ -49,7 +49,7 @@ def main():
     entries = [(PLAYER + "/Actions/AS_SSH_" + name, "AS_Boss_" + name)
                for name in ("Target_01", "Target_02")]
     entries += [(PLAYER + "/Combat/Reactions/AS_SSH_" + name, "AS_Boss_" + name)
-                for name in ("Die_01", "Die_02", "Hurt_Heavy_F")]
+                for name in ("Die_01", "Die_02", "Hurt_Heavy_F", "Hurt_Light_F")]
     retarget(GREYSTONE, entries, BOSS + "/Execution")
     if unreal.EditorAssetLibrary.does_asset_exist(MANNY):
         prefix = "/Game/GreatSwordAnimV1/Animation/IP/A_GreatSwordCombatAnimationV1_AttackCombo"

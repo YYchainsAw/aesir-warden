@@ -14,6 +14,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "Tags/AesirGameplayTags.h"
 
@@ -38,11 +39,15 @@ bool AAesirCompanionCharacter::GetCombatAnimation(const FString& AbilityId, UAni
 	if (AbilityId == TEXT("ability.alice.basic_attack"))
 	{
 		OutMontage = BasicAttackMontage;
+		if (BasicShots.IsValidIndex(BasicIndex) && IsValid(OutMontage) && OutMontage->GetFName() == TEXT("AM_Alice_BasicAttack"))
+			OutMontage = BasicShots[BasicIndex].Get();
 		OutPlayRate = BasicAttackPlayRate;
 	}
 	else if (AbilityId == TEXT("ability.alice.explosion"))
 	{
 		OutMontage = ExplosionMontage;
+		if (PowerShots.IsValidIndex(PowerIndex) && IsValid(OutMontage) && OutMontage->GetFName() == TEXT("AM_Alice_Explosion"))
+			OutMontage = PowerShots[PowerIndex].Get();
 		OutPlayRate = ExplosionPlayRate;
 	}
 	return IsValid(OutMontage) && FMath::IsFinite(OutPlayRate) && OutPlayRate > 0.0f;
@@ -77,7 +82,10 @@ void AAesirCompanionCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 	if (CompanionId == TEXT("companion.alice") && GetNetMode() != NM_DedicatedServer)
+	{
 		LoadExplorationGestures();
+		LoadSparrowAnimations();
+	}
 	// Preserve the existing Blueprint health component rather than introducing a duplicate native one.
 	LinkedHealth = FindComponentByClass<UAesirHealthComponent>();
 	if (!LinkedHealth.IsValid())
@@ -119,6 +127,51 @@ void AAesirCompanionCharacter::Landed(const FHitResult& Hit)
 	{
 		PlayCosmeticAnimation(LandingMontage);
 	}
+}
+
+void AAesirCompanionCharacter::LoadSparrowAnimations()
+{
+	const FString Root = TEXT("/Game/Aesir/Animations/Companions/Alice/Sparrow/");
+	const auto* MeshAsset = GetMesh()->GetSkeletalMeshAsset();
+	if (!MeshAsset) return;
+	auto LoadShot = [&](const TCHAR* Name, TArray<TStrongObjectPtr<UAnimMontage>>& Shots)
+	{
+		const FString Package = Root + TEXT("AM_Alice_") + Name;
+		if (!FPackageName::DoesPackageExist(Package)) return;
+		const FString Path = Package + TEXT(".") + FPackageName::GetLongPackageAssetName(Package);
+		auto* Shot = LoadObject<UAnimMontage>(nullptr, *Path);
+		if (Shot && Shot->GetSkeleton() == MeshAsset->GetSkeleton() && Shot->Notifies.Num() == 1 &&
+			Shot->Notifies[0].NotifyName == TEXT("CompanionCombatHit") && Shot->Notifies[0].IsBranchingPoint())
+			Shots.Emplace(Shot);
+	};
+	LoadShot(TEXT("Primary_Fire_Med"), BasicShots);
+	LoadShot(TEXT("Primary_Fire_Fast"), BasicShots);
+	LoadShot(TEXT("Primary_Fire_Slow"), BasicShots);
+	LoadShot(TEXT("R_Ability_Slow_Fire"), PowerShots);
+	LoadShot(TEXT("R_Ability_Med_Fire"), PowerShots);
+	auto LoadMotion = [&](const TCHAR* Id, const TCHAR* Name)
+	{
+		const FString Package = Root + TEXT("AS_Alice_") + Name;
+		if (!FPackageName::DoesPackageExist(Package)) return;
+		const FString Path = Package + TEXT(".") + FPackageName::GetLongPackageAssetName(Package);
+		auto* Clip = LoadObject<UAnimSequence>(nullptr, *Path);
+		if (Clip && Clip->GetSkeleton() == MeshAsset->GetSkeleton())
+			ExplorationGestures.Emplace(Id, TStrongObjectPtr<UAnimSequence>(Clip));
+	};
+	LoadMotion(TEXT("step.left"), TEXT("Jog_Left"));
+	LoadMotion(TEXT("step.right"), TEXT("Jog_Right"));
+	LoadMotion(TEXT("step.back"), TEXT("Jog_Bwd"));
+	LoadMotion(TEXT("gesture.bow"), TEXT("Emote_Bow_M1"));
+	LoadMotion(TEXT("gesture.balance"), TEXT("Emote_BowBalance_T1"));
+	LoadMotion(TEXT("gesture.kick"), TEXT("Emote_Taunt_KickUpDust_M2"));
+}
+
+// Validation can query a shot many times. Only a confirmed hit advances its rotation.
+void AAesirCompanionCharacter::AdvanceShot(bool bExplosion)
+{
+	int32& Index = bExplosion ? PowerIndex : BasicIndex;
+	const int32 Count = bExplosion ? PowerShots.Num() : BasicShots.Num();
+	if (Count) Index = (Index + 1) % Count;
 }
 
 void AAesirCompanionCharacter::LoadExplorationGestures()
@@ -172,8 +225,9 @@ bool AAesirCompanionCharacter::PlayExplorationClip(const FString& Id, float Rate
 		CompanionCombat->IsExecutingCombatAbility() || CompanionCombat->HasPendingCombatDirective()) return false;
 	if (!GetCharacterMovement()->IsMovingOnGround())
 	{
-		// Match resolution disables movement. Allow the reply nod without unlocking the pawn.
-		if (GetCharacterMovement()->MovementMode != MOVE_None || Id != TEXT("gesture.nod")) return false;
+		// Match resolution disables movement. Allow only the two victory gestures while immobilized.
+		if (GetCharacterMovement()->MovementMode != MOVE_None ||
+			(Id != TEXT("gesture.nod") && Id != TEXT("gesture.enthusiastic_nod"))) return false;
 		const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 		if (!Mode || Mode->GetMatchResult() != EAesirMatchResult::Victory) return false;
 	}
@@ -186,7 +240,8 @@ bool AAesirCompanionCharacter::PlayExplorationClip(const FString& Id, float Rate
 		return true;
 	}
 
-	const float Blend = Id == TEXT("walk") || Id == TEXT("jog") ? 0.14f : 0.18f;
+	const float Blend = Id.StartsWith(TEXT("step.")) ? 0.07f :
+		(Id == TEXT("walk") || Id == TEXT("jog") ? 0.14f : 0.18f);
 	if (Active) StopExplorationGesture(Blend);
 	ExplorationMontage = Anim->PlaySlotAnimationAsDynamicMontage(Clip, TEXT("DefaultSlot"),
 		Blend, 0.20f, Rate, bLoop ? 1000 : 1, -1.0f, Phase * Clip->GetPlayLength());
@@ -273,6 +328,25 @@ void AAesirCompanionCharacter::PlayCosmeticAnimation(UAnimMontage* Montage)
 	{
 		PlayAnimMontage(Montage);
 	}
+}
+
+void AAesirCompanionCharacter::PlayCombatStep(const TCHAR* ClipId, float Speed)
+{
+	if (HitReactionMontage && GetMesh()->GetAnimInstance())
+		GetMesh()->GetAnimInstance()->Montage_Stop(0.07f, HitReactionMontage);
+	PlayExplorationClip(ClipId, FMath::Clamp(Speed / 410.f, 0.8f, 1.7f), true);
+}
+
+void AAesirCompanionCharacter::StopCombatStep()
+{
+	if (ExplorationClip.StartsWith(TEXT("step."))) StopExplorationGesture(0.10f);
+}
+
+UAnimMontage* AAesirCompanionCharacter::GetRescueShot() const
+{
+	for (const auto& Shot : BasicShots)
+		if (Shot.Get() && Shot->GetFName() == TEXT("AM_Alice_Primary_Fire_Fast")) return Shot.Get();
+	return BasicAttackMontage;
 }
 
 void AAesirCompanionCharacter::StopCosmeticAnimationForAttack()

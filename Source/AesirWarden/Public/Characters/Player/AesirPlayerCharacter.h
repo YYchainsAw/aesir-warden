@@ -7,6 +7,7 @@
 #include "AbilitySystemInterface.h"
 #include "AesirPlayerCharacter.generated.h"
 
+class AAesirCompanionCharacter;
 class UAesirCombatComponent;
 class UAesirHealthComponent;
 class UAesirTargetingComponent;
@@ -59,6 +60,10 @@ class AESIRWARDEN_API AAesirPlayerCharacter : public AAesirCombatPrototypeCharac
 	GENERATED_BODY()
 	
 public:
+	virtual void DoJumpStart() override;
+	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
+	void FrameGreeting(AAesirCompanionCharacter* Companion);
+	bool CanUseRunningAttack() const;
 	AAesirPlayerCharacter();
 	
 	virtual UAbilitySystemComponent*
@@ -148,8 +153,11 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FAesirHitReactDirectionalSelectionTest;
 	friend class FAesirBufferedEvadeDirectionTest;
+	friend class FAesirEvadeChainTest;
 	friend class FAesirGuardCounterTest;
+	friend class FAesirMeleeStepTest;
 	friend class FAesirPerfectEvadeTest;
+	friend class FAesirEvadeFollowUpTest;
 #endif
 
 	enum class EAesirBufferedPlayerAction : uint8
@@ -167,6 +175,41 @@ private:
 	void UpdateFacingMode();
 	void HandleLightAttackInput();
 	void HandleHeavyAttackInput();
+	bool CanAcceptBladeInput() const;
+	bool CanContinueBladeWindup() const;
+	void PressHeavy();
+	void ReleaseHeavy();
+	void CancelBladeWindup();
+	void TickBladeWindup(float Seconds);
+	void CommitHeavy(UAnimMontage* Variant);
+	void TickAirAnimation(float DeltaSeconds);
+	void PlayAirPhase(FName Phase);
+	FString AirDirection;
+	float TimeInAir = 0.f;
+	bool bAirDescending = false;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> AirMontage;
+	UPROPERTY(Transient)
+	TMap<FName, TObjectPtr<UAnimMontage>> AirAnimations;
+
+	void TickBladeCamera(float DeltaSeconds);
+	UFUNCTION()
+	void OnBladeContactWindow();
+	void KickBladeCamera(float Strength);
+	bool bPowerWindowPlayed = false;
+	TWeakObjectPtr<AAesirCompanionCharacter> GreetingPartner;
+	FVector GreetingFocus = FVector::ZeroVector;
+	float GreetingBlend = 0.f;
+	float ChargeFocus = 0.f;
+	float ReleasePull = 0.f;
+	float StrikePulse = 0.f;
+	FRotator FocusRotation = FRotator::ZeroRotator;
+	enum class EBladeHold : uint8 { None, Pending, Charging, Ready, Plunging };
+	EBladeHold BladeHold = EBladeHold::None;
+	float HoldSeconds = 0.f;
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimMontage> WindupMontage;
 	void ReleaseActiveGuard();
 	bool TryActivateGuardAbility();
 	void BufferPlayerAction(EAesirBufferedPlayerAction Action);
@@ -175,12 +218,23 @@ private:
 	void HandleRecoveryCancelWindowOpened();
 	void HandleComboStepStarted(EAesirAttackType AttackType, int32 ComboIndex);
 	void StopActiveHitReactMontage(float BlendOutTime = 0.12f);
+	static float MeleeStepDistance(float Distance, float Facing, bool bOpening);
+	void BeginMeleeStep();
+	void UpdateMeleeStep(float DeltaSeconds);
+	TWeakObjectPtr<AActor> MeleeStepTarget;
+	float MeleeStepLength = 0.f;
+	float MeleeStepAge = 0.f;
+
 	AActor* ResolveAttackAssistTarget() const;
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
 	void HandleEvadeInput();
+	void TryLinkEvadeRecovery();
+	int32 EvadeInstanceId = INDEX_NONE;
 	void RequestEvade(EAesirEvadeDirection Direction);
+	bool CanChainRoll() const;
 	EAesirEvadeDirection DetermineEvadeDirection() const;
+	void AlignEvadeRootMotion(UAnimMontage* Montage, EAesirEvadeDirection Direction);
 	bool TryPlayEvadeMontage(
 		const TMap<EAesirEvadeDirection, TObjectPtr<UAnimMontage>>& MontageMap,
 		EAesirEvadeDirection Direction,
@@ -225,7 +279,7 @@ private:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Abilities|Guard Counter",
 		meta = (ClampMin = "0.1", ClampMax = "2.0"))
-	float GuardCounterWindowDuration = 0.75f;
+	float GuardCounterWindowDuration = 1.0f;
 	
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aesir|Abilities",
 		meta = (AllowPrivateAccess = "true"))
@@ -307,7 +361,7 @@ private:
 	
 	UPROPERTY(EditDefaultsOnly, Category="Aesir|Evade|Input",
 	meta=(ClampMin="0.10", ClampMax="0.50"))
-	float RollDoubleTapWindow = 0.5f;
+	float RollDoubleTapWindow = 0.4f;
 	
 	UPROPERTY(EditDefaultsOnly, Category="Aesir|Evade|Animation")
 	TMap<EAesirEvadeDirection, TObjectPtr<UAnimMontage>> DashMontages;
@@ -485,8 +539,8 @@ private:
 	EAesirEvadeDirection ActiveEvadeDirection =
 		EAesirEvadeDirection::Backward;
 
-	static constexpr float PerfectEvadeDuration = 0.16f;
-	static constexpr float EvadeCounterDuration = 1.0f;
+	static constexpr float PerfectEvadeDuration = 0.19f;
+	static constexpr float EvadeCounterDuration = 1.25f;
 	double FallbackEvadeDeadline = -1.0;
 	double PerfectEvadeDeadline = -1.0;
 	double EvadeCounterDeadline = -1.0;
@@ -502,4 +556,8 @@ private:
 	float BaseCameraArmLength = 400.0f;
 	FVector BaseCameraSocketOffset = FVector::ZeroVector;
 	float LockOnManualPitchHoldRemaining = 0.0f;
+	void FrameMeleeCamera(float DeltaTime, FMinimalViewInfo& View);
+	FVector CameraWallOffset = FVector::ZeroVector;
+	float CameraShoulderBlend = 0.f;
+	float CameraFocusDepth = 0.f;
 };

@@ -17,6 +17,7 @@
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/Flow/AesirLevelFlowDirector.h"
@@ -65,6 +66,27 @@ namespace
 		}
 		return false;
 	}
+}
+
+void AAesirCompanionAIController::UpdateControlRotation(float DeltaTime, bool bUpdatePawn)
+{
+	auto* Combat = ScopedCombatComponent.Get();
+	APawn* Alice = GetPawn();
+	if (Alice && Combat && (Combat->IsExecutingCombatAbility() || Combat->GetStepTarget()))
+	{
+		if (const AActor* Target = Combat->GetStepTarget() ? Combat->GetStepTarget() : Combat->GetCombatTarget(); IsValid(Target))
+		{
+			const FVector Direction = (Target->GetActorLocation() - Alice->GetActorLocation()).GetSafeNormal2D();
+			if (!Direction.IsNearlyZero())
+			{
+				const FRotator Aim = FMath::RInterpConstantTo(Alice->GetActorRotation(), Direction.Rotation(), DeltaTime, 420.f);
+				SetControlRotation(Aim);
+				if (bUpdatePawn) Alice->SetActorRotation(Aim);
+				return;
+			}
+		}
+	}
+	Super::UpdateControlRotation(DeltaTime, bUpdatePawn);
 }
 
 void AAesirCompanionAIController::OnPossess(APawn* InPawn)
@@ -239,6 +261,9 @@ void AAesirCompanionAIController::StopFollowTrail()
 	if (UPathFollowingComponent* Path = GetPathFollowingComponent(); Path && Path->PostProcessMove.IsBoundToObject(this))
 		Path->PostProcessMove.Unbind();
 	FollowTrail.Reset();
+	SeparatedSince = -1.;
+	NextYieldAt = 0.;
+	FollowProgressAt = -1.;
 	TrailPlayer.Reset();
 	RestoreFollowMovement();
 }
@@ -251,16 +276,203 @@ void AAesirCompanionAIController::RestoreFollowMovement()
 	NormalWalkSpeed.Reset();
 }
 
+FVector AAesirCompanionAIController::YieldSide(const FVector& Offset, const FVector& Input, double Clearance)
+{
+	// Use intended movement, since velocity is often already zero against a capsule.
+	const FVector Forward = Input.GetSafeNormal2D();
+	const double Ahead = FVector::DotProduct(Forward, Offset);
+	if (Ahead <= 0. || Ahead > Clearance + 65. || FMath::Abs(Offset.Z) > 65.) return FVector::ZeroVector;
+	const FVector Side = FVector::CrossProduct(FVector::UpVector, Forward);
+	const double Lateral = FVector::DotProduct(Side, Offset);
+	if (FMath::Abs(Lateral) >= Clearance) return FVector::ZeroVector;
+	return Lateral < 0. ? -Side : Side;
+}
+
+void AAesirCompanionAIController::YieldToPlayer(ACharacter& Player)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetCharacter());
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (!Alice || Now < NextYieldAt || bWaitingForPlayerCommand || bFollowingPlayerCommand ||
+		Discovery != EDiscovery::None || ApproachId.IsValid() || GetMoveStatus() != EPathFollowingStatus::Idle ||
+		(CombatLesson.IsValid() && CombatLesson->IsActive()) || !Alice->GetCharacterMovement()->IsMovingOnGround() ||
+		!Player.GetCharacterMovement()->IsMovingOnGround()) return;
+
+	const FVector Start = Alice->GetCharacterMovement()->GetActorFeetLocation();
+	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	const double Clearance = Player.GetCapsuleComponent()->GetScaledCapsuleRadius() +
+		Alice->GetCapsuleComponent()->GetScaledCapsuleRadius() + 8.;
+	const FVector Side = YieldSide(Start - Feet, Player.GetLastMovementInputVector(), Clearance);
+	if (Side.IsNearlyZero()) return;
+	auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+	if (!Nav) return;
+	NextYieldAt = Now + .35;
+	const double Offset = FVector::DotProduct(Start - Feet, Side);
+	for (const double Sign : {1., -1.})
+	{
+		const FVector Spot = Start + Side * (Sign * (Clearance + 45.) - Offset);
+		FNavLocation Goal;
+		FVector Hit;
+		if (!Nav->ProjectPointToNavigation(Spot, Goal, FVector(35,35,55), &Alice->GetNavAgentPropertiesRef()) ||
+			FMath::Abs(FVector::DotProduct(Goal.Location - Feet, Side)) < Clearance + 12. ||
+			FMath::PointDistToSegment(Feet, Start, Goal.Location) < Clearance - 12. ||
+			UNavigationSystemV1::NavigationRaycast(this, Start, Goal.Location, Hit, nullptr, this)) continue;
+		FAIMoveRequest Request(Goal.Location);
+		Request.SetAllowPartialPath(false);
+		Request.SetReachTestIncludesAgentRadius(false);
+		Request.SetAcceptanceRadius(10.f);
+		Request.SetProjectGoalLocation(false);
+		if (Super::MoveTo(Request).Code != EPathFollowingRequestResult::RequestSuccessful) continue;
+		Alice->StopExplorationGesture();
+		UE_LOG(LogAesirWarden, Verbose, TEXT("ALICE_YIELD: move=%.0f"), FVector::Dist2D(Start, Goal.Location));
+		return;
+	}
+}
+
+bool AAesirCompanionAIController::NeedsFollowRepath(const FVector& Here, const FVector& Leader, double Now)
+{
+	// A failed BT move can alternate between moving and idle at a broken stair.
+	// Measure displacement across requests rather than their individual lifetimes.
+	if (bWaitingForPlayerCommand || Discovery != EDiscovery::None || ApproachId.IsValid() ||
+		FVector::DistSquared(Here, Leader) < FMath::Square(620.))
+	{
+		FollowProgressAt = -1.;
+		return false;
+	}
+	if (FollowProgressAt < 0. || FVector::DistSquared(Here, FollowProgressPoint) > FMath::Square(38.))
+	{
+		FollowProgressPoint = Here;
+		FollowProgressAt = Now;
+		return false;
+	}
+	if (Now - FollowProgressAt < 1.35) return false;
+	FollowProgressAt = Now;
+	return true;
+}
+
+void AAesirCompanionAIController::RecoverFollow(ACharacter& Player)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetCharacter());
+	const auto* Path = GetPathFollowingComponent();
+	if (!Alice || !Path || !Alice->GetCharacterMovement()->IsMovingOnGround() ||
+		(CombatLesson.IsValid() && CombatLesson->IsActive()) ||
+		(Path->GetStatus() != EPathFollowingStatus::Idle && !IsPlayerMove(Path, &Player))) return;
+
+	const FVector Here = Alice->GetCharacterMovement()->GetActorFeetLocation();
+	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+	if (!Nav || !NeedsFollowRepath(Here, Feet, GetWorld()->GetTimeSeconds())) return;
+
+	// Rejoin a nearby point the player actually crossed. For nearby separations avoid resetting
+	// the behavior tree or replacing a player-issued wait with autonomous movement.
+	// Bound navigation work even if the whole sample trail is off the current navmesh.
+	int32 Requests = 0;
+	for (const FVector& Point : FollowTrail)
+	{
+		const double Gap = FVector::DistSquared2D(Here, Point);
+		if (Gap < FMath::Square(175.) || Gap > FMath::Square(820.) ||
+			FVector::DistSquared(Point, Feet) >= FVector::DistSquared(Here, Feet)) continue;
+		FNavLocation Projected;
+		if (!Nav->ProjectPointToNavigation(Point, Projected, FVector(65,65,85), &Alice->GetNavAgentPropertiesRef())) continue;
+		if (++Requests > 3) break;
+		FAIMoveRequest Request(Projected.Location);
+		Request.SetAllowPartialPath(false);
+		Request.SetProjectGoalLocation(false);
+		Request.SetAcceptanceRadius(24.f);
+		if (Super::MoveTo(Request).Code != EPathFollowingRequestResult::RequestSuccessful) continue;
+		Alice->StopExplorationGesture();
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_FOLLOW_REJOIN: from=%s goal=%s"),
+			*Here.ToCompactString(), *Projected.Location.ToCompactString());
+		return;
+	}
+	if (MoveToActor(&Player, FollowAcceptanceRadius, true, true, true, nullptr, false) == EPathFollowingRequestResult::RequestSuccessful)
+	{
+		Alice->StopExplorationGesture();
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_FOLLOW_REPATH: gap=%.1f"), FVector::Dist(Here, Feet));
+	}
+}
+
+bool AAesirCompanionAIController::TryCatchUpTeleport(ACharacter& Player)
+{
+	auto* Alice = Cast<AAesirCompanionCharacter>(GetCharacter());
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice") || bWaitingForPlayerCommand ||
+		!Player.GetCharacterMovement()->IsMovingOnGround() || !Player.GetController() || Player.GetController()->IsMoveInputIgnored() ||
+		FVector::DistSquared(Player.GetActorLocation(), Alice->GetActorLocation()) < FMath::Square(2500.))
+	{
+		SeparatedSince = -1.;
+		return false;
+	}
+	if (SeparatedSince < 0.) SeparatedSince = Now;
+	if (Now - SeparatedSince < 2. || Now < NextCatchUpAt) return false;
+	NextCatchUpAt = Now + .5; // Bound retries while the navmesh streams in.
+	auto* Nav = UNavigationSystemV1::GetCurrent(GetWorld());
+	if (!Nav) return false;
+	const FVector Feet = Player.GetCharacterMovement()->GetActorFeetLocation();
+	const FVector Back = -Player.GetActorForwardVector().GetSafeNormal2D();
+	const auto* Capsule = Alice->GetCapsuleComponent();
+	const double HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AliceCatchUp), false, Alice);
+	// Prefer three metres directly behind. Try adjacent angles on narrow stairs.
+	const auto* PC = Cast<APlayerController>(Player.GetController());
+	int32 Width = 0, Height = 0;
+	if (PC) PC->GetViewportSize(Width, Height);
+	TOptional<FVector> VisibleFallback;
+	TOptional<FVector> Landing;
+	for (double Angle : {0., 24., -24., 48., -48.})
+	{
+		const FVector Spot = Feet + Back.RotateAngleAxis(Angle, FVector::UpVector) * 300.;
+		FNavLocation Goal;
+		FVector Block;
+		if (!Nav->ProjectPointToNavigation(Spot, Goal, FVector(45,45,140), &Alice->GetNavAgentPropertiesRef()) ||
+			UNavigationSystemV1::NavigationRaycast(this, Feet, Goal.Location, Block, nullptr, this)) continue;
+		FHitResult Floor;
+		if (!GetWorld()->LineTraceSingleByChannel(Floor, Goal.Location + FVector(0,0,60),
+			Goal.Location - FVector(0,0,65), ECC_Pawn, Query) ||
+			!Alice->GetCharacterMovement()->IsWalkable(Floor)) continue;
+		const FVector Center = Floor.ImpactPoint + FVector(0,0,HalfHeight + 3.);
+		if (GetWorld()->OverlapBlockingTestByProfile(Center, FQuat::Identity,
+			Capsule->GetCollisionProfileName(), Capsule->GetCollisionShape(), Query)) continue;
+		FVector2D Screen;
+		if (Width > 0 && Height > 0 && PC && PC->ProjectWorldLocationToScreen(Center, Screen) &&
+			Screen.X >= 0 && Screen.X <= Width && Screen.Y >= 0 && Screen.Y <= Height)
+		{
+			if (!VisibleFallback) VisibleFallback = Center;
+			continue;
+		}
+		Landing = Center;
+		break;
+	}
+	if (!Landing) Landing = VisibleFallback;
+	if (Landing && Alice->TeleportTo(Landing.GetValue(), Player.GetActorRotation(), false, true))
+	{
+		StopMovement();
+		Alice->StopExplorationGesture();
+		Alice->GetCharacterMovement()->StopMovementImmediately();
+		Alice->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+		FollowTrail.Reset();
+		FollowProgressAt = SeparatedSince = -1.;
+		NextCatchUpAt = Now + 5.;
+		RestoreFollowMovement();
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CATCH_UP: distance=%.0f"), FVector::Dist2D(Landing.GetValue(), Feet));
+		return true;
+	}
+	return false;
+}
+
 void AAesirCompanionAIController::SampleFollowTrail()
 {
 	ACharacter* Player = UGameplayStatics::GetPlayerCharacter(this, 0);
 	if (!Player || !GetCharacter() || !LevelFlowDirector.IsValid() || !IsExplorationAllowed())
 	{
 		FollowTrail.Reset();
+		SeparatedSince = -1.;
 		TrailPlayer.Reset();
 		RestoreFollowMovement();
 		return;
 	}
+
+	if (TryCatchUpTeleport(*Player)) return;
+	YieldToPlayer(*Player);
 
 	// Retain a short trail even during wait, so a subsequent follow can retrace the turn.
 	const UCharacterMovementComponent* Leader = Player->GetCharacterMovement();
@@ -270,6 +482,7 @@ void AAesirCompanionAIController::SampleFollowTrail()
 	{
 		FollowTrail.Reset();
 		TrailPlayer = Player;
+		FollowProgressAt = -1.;
 	}
 	if (Leader->IsMovingOnGround() &&
 		(FollowTrail.IsEmpty() || FVector::DistSquared(Feet, FollowTrail.Last()) >= FMath::Square(22.0)))
@@ -278,6 +491,7 @@ void AAesirCompanionAIController::SampleFollowTrail()
 		if (FollowTrail.Num() == MaxSamples) FollowTrail.RemoveAt(0, 1, EAllowShrinking::No);
 		FollowTrail.Add(Feet);
 	}
+	RecoverFollow(*Player);
 
 	const UPathFollowingComponent* Path = GetPathFollowingComponent();
 	if (bWaitingForPlayerCommand || !IsPlayerMove(Path, Player) ||
@@ -558,6 +772,54 @@ void AAesirCompanionAIController::TryApproach(AAesirCompanionCharacter& Alice, A
 	}
 }
 
+bool AAesirCompanionAIController::CanGreetAlice() const
+{
+	if (!LevelFlowDirector.IsValid() || StationarySince < 0.0 || !IsExplorationAllowed() ||
+		GetWorld()->GetTimeSeconds() < FMath::Max(StationarySince + 0.4, AttendUntil) ||
+		(CombatLesson.IsValid() && CombatLesson->IsActive()) || Discovery != EDiscovery::None ||
+		bFollowingPlayerCommand || ApproachId.IsValid() || GetMoveStatus() != EPathFollowingStatus::Idle)
+		return false;
+
+	const auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn());
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+	const ACharacter* Player = PC ? PC->GetCharacter() : nullptr;
+	if (!Player || PC->IsCompanionChatOpen() || PC->IsMoveInputIgnored() || PC->GetCompanionPoiseBurstKey() == EKeys::H ||
+		!Alice || Alice->GetCompanionId() != TEXT("companion.alice") || Alice->IsPlayingExplorationGesture(false) ||
+		Alice->GetVelocity().SizeSquared2D() >= 100.0 || Player->GetVelocity().SizeSquared2D() >= 100.0 ||
+		!Player->GetCharacterMovement()->IsMovingOnGround() || !Alice->GetCharacterMovement()->IsMovingOnGround())
+		return false;
+	const auto* Orders = Alice->FindComponentByClass<UTacticalOrderComponent>();
+	const auto* Combat = Alice->GetCompanionCombatComponent();
+	if ((Orders && Orders->IsEncounterActive()) || Combat->IsExecutingCombatAbility() || Combat->HasPendingCombatDirective())
+		return false;
+	const FVector Offset = Player->GetActorLocation() - Alice->GetActorLocation();
+	return Offset.SizeSquared2D() <= FMath::Square(360.0) && FMath::Abs(Offset.Z) < 85.0 &&
+		FVector::DotProduct(PC->GetControlRotation().Vector().GetSafeNormal2D(), -Offset.GetSafeNormal2D()) > 0.45 &&
+		LineOfSightTo(Player);
+}
+
+bool AAesirCompanionAIController::GreetAlice()
+{
+	if (!CanGreetAlice()) return false;
+	auto* Alice = CastChecked<AAesirCompanionCharacter>(GetPawn());
+	const TCHAR* Replies[] = { TEXT("gesture.bow"), TEXT("gesture.balance"), TEXT("gesture.kick") };
+	if (!Alice->PlayExplorationGesture(Replies[GreetingIndex], true) &&
+		!Alice->PlayExplorationGesture(TEXT("gesture.enthusiastic_nod"), true)) return false;
+	if (auto* Player = Cast<AAesirPlayerCharacter>(UGameplayStatics::GetPlayerPawn(this, 0)))
+		Player->FrameGreeting(Alice);
+	GreetingIndex = (GreetingIndex + 1) % UE_ARRAY_COUNT(Replies);
+	const FVector Offset = UGameplayStatics::GetPlayerPawn(this, 0)->GetActorLocation() - Alice->GetActorLocation();
+	Alice->SetActorRotation(FRotator(0.0, Offset.Rotation().Yaw, 0.0));
+	const double Now = GetWorld()->GetTimeSeconds();
+	NextCheckIn = Now + 35.0;
+	LastCheckIn = Alice->GetActorLocation();
+	bCheckedIn = true;
+	NextGestureTime = Now + 12.0;
+	NextDiscoveryAt = FMath::Max(NextDiscoveryAt, NextGestureTime);
+	bApproachTried = true;
+	return true;
+}
+
 void AAesirCompanionAIController::UpdateAttention(AAesirCompanionCharacter& Alice, double Now)
 {
 	auto* Controller = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
@@ -619,6 +881,34 @@ void AAesirCompanionAIController::UpdateAttention(AAesirCompanionCharacter& Alic
 		if (ApproachId.IsValid()) return;
 	}
 
+	// One unsolicited check-in per stop. Discoveries, orders and conversation
+	// take precedence. Do not move the player's camera without an H press.
+	if (bFree && !bTalking && !Controller->IsCompanionChatOpen() && !Controller->IsMoveInputIgnored() &&
+		Stopped > 1.5 && Distance < 340. && Now >= NextCheckIn && LessonEndedAt < 0.0 &&
+		(!bCheckedIn || FVector::DistSquared2D(LastCheckIn, Player->GetActorLocation()) > FMath::Square(950.0)) &&
+		FMath::Abs(RelativeBearing(Alice, Player)) < 35.0 && !Alice.IsPlayingExplorationGesture(false))
+	{
+		const auto* Hero = Cast<AAesirPlayerCharacter>(Player);
+		const bool bWounded = Hero && Hero->GetGASMaxHealth() > 0.f && Hero->GetGASHealth() < 0.45f * Hero->GetGASMaxHealth();
+		const TCHAR* Gesture = bWounded ? TEXT("gesture.think") :
+			bCheckedIn ? TEXT("gesture.nod") : TEXT("gesture.enthusiastic_nod");
+		if (Alice.PlayExplorationGesture(Gesture))
+		{
+			const FText Line = bWounded ? NSLOCTEXT("AliceTravel", "Wounds", "艾莉　你伤得不轻。先歇一会儿吧。") :
+				bCheckedIn ? NSLOCTEXT("AliceTravel", "Watch", "艾莉　你看前面，我盯着身后。") :
+				NSLOCTEXT("AliceTravel", "Bow", "艾莉　想看看我拿这把弓还能做什么吗？");
+			if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+				Feedback->OnCombatCallout.Broadcast(Line, FLinearColor(0.66f, 0.90f, 1.f), 2.6f);
+			LastCheckIn = Player->GetActorLocation();
+			bCheckedIn = true;
+			NextCheckIn = Now + 45.0;
+			NextDiscoveryAt = FMath::Max(NextDiscoveryAt, Now + 3.0);
+			NextGestureTime = Now + 9.0;
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CHECK_IN: gesture=%s wounded=%d"), Gesture, bWounded);
+			return;
+		}
+	}
+
 	// Watch the player on arrival and throughout a conversation. Do not compete
 	// with navigation or a protected reply for facing.
 	if (!bTalking && Stopped < 0.4) return;
@@ -655,6 +945,7 @@ void AAesirCompanionAIController::ClearGestures()
 	CombatLesson.Reset();
 	RouteMarkers.Reset();
 	LastGlanceTarget.Reset();
+	GreetingIndex = 0;
 	AmbientIndex = 0;
 }
 
@@ -920,6 +1211,9 @@ void AAesirCompanionAIController::HandleFlowStateChanged(EAesirLevelFlowState, E
 	if (NewState == EAesirLevelFlowState::MainMenu)
 	{
 		Discovered.Reset();
+		bRavenCoinSpent = false;
+		LastNoticedClue = INDEX_NONE;
+		NextDiscoveryAt = 0.0;
 		bSuggestedMissingClue = false;
 		bCampFarewell = bCampPromptExpired = bHeardCampStory = false;
 	}
@@ -979,6 +1273,7 @@ void AAesirCompanionAIController::ReleaseBindings()
 {
 	ClearGestures();
 	Discovered.Reset();
+	bRavenCoinSpent = false;
 	bSuggestedMissingClue = false;
 	bCampFarewell = bCampPromptExpired = bHeardCampStory = false;
 	StopFollowTrail();

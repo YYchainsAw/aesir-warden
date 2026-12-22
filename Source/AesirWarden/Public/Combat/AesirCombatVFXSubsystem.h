@@ -26,18 +26,27 @@ public:
 	UAesirCombatVFXSubsystem();
 
 	void SpawnBossPhaseShift(AActor* Boss);
+	void SpawnBossReveal(AActor* Boss, const FVector& Tip);
 	void StartBossWarning(AActor* Attacker, bool bUnblockable);
 	void StopBossWarning(AActor* Attacker);
 	void SpawnPoiseBreak(AActor* Actor, const FVector& Location);
 	void SpawnAliceWarmup(AActor* Alice);
 	void StopAliceWarmup(AActor* Alice);
+	void SpawnAliceArrow(AActor* Alice, const FVector& Impact, bool bExplosion);
+	void ShowTeamMark(AActor* Boss, float Duration);
+	void HideTeamMark(AActor* Boss);
 	void SpawnAliceExplosion(const FVector& Location);
 	void SpawnBossAttackImpact(AActor* Boss, EAesirAttackType AttackType, const FVector& GroundLocation);
 	void SpawnGuardImpact(const FVector& Location, const FVector& OutgoingNormal, bool bPerfect);
-	void StartPlayerSwing(AActor* Player, UMeshComponent* WeaponMesh, FName Socket, const FVector& BladeStart, bool bHeavy);
+	void SpawnGuardEmbers(const FVector& Location);
+	void StartPlayerSwing(AActor* Player, UMeshComponent* WeaponMesh, FName Socket, const FVector& BladeStart,
+		bool bHeavy, bool bFire, bool bCounter);
+	void StartPlayerCharge(AActor* Player, UMeshComponent* WeaponMesh, FName Socket);
 	void SamplePlayerSwing(const AActor* Player, const FVector& PreviousStart, const FVector& PreviousEnd,
 		const FVector& CurrentStart, const FVector& CurrentEnd);
-	void StopPlayerSwing(AActor* Player);
+	void StartBossSwing(AActor* Boss, UMeshComponent* WeaponMesh, FName Socket, const FVector& BladeStart,
+		EAesirAttackType Type, bool bPhaseTwo);
+	void StopWeaponSwing(AActor* Owner);
 	void SpawnPlayerWeaponHit(const FVector& Location, const FVector& OutgoingNormal, bool bHeavy);
 
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
@@ -55,6 +64,8 @@ private:
 		Warning,
 		PoiseBreak,
 		AliceWarmup,
+		TeamMark,
+		AliceArrow,
 		AliceExplosion,
 		BossAreaRelease,
 		MetalImpact,
@@ -82,6 +93,7 @@ private:
 		TWeakObjectPtr<USkeletalMeshComponent> HandMesh;
 		TWeakObjectPtr<UInstancedStaticMeshComponent> Mesh;
 		TWeakObjectPtr<UMaterialInstanceDynamic> Material;
+		FVector ArrowDelta = FVector::ZeroVector;
 		FName HandSocket;
 		float Lifetime = 0.0f;
 		float Age = 0.0f;
@@ -141,6 +153,30 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraSystem> WeaponTrailSystem;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> BladeTrail;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> BladeHit;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> ChargeFire;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> FireTrail;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> CounterTrail;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> PerfectHit;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> IceTrail;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNiagaraSystem> IceImpact;
 
 	TWeakObjectPtr<AActor> VisualHost;
 	TArray<FTrackedNiagara> TrackedNiagara;

@@ -173,6 +173,11 @@ private:
 			ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetDamageAttribute()).Remove(DamageSourceHandle);
 			ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetHealthAttribute()).Remove(HealthSourceHandle);
 			ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(EffectAppliedHandle);
+			if (GuardProbeHandle.IsValid())
+			{
+				if (auto* Events = ASC->GenericGameplayEventCallbacks.Find(AesirGameplayTags::Event_Player_Guard_Perfect))
+					Events->Remove(GuardProbeHandle);
+			}
 		}
 		ObservedPlayerASC.Reset();
 		if (AAesirCombatPrototypeGameMode* GameMode = Mode.Get())
@@ -442,18 +447,21 @@ private:
 				}
 			}
 			InitialPolicySource = StartedSource;
-			// Optional fixtures are isolated from the standard policy comparison runs.
-			if (RunCase == TEXT("BTCombat") || RunCase == TEXT("RLCombat"))
+			// Only the half-health fixture can be combined with the sparring player.
+			// Defense and execution probes would compete with its own inputs.
+			const bool bHalfHealth = FParse::Param(FCommandLine::Get(), TEXT("AesirHalfHealthProbe"));
+			if (RunCase == TEXT("BTCombat") || RunCase == TEXT("RLCombat") || (IsSparRun() && bHalfHealth))
 			{
-				bProbeCounter = FParse::Param(FCommandLine::Get(), TEXT("AesirCounterProbe"));
-				bProbeHalfHealth = FParse::Param(FCommandLine::Get(), TEXT("AesirHalfHealthProbe"));
+				bProbeReturnCounter = FParse::Param(FCommandLine::Get(), TEXT("AesirCounterReturnProbe"));
+				bProbeCounter = bProbeReturnCounter || FParse::Param(FCommandLine::Get(), TEXT("AesirCounterProbe"));
+				bProbeHalfHealth = bHalfHealth;
 				bProbeEvade = FParse::Param(FCommandLine::Get(), TEXT("AesirEvadeProbe"));
 				bProbeExecution = FParse::Param(FCommandLine::Get(), TEXT("AesirExecutionProbe"));
 				if (int(bProbeCounter) + int(bProbeHalfHealth) + int(bProbeEvade) + int(bProbeExecution) > 1)
 					return Finish(TEXT("Use one encounter fixture per run."));
 				if (bProbeExecution)
 				{
-					ExecutionFraction = FParse::Param(FCommandLine::Get(), TEXT("AesirExecutionAlternate")) ? 0.12f : 0.15f;
+					ExecutionFraction = FParse::Param(FCommandLine::Get(), TEXT("AesirExecutionAlternate")) ? 0.12f : 0.20f;
 					Expected = EAesirMatchResult::Victory;
 				}
 				if (bProbeHalfHealth)
@@ -494,6 +502,11 @@ private:
 		return true;
 	}
 
+	void CountPerfectGuard(const FGameplayEventData*)
+	{
+		++GuardEvents;
+	}
+
 	// Exercise guard or forward evade followed by light against the first heavy attack.
 	// Read the montage notify so this also works if its windup changes.
 	void ProbeCounter(AAesirPlayerCharacter& Player, const ACharacter& Boss, float BossHP)
@@ -507,12 +520,19 @@ private:
 			UAnimInstance* Anim = Boss.GetMesh()->GetAnimInstance();
 			const auto* Instance = Anim ? Anim->GetActiveMontageInstance() : nullptr;
 			if (!Instance || !Instance->Montage) return;
+			int32 Swing = 0;
 			for (const auto& Event : Instance->Montage->Notifies)
 			{
 				const auto* Window = Cast<UAnimNotify_PlayMontageNotifyWindow>(Event.NotifyStateClass.Get());
 				if (!Window || Window->GetNotifyName() != TEXT("AttackWindow")) continue;
+				// Combo5's first guard keeps the attack alive. Only the return
+				// strike exercises cancellation from inside the contact callback.
+				if (bProbeReturnCounter && Swing++ == 0) continue;
 				const float Lead = Event.GetTriggerTime() - Instance->GetPosition();
-				if (Lead > 0.f && Lead <= (bProbeEvade ? 0.09f : 0.12f))
+				// The contact window starts at the edge of the sweep. Aim for
+				// 120 ms before its centre so the 200 ms guard spans blade contact.
+				const float GuardLead = FMath::Max(.04f, .12f - .5f * Event.GetDuration());
+				if (Lead > 0.f && Lead <= (bProbeEvade ? 0.09f : GuardLead))
 				{
 					bDefensePressed = true;
 					if (bProbeEvade)
@@ -523,6 +543,11 @@ private:
 					}
 					else
 					{
+						if (auto* ASC = ObservedPlayerASC.Get())
+						{
+							GuardProbeHandle = ASC->GenericGameplayEventCallbacks.FindOrAdd(
+								AesirGameplayTags::Event_Player_Guard_Perfect).AddSP(AsShared(), &FRun::CountPerfectGuard);
+						}
 						Player.HandleGuardPressed();
 						UE_LOG(LogAesirWarden, Display, TEXT("COUNTER_PROBE_GUARD: lead=%.3f"), Lead);
 					}
@@ -534,6 +559,11 @@ private:
 		{
 			if (CounterReadyAt < 0.0)
 			{
+				if (bProbeReturnCounter)
+				{
+					const auto* Enemy = Cast<AAesirEnemyCharacter>(&Boss);
+					bGuardInterrupted = Enemy && Enemy->IsStunned() && !Enemy->IsAttacking();
+				}
 				CounterReadyAt = World->GetTimeSeconds();
 				FScreenshotRequest::RequestScreenshot(bProbeEvade ? TEXT("EvadeCounter") : TEXT("GuardCounter"), true, false);
 			}
@@ -558,6 +588,10 @@ private:
 		{
 			if ((bProbeCounter || bProbeEvade) && !bCounterHit)
 				return Finish(TEXT("Defense followed by light did not land a counter."));
+			if (bProbeReturnCounter && !bGuardInterrupted)
+				return Finish(TEXT("Guarding the second heavy strike did not interrupt the boss."));
+			if (bProbeCounter && GuardEvents != 1)
+				return Finish(TEXT("One guarded heavy strike must send exactly one perfect guard event."));
 			if (bProbeExecution && !bExecutionPressed)
 				return Finish(TEXT("Fight ended before heavy input."));
 			SparringPlayer.ReleaseGuard();
@@ -740,6 +774,22 @@ private:
 
 	bool VerifyResult(AAesirCombatPrototypeGameMode* GameMode, AAesirCombatPrototypePlayerController* Controller)
 	{
+		if (GameMode->IsPresentingVictory() && !GameMode->IsPresentingExecution())
+		{
+			if (GameMode->GetMatchResult() != EAesirMatchResult::Victory || ResultEvents ||
+				Controller->GetCombatResultWidget())
+				return Finish(TEXT("Victory shot overlapped a result page or a non-victory state."));
+			if (GameMode->IsPresentingAlice() && bProbeVictory)
+			{
+				if (AliceShotAt < 0.) AliceShotAt = World->GetTimeSeconds();
+				if (!bCapturedPortrait && World->GetTimeSeconds() - AliceShotAt >= .6)
+				{
+					FScreenshotRequest::RequestScreenshot(TEXT("VictoryPortrait"), false, false);
+					bCapturedPortrait = true;
+				}
+			}
+			return true;
+		}
 		if (GameMode->IsPresentingExecution())
 		{
 			if (ResultEvents != 0) return Finish(TEXT("Results appeared before the execution ended."));
@@ -758,6 +808,7 @@ private:
 		}
 		if (bProbeExecution && !bCapturedExecution) return Finish(TEXT("Missing execution presentation."));
 		if (GameMode->GetMatchResult() == EAesirMatchResult::None) { return true; }
+		if (bProbeVictory && !bCapturedPortrait) return Finish(TEXT("Victory probe did not see the Alice reaction."));
 		SparringPlayer.ReleaseGuard();
 		if (IsSparRun() && Expected == EAesirMatchResult::None)
 		{
@@ -1082,6 +1133,9 @@ private:
 	FDelegateHandle DamageSourceHandle;
 	FDelegateHandle HealthSourceHandle;
 	FDelegateHandle EffectAppliedHandle;
+	FDelegateHandle GuardProbeHandle;
+	int32 GuardEvents = 0;
+	bool bGuardInterrupted = false;
 	FGameplayEffectContextHandle PendingDamageContext;
 	FString PendingEffect;
 	float PendingDamage = 0.0f;
@@ -1094,6 +1148,7 @@ private:
 	float InitialBossHealth = 0.0f;
 	float VerifiedBossDamage = 0.0f;
 	bool bProbeCounter = false;
+	bool bProbeReturnCounter = false;
 	bool bProbeHalfHealth = false;
 	double FocusedAt = -1.0;
 	double LowHealthAt = -1.0;
@@ -1101,9 +1156,12 @@ private:
 	bool bDefensePressed = false;
 	bool bCounterPressed = false;
 	bool bProbeEvade = false;
+	const bool bProbeVictory = FParse::Param(FCommandLine::Get(), TEXT("AesirVictoryProbe"));
+	bool bCapturedPortrait = false;
+	double AliceShotAt = -1.;
 	bool bProbeExecution = false;
 	bool bExecutionPressed = false;
-	float ExecutionFraction = 0.15f;
+	float ExecutionFraction = 0.20f;
 	double ExecutionStartedAt = -1.0;
 	bool bCapturedFall = false;
 	bool bCapturedExecution = false;

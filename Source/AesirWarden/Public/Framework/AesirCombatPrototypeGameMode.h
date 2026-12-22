@@ -35,6 +35,8 @@ public:
 	UFUNCTION(BlueprintPure, Category="Aesir|Match")
 	EAesirMatchResult GetMatchResult() const { return MatchResult; }
 	bool IsPresentingExecution() const { return bPresentingExecution; }
+	bool IsPresentingVictory() const { return bPresentingExecution || bPresentingFall || bPresentingAlice; }
+	bool IsPresentingAlice() const { return bPresentingAlice; }
 
 	/** Explicitly select the single objective; ordinary enemy deaths are irrelevant. */
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
@@ -49,6 +51,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
 	bool RequestRetryMatch();
 	bool CanRetryBoss() const { return MatchResult == EAesirMatchResult::Defeat && !RetryGate.IsNone(); }
+	bool CanRetryBridge() const { return MatchResult == EAesirMatchResult::Defeat && !RetryBridgeLesson.IsNone(); }
 	bool CanRetryTutorial() const { return MatchResult == EAesirMatchResult::Defeat && !RetryTutorial.IsNone(); }
 	bool RequestRestartFromBeginning();
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
@@ -87,10 +90,13 @@ private:
 	void StopMatchCombat();
 	void SampleExecution();
 	void HandleExecutionEnded(UAnimMontage* Montage, bool bInterrupted);
+	void FinishBossFall();
+	bool BeginAliceReaction();
 	void PresentMatchResult();
 	bool RequestReload(const FString& Options);
 	FName RetryGate;
 	FName RetryTutorial;
+	FName RetryBridgeLesson;
 	void HandleMatchTravelFailure(UWorld* FailedWorld, ETravelFailure::Type FailureType, const FString& Error);
 	void DiscoverTaggedBoss();
 	void UnbindMatchDeaths();
@@ -104,6 +110,8 @@ private:
 	FTimerHandle ExecutionSampleTimer;
 	TWeakObjectPtr<UAnimMontage> ExecutionMontage;
 	bool bPresentingExecution = false;
+	bool bPresentingFall = false;
+	bool bPresentingAlice = false;
 	FDelegateHandle TravelFailureHandle;
 	uint64 PendingResultFrame = 0;
 	bool bPendingPlayerDeath = false;
@@ -112,6 +120,8 @@ private:
 	bool bTravelRequested = false;
 	void MonitorBossEncounter();
 	FTimerHandle BossEncounterTimer;
+	FTimerHandle BridgeTimer;
+	void CheckBridgeFall();
 	float LastBossHealth = 0.0f;
 
 	UPROPERTY(VisibleInstanceOnly, BlueprintReadOnly,

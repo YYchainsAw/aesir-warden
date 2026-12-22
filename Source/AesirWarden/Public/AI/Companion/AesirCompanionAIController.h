@@ -9,6 +9,8 @@
 struct FCompanionAgentDirective;
 struct FCompanionChatReply;
 class UPointLightComponent;
+class UInstancedStaticMeshComponent;
+class UMaterialInstanceDynamic;
 class AAesirCombatTutorial;
 class AAesirCompanionCharacter;
 class AAesirBossEntrance;
@@ -31,14 +33,20 @@ class AESIRWARDEN_API AAesirCompanionAIController : public AAIController
 public:
 	const FText& GetDiscoveryHint() const { return DiscoveryHint; }
 	bool CanInspectDiscovery() const;
+	bool IsGuidingToClue() const { return Discovery == EDiscovery::Guiding; }
+	bool CanGreetAlice() const;
+	bool GreetAlice();
 	bool InspectDiscovery();
 	void AppendDiscoveryCheckpoint(FString& Options) const;
 	void RestoreDiscoveryCheckpoint(const FString& Options);
 	bool HeardCampStory() const { return bHeardCampStory; }
 	int32 GetDiscoveryCount() const { return Discovered.Num(); }
+	bool HasRavenCoin() const;
+	float SpendRavenCoin(float RemainingPoise);
 	FAesirVictoryExchange GetVictoryExchange() const;
 	FText GetVictoryLine() const { return GetVictoryExchange().Opening; }
 
+	virtual void UpdateControlRotation(float DeltaTime, bool bUpdatePawn = true) override;
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
 	virtual FPathFollowingRequestResult MoveTo(const FAIMoveRequest& MoveRequest, FNavPathSharedPtr* OutPath = nullptr) override;
@@ -95,14 +103,24 @@ private:
 	void EndDiscovery();
 	enum class EDiscovery : uint8
 	{
-		None, Noticed, Walking, Studying, Waiting, Read, Reacting, Suggesting,
+		None, Noticed, Walking, Studying, Waiting, Read, Reacting, Suggesting, Guiding,
 		CampReady, CampDepart, CampLook, CampStoryReady, CampStory
 	};
 	EDiscovery Discovery = EDiscovery::None;
 	TWeakObjectPtr<AActor> DiscoveryTarget;
 	TWeakObjectPtr<UPointLightComponent> DiscoveryLight;
+	TWeakObjectPtr<UInstancedStaticMeshComponent> DiscoverySeal;
+	TWeakObjectPtr<UMaterialInstanceDynamic> SealMaterial;
+	void RevealClue(AAesirCompanionCharacter& Alice, const ACharacter& Player);
+	void AnimateClue(double Age, const ACharacter& Player);
+	bool bRavenCoinSpent = false;
 	TSet<int32> Discovered;
 	bool bSuggestedMissingClue = false;
+	int32 LastNoticedClue = INDEX_NONE;
+	double ClosestClueDistance = 0.0;
+	bool StartClueGuide(ACharacter& Player);
+	bool UpdateClueGuide(AAesirCompanionCharacter& Alice, ACharacter& Player, double Now);
+	void LightClue(AAesirCompanionCharacter& Alice);
 	bool bCampFarewell = false;
 	bool bCampPromptExpired = false;
 	bool bHeardCampStory = false;
@@ -128,6 +146,10 @@ private:
 	TWeakObjectPtr<const AActor> LastGlanceTarget;
 	double RelaxAt = 0.0;
 	double NextGestureTime = 0.0;
+	double NextCheckIn = 0.0;
+	FVector LastCheckIn = FVector::ZeroVector;
+	bool bCheckedIn = false;
+	int32 GreetingIndex = 0;
 	int32 AmbientIndex = 0;
 
 	UFUNCTION()
@@ -141,6 +163,16 @@ private:
 	void StartFollowTrail();
 	void StopFollowTrail();
 	void SampleFollowTrail();
+	bool TryCatchUpTeleport(ACharacter& Player);
+	double SeparatedSince = -1.;
+	double NextCatchUpAt = 0.;
+	bool NeedsFollowRepath(const FVector& Here, const FVector& Leader, double Now);
+	void RecoverFollow(ACharacter& Player);
+	double FollowProgressAt = -1.;
+	FVector FollowProgressPoint = FVector::ZeroVector;
+	static FVector YieldSide(const FVector& Offset, const FVector& Input, double Clearance);
+	void YieldToPlayer(ACharacter& Player);
+	double NextYieldAt = 0.;
 	void SteerAlongTrail(UPathFollowingComponent* Path, FVector& Move);
 	void RestoreFollowMovement();
 	void ResetExplorationCommand(bool bResumeDefaultBehavior);
