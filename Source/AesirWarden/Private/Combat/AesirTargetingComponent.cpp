@@ -104,7 +104,7 @@ AAesirEnemyCharacter* UAesirTargetingComponent::FindBestTarget(
 	{
 		AAesirEnemyCharacter* Candidate = *It;
 
-		if (!IsValid(Candidate) || Candidate->IsDead())
+		if (!IsValid(Candidate) || Candidate->IsHidden() || Candidate->IsDead())
 			continue;
 
 		FVector CandidateCenter;
