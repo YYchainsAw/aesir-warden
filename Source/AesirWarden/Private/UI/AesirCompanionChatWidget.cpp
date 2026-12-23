@@ -3,8 +3,13 @@
 #include "AesirWarden.h"
 
 #include "Blueprint/WidgetTree.h"
-#include "Components/Border.h"
+#include "UI/AesirDialoguePanel.h"
+#include "Components/SizeBox.h"
+#include "Brushes/SlateNoResource.h"
+#include "Brushes/SlateColorBrush.h"
+#include "Engine/Font.h"
 #include "Components/Button.h"
+#include "Components/Border.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
@@ -18,6 +23,22 @@
 #include "InputCoreTypes.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "Services/Companion/CompanionRecoverySubsystem.h"
+
+namespace AesirDialogue
+{
+const FLinearColor Gold(1.f,.74f,.33f);
+const FLinearColor Ivory(.91f,.88f,.78f);
+const FLinearColor Muted(.60f,.65f,.65f);
+
+FSlateFontInfo Font(UFont* Face, int32 Size)
+{
+	FSlateFontInfo Info(Face, Size, TEXT("Regular"));
+	Info.LetterSpacing = 18;
+	Info.OutlineSettings.OutlineSize = 1;
+	Info.OutlineSettings.OutlineColor = FLinearColor(.005f,.009f,.012f,.48f);
+	return Info;
+}
+}
 
 namespace
 {
@@ -43,86 +64,119 @@ void UAesirCompanionChatWidget::NativeOnInitialized()
 
 void UAesirCompanionChatWidget::BuildFallbackPanel()
 {
-	UCanvasPanel* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("ChatCanvas"));
-	WidgetTree->RootWidget = Canvas;
-	UBorder* Panel = WidgetTree->ConstructWidget<UBorder>();
-	Panel->SetBrushColor(FLinearColor(0.012f, 0.022f, 0.033f, 0.90f));
-	Panel->SetPadding(FMargin(20.0f));
-	UCanvasPanelSlot* PanelSlot = Canvas->AddChildToCanvas(Panel);
-	// Keep the actors and the route subtitle visible while the chat owns input.
-	PanelSlot->SetAnchors(FAnchors(0.025f, 0.16f));
-	PanelSlot->SetAlignment(FVector2D::ZeroVector);
-	PanelSlot->SetSize(FVector2D(560.0f, 350.0f));
-
-	UVerticalBox* Content = WidgetTree->ConstructWidget<UVerticalBox>();
-	Panel->SetContent(Content);
-	UHorizontalBox* Header = WidgetTree->ConstructWidget<UHorizontalBox>();
-	Content->AddChildToVerticalBox(Header);
-	CompanionName = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("CompanionName"));
-	CompanionName->SetColorAndOpacity(FSlateColor(FLinearColor(0.96f, 0.75f, 0.42f)));
-	Header->AddChildToHorizontalBox(CompanionName)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-	UButton* Close = WidgetTree->ConstructWidget<UButton>();
-	UTextBlock* CloseLabel = WidgetTree->ConstructWidget<UTextBlock>();
-	CloseLabel->SetText(NSLOCTEXT("CompanionChat", "Close", "关闭 (Esc)"));
-	Close->SetContent(CloseLabel);
-	Close->OnClicked.AddUniqueDynamic(this, &UAesirCompanionChatWidget::RequestClose);
-	Header->AddChildToHorizontalBox(Close);
-	RecoveryStatus = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("RecoveryStatus"));
-	RecoveryStatus->SetAutoWrapText(true);
-	RecoveryStatus->SetVisibility(ESlateVisibility::Collapsed);
-	Content->AddChildToVerticalBox(RecoveryStatus);
+	using namespace AesirDialogue;
+	auto* Panel = WidgetTree->ConstructWidget<UAesirDialoguePanel>(UAesirDialoguePanel::StaticClass(), TEXT("AliceDialogue"));
+	WidgetTree->RootWidget = Panel;
+	auto Row = [&](float Height)
+	{
+		auto* Size = WidgetTree->ConstructWidget<USizeBox>();
+		Size->SetHeightOverride(Height);
+		Panel->AddChildToVerticalBox(Size);
+		auto* Canvas = WidgetTree->ConstructWidget<UCanvasPanel>();
+		Size->SetContent(Canvas);
+		return Canvas;
+	};
+	auto* Canvas = Row(46.f);
+	MenuFont = LoadObject<UFont>(nullptr, TEXT("/Game/Aesir/UI/Fonts/F_MenuSerif.F_MenuSerif"), nullptr, LOAD_NoWarn);
+	if (!MenuFont) MenuFont = LoadObject<UFont>(nullptr, TEXT("/Engine/EngineFonts/Roboto.Roboto"));
+	auto Place = [&Canvas](UWidget* Control, float X, float Y, float Width, float Height)
+	{
+		auto* Slot = Canvas->AddChildToCanvas(Control);
+		Slot->SetPosition(FVector2D(X,Y));
+		Slot->SetSize(FVector2D(Width,Height));
+	};
+	auto Label = [this](const FText& Text, int32 Size, FLinearColor Tint, FName Name = NAME_None)
+	{
+		auto* Item = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), Name);
+		Item->SetText(Text);
+		Item->SetFont(Font(MenuFont, Size));
+		Item->SetColorAndOpacity(FSlateColor(Tint));
+		Item->SetShadowOffset(FVector2D(1,1));
+		Item->SetShadowColorAndOpacity(FLinearColor::Black);
+		return Item;
+	};
+	auto Action = [&](FName Name, FText Text, int32 Size, bool bPrimary = false)
+	{
+		auto* Button = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), Name);
+		FButtonStyle Style;
+		Style.Normal = FSlateNoResource();
+		Style.Disabled = FSlateNoResource();
+		Style.Hovered = FSlateColorBrush(FLinearColor(.85f,.57f,.21f,.15f));
+		Style.Pressed = FSlateColorBrush(FLinearColor(.85f,.57f,.21f,.29f));
+		Style.NormalForeground = FSlateColor(bPrimary ? Gold : Ivory);
+		Style.HoveredForeground = FSlateColor(Gold);
+		Style.PressedForeground = FSlateColor(FLinearColor::White);
+		Style.NormalPadding = FMargin(6,3);
+		Style.PressedPadding = FMargin(6,5,6,1);
+		Button->SetStyle(Style);
+		auto* Title = Label(Text, Size, Ivory);
+		Title->SetColorAndOpacity(FSlateColor::UseForeground());
+		Button->SetContent(Title);
+		return Button;
+	};
+	CompanionName = Label(FText::GetEmpty(), 22, Gold, TEXT("CompanionName"));
+	Place(CompanionName,0,2,96,42);
+	ConnectionLabel = Label(FText::GetEmpty(), 17, Muted, TEXT("ConnectionLabel"));
+	Place(ConnectionLabel,95,7,267,36);
+	auto* Close = Action(TEXT("CloseChat"), NSLOCTEXT("CompanionChat","CloseDialogue","离开   Esc"),18);
+	Close->OnClicked.AddUniqueDynamic(this, &ThisClass::RequestClose);
+	Place(Close,388,0,136,42);
 
 	TranscriptScroll = WidgetTree->ConstructWidget<UScrollBox>(UScrollBox::StaticClass(), TEXT("TranscriptScroll"));
-	UVerticalBoxSlot* ScrollSlot = Content->AddChildToVerticalBox(TranscriptScroll);
-	ScrollSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-	ScrollSlot->SetPadding(FMargin(0.0f, 12.0f));
-	Transcript = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("Transcript"));
-	Transcript->SetAutoWrapText(true);
-	TranscriptScroll->AddChild(Transcript);
+	FScrollBarStyle Bar = TranscriptScroll->GetWidgetBarStyle();
+	Bar.SetNormalThumbImage(FSlateColorBrush(FLinearColor(.88f,.57f,.22f,.48f)));
+	Bar.SetHoveredThumbImage(FSlateColorBrush(Gold));
+	Bar.SetDraggedThumbImage(FSlateColorBrush(Ivory));
+	TranscriptScroll->SetWidgetBarStyle(Bar);
+	FScrollBoxStyle Scroll = TranscriptScroll->GetWidgetStyle();
+	Scroll.SetTopShadowBrush(FSlateNoResource()).SetBottomShadowBrush(FSlateNoResource());
+	TranscriptScroll->SetWidgetStyle(Scroll);
+	TranscriptScroll->SetScrollbarThickness(FVector2D(2,2));
+	auto* History = WidgetTree->ConstructWidget<USizeBox>();
+	History->SetMaxDesiredHeight(230.f);
+	History->SetContent(TranscriptScroll);
+	Panel->AddChildToVerticalBox(History);
+	Canvas = Row(55.f);
+	auto* Divider = WidgetTree->ConstructWidget<UBorder>();
+	Divider->SetBrushColor(FLinearColor(.96f,.69f,.32f,.26f));
+	Place(Divider,0,0,524,1.f);
 
-	UHorizontalBox* Composer = WidgetTree->ConstructWidget<UHorizontalBox>();
-	Content->AddChildToVerticalBox(Composer);
 	ChatInput = WidgetTree->ConstructWidget<UEditableTextBox>(UEditableTextBox::StaticClass(), TEXT("ChatInput"));
-	ChatInput->SetHintText(NSLOCTEXT("CompanionChat", "ChatHint", "试试“艾莉，跟随我”"));
+	ChatInput->SetHintText(NSLOCTEXT("CompanionChat", "Compose", "对艾莉说…"));
 	FEditableTextBoxStyle InputStyle = ChatInput->GetWidgetStyle();
-	InputStyle.SetBackgroundColor(FSlateColor(FLinearColor(0.025f, 0.045f, 0.065f)));
-	InputStyle.SetForegroundColor(FSlateColor(FLinearColor::White));
-	InputStyle.SetFocusedForegroundColor(FSlateColor(FLinearColor::White));
-	InputStyle.TextStyle.SetColorAndOpacity(FSlateColor(FLinearColor::White));
+	InputStyle.BackgroundImageNormal = InputStyle.BackgroundImageHovered =
+		InputStyle.BackgroundImageFocused = FSlateNoResource();
+	InputStyle.SetForegroundColor(FSlateColor(Ivory));
+	InputStyle.SetFocusedForegroundColor(FSlateColor(Ivory));
+	InputStyle.TextStyle.SetFont(Font(MenuFont, 20));
+	InputStyle.TextStyle.SetShadowOffset(FVector2D(1,1));
+	InputStyle.TextStyle.SetShadowColorAndOpacity(FLinearColor::Black);
+	InputStyle.TextStyle.SetColorAndOpacity(FSlateColor(Ivory));
+	InputStyle.SetPadding(FMargin(6,4));
 	ChatInput->SetWidgetStyle(InputStyle);
 	ChatInput->SetClearKeyboardFocusOnCommit(false);
-	Composer->AddChildToHorizontalBox(ChatInput)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-	UButton* Send = WidgetTree->ConstructWidget<UButton>();
-	UTextBlock* SendLabel = WidgetTree->ConstructWidget<UTextBlock>();
-	SendLabel->SetText(NSLOCTEXT("CompanionChat", "Send", "发送"));
-	Send->SetContent(SendLabel);
-	Send->OnClicked.AddUniqueDynamic(this, &UAesirCompanionChatWidget::SendMessage);
-	Composer->AddChildToHorizontalBox(Send)->SetPadding(FMargin(8.0f, 0.0f, 0.0f, 0.0f));
+	Place(ChatInput,0,5,426,50);
+	auto* Send = Action(TEXT("SendChat"), NSLOCTEXT("CompanionChat","Send","发送"),21,true);
+	Send->OnClicked.AddUniqueDynamic(this, &ThisClass::SendMessage);
+	Place(Send,430,5,94,50);
 
-	UHorizontalBox* Recovery = WidgetTree->ConstructWidget<UHorizontalBox>();
-	Content->AddChildToVerticalBox(Recovery)->SetPadding(FMargin(0.0f, 8.0f, 0.0f, 0.0f));
-	UButton* Retry = WidgetTree->ConstructWidget<UButton>();
-	UTextBlock* RetryLabel = WidgetTree->ConstructWidget<UTextBlock>();
-	RetryLabel->SetText(NSLOCTEXT("CompanionChat", "Retry", "重试上一条"));
-	Retry->SetContent(RetryLabel);
-	Retry->OnClicked.AddUniqueDynamic(this, &UAesirCompanionChatWidget::RetryMessage);
-	Recovery->AddChildToHorizontalBox(Retry);
-	UButton* Cancel = WidgetTree->ConstructWidget<UButton>();
-	UTextBlock* CancelLabel = WidgetTree->ConstructWidget<UTextBlock>();
-	CancelLabel->SetText(NSLOCTEXT("CompanionChat", "Cancel", "取消请求"));
-	Cancel->SetContent(CancelLabel);
-	Cancel->OnClicked.AddUniqueDynamic(this, &UAesirCompanionChatWidget::CancelMessage);
-	Recovery->AddChildToHorizontalBox(Cancel)->SetPadding(FMargin(8.0f, 0.0f, 0.0f, 0.0f));
-	SynchronizationRetry = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("SynchronizationRetry"));
-	UTextBlock* SynchronizationLabel = WidgetTree->ConstructWidget<UTextBlock>();
-	SynchronizationLabel->SetText(NSLOCTEXT("CompanionChat", "RetrySynchronization", "重试同步"));
-	SynchronizationRetry->SetContent(SynchronizationLabel);
-	SynchronizationRetry->OnClicked.AddUniqueDynamic(this, &UAesirCompanionChatWidget::RetrySynchronization);
-	SynchronizationRetry->SetVisibility(ESlateVisibility::Collapsed);
-	Recovery->AddChildToHorizontalBox(SynchronizationRetry)->SetPadding(FMargin(8.0f, 0.0f, 0.0f, 0.0f));
-	for (UButton* Button : {Close, Retry, Cancel, SynchronizationRetry.Get()})
-		Button->SetBackgroundColor(FLinearColor(0.085f, 0.15f, 0.2f));
-	Send->SetBackgroundColor(FLinearColor(0.46f, 0.25f, 0.08f));
+	auto* Recovery = WidgetTree->ConstructWidget<UHorizontalBox>();
+	Panel->AddChildToVerticalBox(Recovery);
+	RetryButton = Action(TEXT("RetryChat"),NSLOCTEXT("CompanionChat","Retry","重试上一条"),18);
+	CancelButton = Action(TEXT("CancelChat"),NSLOCTEXT("CompanionChat","Cancel","取消请求"),18);
+	SynchronizationRetry = Action(TEXT("SynchronizationRetry"),NSLOCTEXT("CompanionChat","RetrySynchronization","重试同步"),18);
+	RetryButton->OnClicked.AddUniqueDynamic(this, &ThisClass::RetryMessage);
+	CancelButton->OnClicked.AddUniqueDynamic(this, &ThisClass::CancelMessage);
+	SynchronizationRetry->OnClicked.AddUniqueDynamic(this, &ThisClass::RetrySynchronization);
+	for (auto* Button : {RetryButton.Get(), CancelButton.Get(), SynchronizationRetry.Get()})
+	{
+		Button->SetVisibility(ESlateVisibility::Collapsed);
+		Recovery->AddChildToHorizontalBox(Button)->SetPadding(FMargin(0,0,10,0));
+	}
+	RecoveryStatus = Label(FText::GetEmpty(), 17, Gold, TEXT("RecoveryStatus"));
+	RecoveryStatus->SetAutoWrapText(true);
+	RecoveryStatus->SetVisibility(ESlateVisibility::Collapsed);
+	Panel->AddChildToVerticalBox(RecoveryStatus);
 }
 
 void UAesirCompanionChatWidget::ActivateChat()
@@ -170,7 +224,7 @@ void UAesirCompanionChatWidget::UpdateRecoveryStatus()
 {
 	if (!RecoveryStatus) { return; }
 	const UCompanionRecoverySubsystem* Recovery = BoundRecovery.Get();
-	const FString Status = Recovery ? Recovery->GetStatusMessage() : FString();
+	const FString Status = Recovery && Recovery->HasStatusForChat() ? Recovery->GetStatusMessage() : FString();
 	RecoveryStatus->SetText(FText::FromString(Status));
 	RecoveryStatus->SetVisibility(Status.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 	if (SynchronizationRetry) { SynchronizationRetry->SetVisibility(Status.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::Visible); }
@@ -194,9 +248,34 @@ void UAesirCompanionChatWidget::FocusChatInput()
 	}
 }
 
+void UAesirCompanionChatWidget::NativeTick(const FGeometry& Geometry, float DeltaTime)
+{
+	Super::NativeTick(Geometry, DeltaTime);
+	StatusRefreshIn -= DeltaTime;
+	const auto* Chat = BoundChat.Get();
+	if (!Chat || !CompanionName || StatusRefreshIn > 0.f) return;
+	StatusRefreshIn = .15f;
+	const FString Status = Chat->GetChatStatus();
+	if (RetryButton) RetryButton->SetVisibility(Chat->HasUnconfirmedMessage() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	if (CancelButton) CancelButton->SetVisibility(Chat->HasPendingMessage() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	if (LastChatStatus == Status) return;
+	LastChatStatus = Status;
+	if (ConnectionLabel)
+	{
+		ConnectionLabel->SetText(FText::FromString(Status));
+		return;
+	}
+	CompanionName->SetText(FText::Format(NSLOCTEXT("CompanionChat", "NameStatus", "{0}  ·  {1}"),
+		ChatDisplayName(Chat->GetSelectedCompanionId()), FText::FromString(Status)));
+}
+
 void UAesirCompanionChatWidget::ResetConversation()
 {
+	LastChatStatus.Reset();
+	StatusRefreshIn = 0.f;
+	if (BoundChat.IsValid() && BoundChat->IsConnectionReset()) return;
 	TranscriptLines.Reset();
+	if (ConnectionLabel && TranscriptScroll) TranscriptScroll->ClearChildren();
 	if (Transcript)
 	{
 		Transcript->SetText(FText::GetEmpty());
@@ -223,7 +302,33 @@ void UAesirCompanionChatWidget::AppendLine(const FString& Speaker, const FString
 	{
 		TranscriptLines.RemoveAt(0, TranscriptLines.Num() - 100);
 	}
-	if (Transcript)
+	if (ConnectionLabel && TranscriptScroll)
+	{
+		using namespace AesirDialogue;
+		if (TranscriptScroll->GetChildrenCount() >= 100) TranscriptScroll->RemoveChildAt(0);
+		auto* Row = WidgetTree->ConstructWidget<UVerticalBox>();
+		auto* Name = WidgetTree->ConstructWidget<UTextBlock>();
+		auto* Body = WidgetTree->ConstructWidget<UTextBlock>();
+		const bool bPlayer = Speaker == TEXT("你");
+		Name->SetText(FText::FromString(Speaker));
+		Name->SetFont(Font(MenuFont, 16));
+		Name->SetColorAndOpacity(FSlateColor(bPlayer ? Muted : Gold));
+		Body->SetText(FText::FromString(Message));
+		Body->SetFont(Font(MenuFont, bPlayer ? 18 : 20));
+		for (auto* Label : {Name, Body})
+		{
+			Label->SetShadowOffset(FVector2D(1,1));
+			Label->SetShadowColorAndOpacity(FLinearColor::Black);
+		}
+		Body->SetColorAndOpacity(FSlateColor(bPlayer ? FLinearColor(.73f,.76f,.74f) : Ivory));
+		Body->SetWrapTextAt(498.f);
+		Body->SetWrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);
+		Body->SetLineHeightPercentage(1.06f);
+		Row->AddChildToVerticalBox(Name);
+		Row->AddChildToVerticalBox(Body)->SetPadding(FMargin(0,1,10,8));
+		TranscriptScroll->AddChild(Row);
+	}
+	else if (Transcript)
 	{
 		Transcript->SetText(FText::FromString(FString::Join(TranscriptLines, TEXT("\n\n"))));
 	}
@@ -269,6 +374,13 @@ void UAesirCompanionChatWidget::SubmitMessage(const FString& SubmittedText, cons
 	TGuardValue<bool> SendingGuard(bSubmittingMessage, true);
 	const FText DraftBeforeDispatch = ChatInput->GetText();
 	const int32 LinesBeforeDispatch = TranscriptLines.Num();
+	// Keep the setup command out of chat history and the LLM request queue.
+	if (Text.StartsWith(TEXT("/绑定")))
+	{
+		if (Chat->LinkLocalSave(Text.Mid(3))) ChatInput->SetText(FText::GetEmpty());
+		FocusChatInput();
+		return;
+	}
 	const bool bAccepted = Chat->SendChatMessage(Text);
 	UE_LOG(LogAesirWarden, Display, TEXT("Companion chat submit result: origin=%s accepted=%d chars=%d"), Source, bAccepted, Text.Len());
 	if (bAccepted)

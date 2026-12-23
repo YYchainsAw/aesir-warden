@@ -162,6 +162,7 @@ void UAesirCombatComponent::TickComponent(float DeltaTime, enum ELevelTick TickT
 				1.5f);
 		}
 	}
+	if (bBossImpactPending) SampleBossImpact(CurrentTraceEnd, false);
 	PerformAttackTrace(CurrentTraceStart, CurrentTraceEnd);
 	
 	PreviousTraceStart = CurrentTraceStart;
@@ -387,43 +388,24 @@ bool UAesirCombatComponent::IsExecutionTarget(const AActor* Target)
 	return Stats && IsInExecutionRange(Stats->GetHealth(), Stats->GetMaxHealth());
 }
 
-UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution(int32& OutVariant)
+UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution()
 {
-	OutVariant = 0;
-	if (ConfirmedExecution == 0)
-		return nullptr;
-	const int32 Preferred = ConfirmedExecution;
-	ConfirmedExecution = 0;
-	UAnimInstance* Anim = GetOwnerAnimInstance();
+	auto* Anim = GetOwnerAnimInstance();
 	const auto* Character = Cast<ACharacter>(GetOwner());
-	const USkeletalMesh* Mesh = Character && Character->GetMesh() ? Character->GetMesh()->GetSkeletalMeshAsset() : nullptr;
-	if (!Anim || !Mesh)
-		return nullptr;
+	const auto* Mesh = Character && Character->GetMesh() ? Character->GetMesh()->GetSkeletalMeshAsset() : nullptr;
+	if (!Anim || !Mesh) return nullptr;
 
-	for (const int32 Variant : {Preferred, 3 - Preferred})
-	{
-		const FString Asset = FString::Printf(TEXT("AS_SSH_Execution_%02d"), Variant);
-		const FString Package = TEXT("/Game/Aesir/Animations/Player/Combat/Attack/") + Asset;
-		if (!FPackageName::DoesPackageExist(Package))
-			continue;
-		UAnimSequence* Sequence = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset));
-		if (!Sequence || !Sequence->GetSkeleton() || Sequence->GetSkeleton() != Mesh->GetSkeleton() ||
-			Sequence->GetPlayLength() <= 0.f)
-			continue;
+	const FString Asset = TEXT("AS_SSH_Execution_01");
+	const FString Package = TEXT("/Game/Aesir/Animations/Player/Combat/Attack/") + Asset;
+	auto* Sequence = FPackageName::DoesPackageExist(Package)
+		? LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset)) : nullptr;
+	if (!Sequence || !Sequence->GetSkeleton() || Sequence->GetSkeleton() != Mesh->GetSkeleton() ||
+		Sequence->GetPlayLength() <= 0.f) return nullptr;
 
-		// Use the same full-body slot as AM_Player_Attack_A/B. Only a real,
-		// lethal weapon trace can get here, so the sequence requires no damage notify.
-		if (UAnimMontage* Montage = Anim->PlaySlotAnimationAsDynamicMontage(
-			Sequence, TEXT("DefaultSlot"), 0.10f, 0.16f))
-		{
-			OutVariant = Variant;
-			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_ANIM sequence=%s duration=%.3f"),
-				*Asset, Montage->GetPlayLength());
-			return Montage;
-		}
-	}
-	UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_FALLBACK reason=no_compatible_sequence"));
-	return nullptr;
+	auto* Montage = Anim->PlaySlotAnimationAsDynamicMontage(Sequence, TEXT("DefaultSlot"), .12f, .04f, .5f);
+	if (Montage)
+		UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_ANIM sequence=%s duration=%.3f"), *Asset, Montage->GetPlayLength());
+	return Montage;
 }
 
 bool UAesirCombatComponent::TryApplyGameplayDamage(
@@ -626,8 +608,8 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	if (!Spec.Data.IsValid())
 		return true;
 
-	// Only the registered boss's successive blade contacts on the player
-	// scale down. Guard pressure and the selected difficulty remain separate.
+	// Soften long multi-hit strings in the boss duel only. Guard pressure
+	// and the selected difficulty retain their own tuning.
 	const bool bBossContact = CurrentAttackWindowIndex != INDEX_NONE && Match &&
 		Match->GetMatchBoss() == GetOwner() && Match->IsMatchPlayer(TargetActor);
 	if (bBossContact)
@@ -638,8 +620,18 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	const bool bExecution = CurrentAttackType == EAesirAttackType::Heavy && Damage > 0.0f &&
 		!bIsBlocking && CoreAttributes && Cast<AAesirPlayerCharacter>(GetOwner()) &&
 		IsExecutionTarget(TargetActor);
+	bool bPunish = false;
 	if (bExecution)
 		Damage = FMath::Max(Damage, CoreAttributes->GetHealth());
+	else if (Match && Match->IsMatchPlayer(GetOwner()) && Match->GetMatchBoss() == TargetActor &&
+		!bIsBlocking && (CurrentAttackType == EAesirAttackType::Light || CurrentAttackType == EAesirAttackType::Heavy))
+	{
+		// The same first blade contact consumes the poise window below.
+		// Guard/evade counters already resolve earlier and do not stack.
+		const auto* Poise = TargetActor->FindComponentByClass<UAesirPoiseComponent>();
+		bPunish = Poise && Poise->IsCounterWindowOpen();
+		if (bPunish) Damage *= 1.4f;
+	}
 
 	Spec.Data->SetSetByCallerMagnitude(
 		AesirGameplayTags::Data_Damage,
@@ -728,11 +720,6 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		}
 		else if (bExecution && HealthAfter <= 0.0f)
 		{
-			// Select both sides of the short take before the player montage starts.
-			const auto* Victim = Cast<ACharacter>(TargetActor);
-			const bool bLongFall = HealthBefore > CoreAttributes->GetMaxHealth() * 0.125f &&
-				Victim && AAesirEnemyCharacter::HasExecutionSpace(*GetOwner(), *Victim, 1);
-			ConfirmedExecution = bLongFall ? 1 : 2;
 			EmitCombatImpactFeedback(EAesirCombatImpactType::Execution,
 				TargetActor, ImpactLocation, ImpactNormal, HealthBefore);
 			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_HIT target=%s health=%.1f->0"),
@@ -747,7 +734,7 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 						? EAesirCombatImpactType::HeavyHit
 						: EAesirCombatImpactType::NormalHit;
 			EmitCombatImpactFeedback(
-				HitImpact,
+				bPunish ? EAesirCombatImpactType::CounterHit : HitImpact,
 				TargetActor,
 				ImpactLocation,
 				ImpactNormal,
@@ -1037,7 +1024,7 @@ bool UAesirCombatComponent::ApplyGuardCounterHit(
 	}
 
 	EmitCombatImpactFeedback(
-		EAesirCombatImpactType::HeavyHit,
+		EAesirCombatImpactType::CounterHit,
 		TargetActor,
 		TargetActor->GetActorLocation() + FVector(0.0f, 0.0f, 85.0f),
 		FVector::UpVector,
@@ -1436,6 +1423,7 @@ void UAesirCombatComponent::HandleMontageEnded(
 void UAesirCombatComponent::ResetCombo()
 {
 	const bool bWasAttacking = IsAttacking();
+	bBossImpactPending = false;
 
 	EndAttackTelegraph();
 	EndAttackTrace();
@@ -1511,7 +1499,17 @@ void UAesirCombatComponent::BeginAttackTelegraph(EAesirAttackType AttackType)
 	}
 
 	bTelegraphActive = true;
-	OnAttackTelegraphStarted.Broadcast(AttackType, GetGuardInteractionForAttack(AttackType));
+	const auto Guard = GetGuardInteractionForAttack(AttackType);
+	auto* World = GetWorld();
+	const auto* Mode = World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (Mode && Mode->GetMatchBoss() == GetOwner() && Mode->GetMatchResult() == EAesirMatchResult::None &&
+		(AttackType == EAesirAttackType::Heavy || Guard != EAesirGuardInteraction::Blockable))
+	{
+		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+			FX->StartBossWarning(GetOwner(), WeaponMesh, TraceStartSocketName, TraceEndSocketName,
+				AttackType == EAesirAttackType::UnblockableArea, Guard == EAesirGuardInteraction::Unblockable);
+	}
+	OnAttackTelegraphStarted.Broadcast(AttackType, Guard);
 }
 
 void UAesirCombatComponent::EndAttackTelegraph()
@@ -1522,6 +1520,8 @@ void UAesirCombatComponent::EndAttackTelegraph()
 	}
 
 	bTelegraphActive = false;
+	if (auto* World = GetWorld())
+		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>()) FX->StopBossWarning(GetOwner());
 	OnAttackTelegraphEnded.Broadcast();
 }
 
@@ -1679,17 +1679,36 @@ void UAesirCombatComponent::BeginAttackTrace()
 		Actions && Actions->IsPhaseTwo());
 	if (!bArea && CurrentAttackType != EAesirAttackType::Heavy) return;
 
-	// This is the authored strike window. The floor effect also plays on a missed swing.
-	const FVector Footprint = bArea ? Owner->GetActorLocation()
-		: Owner->GetActorLocation() + Owner->GetActorForwardVector() * 145.0;
+	// A damage window opens while the blade is still descending.
+	bBossImpactPending = true;
+	SampleBossImpact(PreviousTraceEnd, false);
+}
+
+void UAesirCombatComponent::SampleBossImpact(const FVector& BladeTip, bool bLastSample)
+{
+	auto* World = GetWorld();
+	auto* Owner = GetOwner();
+	if (!World || !Owner) return;
+	const FVector Center = Owner->GetActorLocation();
+	const bool bArea = CurrentAttackType == EAesirAttackType::UnblockableArea;
+	// Only a committed ground strike gets a fallback on a low-frame-rate final
+	// sample. A horizontal heavy swing must not raise debris under an airborne tip.
+	if (BladeTip.Z > Center.Z - 35. && !(bArea && bLastSample)) return;
+	const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	if (!Mode || Mode->GetMatchBoss() != Owner || Mode->GetMatchResult() != EAesirMatchResult::None) return;
 	FHitResult Floor;
 	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirBossImpactFloor), false, Owner);
-	const FCollisionObjectQueryParams FloorObjects(ECC_WorldStatic);
-	if (World->LineTraceSingleByObjectType(Floor, Footprint + FVector(0, 0, 70),
-		Footprint - FVector(0, 0, 480), FloorObjects, Query))
+	const FVector At(BladeTip.X, BladeTip.Y, Center.Z);
+	if (!World->LineTraceSingleByObjectType(Floor, At, At - FVector(0,0,255),
+		FCollisionObjectQueryParams(ECC_WorldStatic), Query) || Floor.ImpactNormal.Z < .65)
 	{
-		VFX->SpawnBossAttackImpact(Owner, CurrentAttackType, Floor.ImpactPoint + FVector(0, 0, 4));
+		if (!bArea || !bLastSample || !World->LineTraceSingleByObjectType(Floor, Center,
+			Center - FVector(0,0,255), FCollisionObjectQueryParams(ECC_WorldStatic), Query)) return;
 	}
+	if (BladeTip.Z - Floor.ImpactPoint.Z > 55. && !(bArea && bLastSample)) return;
+	bBossImpactPending = false;
+	if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		FX->SpawnBossAttackImpact(Owner, CurrentAttackType, Floor.ImpactPoint + FVector(0,0,4));
 }
 
 void UAesirCombatComponent::EndAttackTrace()
@@ -1709,11 +1728,13 @@ void UAesirCombatComponent::EndAttackTrace()
 			WeaponMesh->GetSocketLocation(TraceStartSocketName);
 		const FVector CurrentTraceEnd =
 			WeaponMesh->GetSocketLocation(TraceEndSocketName);
+		if (bBossImpactPending) SampleBossImpact(CurrentTraceEnd, true);
 		PerformAttackTrace(CurrentTraceStart, CurrentTraceEnd);
 		PreviousTraceStart = CurrentTraceStart;
 		PreviousTraceEnd = CurrentTraceEnd;
 	}
 
+	bBossImpactPending = false;
 	bAttackTraceActive = false;
 	if (auto* VFX = GetWorld() ? GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>() : nullptr)
 		VFX->StopWeaponSwing(GetOwner());

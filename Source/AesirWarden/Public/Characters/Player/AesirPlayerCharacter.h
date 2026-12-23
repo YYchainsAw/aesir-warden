@@ -60,6 +60,7 @@ class AESIRWARDEN_API AAesirPlayerCharacter : public AAesirCombatPrototypeCharac
 	GENERATED_BODY()
 	
 public:
+	void ReactToBossShock(const FVector& Origin, float Power);
 	virtual void DoJumpStart() override;
 	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 	void FrameGreeting(AAesirCompanionCharacter* Companion);

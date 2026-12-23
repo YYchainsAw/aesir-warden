@@ -22,10 +22,11 @@
 #include "Combat/AesirCombatStateComponent.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Combat/AesirPoiseComponent.h"
-#include "Combat/AesirCombatVFXSubsystem.h"
 #include "Engine/World.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Components/PointLightComponent.h"
+#include "Components/PoseableMeshComponent.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -176,7 +177,8 @@ void AAesirEnemyCharacter::HandleGASHealthChanged(
 void AAesirEnemyCharacter::BeginPlay()
 {
 	// Install before the combat component binds its montage delegates in BeginPlay.
-	if (ActorHasTag(TEXT("Aesir.MatchBoss")) && GetMesh())
+	const bool bMatchBoss = ActorHasTag(TEXT("Aesir.MatchBoss"));
+	if (bMatchBoss && GetMesh())
 		UAesirBossAnimInstance::Install(*GetMesh());
 
 	Super::BeginPlay();
@@ -197,6 +199,14 @@ void AAesirEnemyCharacter::BeginPlay()
 	{
 		AbilitySystemComponent->InitAbilityActorInfo(this, this);
 		InitializeDefaultAttributes();
+
+		// Scale the authored objective once, before health observers bind or the fight is retried.
+		if (bMatchBoss && CoreAttributeSet)
+		{
+			constexpr float BossHealthMultiplier = 2.0f;
+			CoreAttributeSet->SetMaxHealth(CoreAttributeSet->GetMaxHealth() * BossHealthMultiplier);
+			CoreAttributeSet->SetHealth(CoreAttributeSet->GetHealth() * BossHealthMultiplier);
+		}
 
 		if (HealthComponent && CoreAttributeSet)
 		{
@@ -387,6 +397,50 @@ bool AAesirEnemyCharacter::HasExecutionSpace(const AActor& Player, const ACharac
 	return true;
 }
 
+// The scaled Kwang mesh extends well beyond the root track when his head
+// lands. Reframe both capsules together on the cut from kneel to sword lift.
+static void MakeRoomForFall(ACharacter& Player, ACharacter& Boss, const FVector& Axis,
+	const FCollisionQueryParams& Query)
+{
+	const auto* Body = Boss.GetCapsuleComponent();
+	const auto* Attacker = Player.GetCapsuleComponent();
+	UWorld* World = Boss.GetWorld();
+	const FVector Start = Player.GetActorLocation();
+	const FVector Target = Boss.GetActorLocation();
+	const FVector Level = Target + FVector::UpVector * (58.f - Body->GetScaledCapsuleHalfHeight());
+	FHitResult Wall;
+	constexpr float Clearance = 312.f;
+	if (!World->SweepSingleByChannel(Wall, Level, Level + Axis * Clearance, FQuat::Identity,
+		ECC_WorldStatic, FCollisionShape::MakeSphere(26.f), Query) || Wall.bStartPenetrating) return;
+
+	const FVector Offset = -Axis * (Clearance - Wall.Distance);
+	auto CanMoveBack = [&](const UCapsuleComponent* Capsule, const FVector& From)
+	{
+		if (World->SweepTestByChannel(From, From + Offset, FQuat::Identity,
+			ECC_Pawn, Capsule->GetCollisionShape(), Query)) return false;
+		const FVector Feet = From - FVector::UpVector * Capsule->GetScaledCapsuleHalfHeight();
+		for (float Fraction : {.33f, .67f, 1.f})
+		{
+			const FVector Sample = Feet + Offset * Fraction;
+			FHitResult Floor;
+			if (!World->LineTraceSingleByChannel(Floor, Sample + FVector::UpVector * 10.f,
+				Sample - FVector::UpVector * 10.f, ECC_Pawn, Query) || Floor.ImpactNormal.Z < .96) return false;
+		}
+		return true;
+	};
+	if (!CanMoveBack(Attacker, Start) || !CanMoveBack(Body, Target)) return;
+	Player.SetActorLocation(Start + Offset, true);
+	if (Player.GetActorLocation().Equals(Start + Offset, 1.))
+		Boss.SetActorLocation(Target + Offset, true);
+	if (!Boss.GetActorLocation().Equals(Target + Offset, 1.))
+	{
+		Boss.SetActorLocation(Target, true);
+		Player.SetActorLocation(Start, true);
+		return;
+	}
+	UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_CLEARANCE shift=%.1f"), Offset.Size());
+}
+
 void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVariant)
 {
 	const UCapsuleComponent* Body = GetCapsuleComponent();
@@ -409,8 +463,7 @@ void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVar
 		return;
 
 	const float Step = ExecutionApproach(Gap, Body->GetScaledCapsuleRadius() + Attacker->GetScaledCapsuleRadius());
-	// Fixed-height alignment is allowed on continuous level ground only. Keep the
-	// defeated capsule at the hit point, and never bypass the player's sweep.
+	// Fixed-height alignment is allowed on continuous level ground only. Never bypass the player's sweep.
 	if (Step > 1.f && Attacker->IsQueryCollisionEnabled())
 	{
 		const FVector End = Start + Direction * Step;
@@ -431,6 +484,7 @@ void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVar
 	if (PairedVariant == 0)
 		return;
 
+	if (PairedVariant == 1) MakeRoomForFall(Player, *this, Direction, Query);
 	if (!HasExecutionSpace(Player, *this, PairedVariant))
 		return;
 	auto* HeroAnim = Player.GetMesh() ? Player.GetMesh()->GetAnimInstance() : nullptr;
@@ -454,6 +508,128 @@ static UAnimSequence* LoadBossReaction(const USkeletalMeshComponent* Mesh, const
 		return nullptr;
 	auto* Clip = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Name));
 	return Clip && Clip->GetSkeleton() == ReactionMesh->GetSkeleton() && Clip->GetPlayLength() > 0.f ? Clip : nullptr;
+}
+
+bool AAesirEnemyCharacter::BeginExecutionKneel()
+{
+	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	if (!Anim || !IsDead() || ExecutionDeath || KneelMontage.IsValid()) return false;
+	auto* Start = LoadBossReaction(GetMesh(), TEXT("AS_Boss_Kneel_Start"));
+	KneelLoop = LoadBossReaction(GetMesh(), TEXT("AS_Boss_Kneel_Loop"));
+	if (!Start || !KneelLoop) return false;
+
+	auto* Montage = UAnimMontage::CreateSlotAnimationAsDynamicMontage(Start, TEXT("DefaultSlot"), .18f, 0.f);
+	if (!Montage) return false;
+	Montage->bEnableAutoBlendOut = false;
+	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	if (Anim->Montage_Play(Montage) <= 0.f) return false;
+	KneelMontage = Montage;
+	UE_LOG(LogTemp, Display, TEXT("BOSS_KNEEL_START length=%.3f"), Montage->GetPlayLength());
+	return true;
+}
+
+void AAesirEnemyCharacter::UpdateKneelingSword(float Position)
+{
+	if (Position < .30f || bSwordLanded || !GetMesh()) return;
+	if (ReleasePosition < 0.f)
+	{
+		// Kwang's sword shares its material with shoulder armor. Isolate the
+		// weapon slot by index and retain the exact hand pose at release.
+		USkeletalMeshComponent* Body = GetMesh();
+		USkeletalMesh* Asset = Body->GetSkeletalMeshAsset();
+		const int32 Slot = Body->GetMaterialIndex(TEXT("M16_Weapon"));
+		if (!Asset || Slot == INDEX_NONE || !Body->DoesSocketExist(TEXT("FX_weapon_tip")) ||
+			!Body->DoesSocketExist(TEXT("weapon_r")))
+		{
+			bSwordLanded = true;
+			return;
+		}
+		ReleasePosition = Position;
+		SwordRelease = Body->GetComponentTransform();
+		SwordGrip = Body->GetSocketLocation(TEXT("weapon_r"));
+		const FVector Blade = Body->GetSocketLocation(TEXT("FX_weapon_tip")) - SwordGrip;
+		const FVector Side = GetActorRightVector();
+		const FVector Drop = GetActorLocation() + Side * 78.;
+		FHitResult Floor;
+		const bool bGround = GetWorld()->LineTraceSingleByChannel(Floor, Drop, Drop - FVector(0,0,260),
+			ECC_WorldStatic, FCollisionQueryParams(SCENE_QUERY_STAT(BossSwordDrop), false, this));
+		const FVector Up = bGround ? Floor.ImpactNormal : FVector::UpVector;
+		SwordLanding = (bGround ? Floor.ImpactPoint : Drop - FVector::UpVector *
+			GetCapsuleComponent()->GetScaledCapsuleHalfHeight()) + Up * 5.;
+		const auto From = FRotationMatrix::MakeFromYX(Blade, Body->GetSocketQuaternion(TEXT("weapon_r")).GetAxisX());
+		const auto To = FRotationMatrix::MakeFromXY(Up, -GetActorForwardVector() + .28 * Side);
+		SwordTurn = To.ToQuat() * From.ToQuat().Inverse();
+
+		auto* Sword = NewObject<UPoseableMeshComponent>(this, NAME_None, RF_Transient);
+		Sword->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Sword->SetCanEverAffectNavigation(false);
+		Sword->SetSkinnedAssetAndUpdate(Asset);
+		Sword->SetWorldTransform(SwordRelease);
+		Sword->SetMaterial(Slot, Body->GetMaterial(Slot));
+		Sword->RegisterComponent();
+		Sword->CopyPoseFromSkeletalComponent(Body);
+		for (int32 Lod = 0; Lod < Asset->GetLODNum(); ++Lod)
+		{
+			Body->ShowMaterialSection(Slot, INDEX_NONE, false, Lod);
+			for (int32 Index = 0; Index < Asset->GetMaterials().Num(); ++Index)
+				Sword->ShowMaterialSection(Index, INDEX_NONE, Index == Slot, Lod);
+		}
+		FallenSword = Sword;
+	}
+
+	auto* Sword = FallenSword.Get();
+	if (!Sword) return;
+	// Pivot at the hand, not the mesh origin at the character's feet.
+	const double Height = FMath::Max(0., SwordGrip.Z - SwordLanding.Z);
+	const double Fall = FMath::Clamp(FMath::Sqrt(2. * Height / 980.), .23, .55);
+	const double T = FMath::Clamp((Position - ReleasePosition) / Fall, 0., 1.);
+	const FQuat Rotation = FQuat::Slerp(FQuat::Identity, SwordTurn, T);
+	FVector Grip = FMath::Lerp(SwordGrip, SwordLanding, T);
+	Grip.Z = FMath::Lerp(SwordGrip.Z, SwordLanding.Z, T * T);
+	Sword->SetWorldLocationAndRotation(Grip + Rotation.RotateVector(SwordRelease.GetLocation() - SwordGrip),
+		Rotation * SwordRelease.GetRotation());
+	if (T >= 1.)
+	{
+		bSwordLanded = true;
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayGuardContact(SwordLanding, false);
+		UE_LOG(LogTemp, Display, TEXT("BOSS_SWORD_LANDED position=%.3f"), Position);
+	}
+}
+
+bool AAesirEnemyCharacter::UpdateExecutionKneel(bool& bInLoop)
+{
+	bInLoop = false;
+	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	auto* Montage = KneelMontage.Get();
+	if (!Anim || !Montage || !Anim->Montage_IsActive(Montage)) return false;
+	const float Position = Anim->Montage_GetPosition(Montage);
+	if (!bKneelLooping)
+	{
+		UpdateKneelingSword(Position);
+		if (Position + KINDA_SMALL_NUMBER < Montage->GetPlayLength()) return Anim->Montage_IsPlaying(Montage);
+		// Match the final pose directly to frame zero without returning to locomotion.
+		KneelMontage = Anim->PlaySlotAnimationAsDynamicMontage(KneelLoop, TEXT("DefaultSlot"), .06f, .12f, 1.f, 10000);
+		bKneelLooping = KneelMontage.IsValid();
+		UE_LOG(LogTemp, Display, TEXT("BOSS_KNEEL_LOOP start_end=%.3f"), Position);
+		return bKneelLooping;
+	}
+	bInLoop = Position >= .18f || bKneelSettled;
+	bKneelSettled = bInLoop;
+	return Anim->Montage_IsPlaying(Montage);
+}
+
+bool AAesirEnemyCharacter::SyncExecutionReaction(float NormalizedPosition, float PlayerRate)
+{
+	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	auto* Fall = ExecutionFall.Get();
+	if (!Anim || !Fall || !Anim->Montage_IsActive(Fall)) return false;
+	const float Target = NormalizedPosition * Fall->GetPlayLength();
+	// Both slots tick normally. Correct drift only if a frame was skipped.
+	if (FMath::Abs(Anim->Montage_GetPosition(Fall) - Target) > .025f)
+		Anim->Montage_SetPosition(Fall, Target);
+	Anim->Montage_SetPlayRate(Fall, PlayerRate * Fall->GetPlayLength() / ExecutionFallTime);
+	return true;
 }
 
 bool AAesirEnemyCharacter::BeginUnpairedFall(float Duration)
@@ -566,7 +742,7 @@ void AAesirEnemyCharacter::PlayExecutionFall()
 	if (UAnimInstance* Anim = GetMesh()->GetAnimInstance())
 	{
 		if (auto* Fall = UAnimMontage::CreateSlotAnimationAsDynamicMontage(
-			ExecutionDeath, TEXT("DefaultSlot"), 0.10f, 0.f))
+			ExecutionDeath, TEXT("DefaultSlot"), bKneelLooping ? .40f : .10f, 0.f))
 		{
 			Fall->bEnableAutoBlendOut = false;
 			const float PlayRate = Fall->GetPlayLength() / ExecutionFallTime;
@@ -620,19 +796,6 @@ void AAesirEnemyCharacter::HandleAttackTelegraphStarted(
 		return;
 	}
 
-	if (UWorld* World = GetWorld(); World && (AttackType == EAesirAttackType::Heavy ||
-		GuardInteraction != EAesirGuardInteraction::Blockable))
-	{
-		const AAesirCombatPrototypeGameMode* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
-		if (Mode && Mode->GetMatchBoss() == this && Mode->GetMatchResult() == EAesirMatchResult::None)
-		{
-			if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
-			{
-				VFX->StartBossWarning(this, GuardInteraction == EAesirGuardInteraction::Unblockable);
-			}
-		}
-	}
-
 	UPointLightComponent* Light = TelegraphLight.Get();
 	if (!IsValid(Light))
 	{
@@ -643,13 +806,13 @@ void AAesirEnemyCharacter::HandleAttackTelegraphStarted(
 	{
 	case EAesirGuardInteraction::Unblockable:
 		Light->SetLightColor(FLinearColor(1.0f, 0.08f, 0.06f));
-		Light->SetIntensity(14000.0f);
+		Light->SetIntensity(5500.0f);
 		Light->SetAttenuationRadius(520.0f);
 		break;
 
 	case EAesirGuardInteraction::PerfectGuardRequired:
 		Light->SetLightColor(FLinearColor(1.0f, 0.63f, 0.10f));
-		Light->SetIntensity(9000.0f);
+		Light->SetIntensity(4100.0f);
 		Light->SetAttenuationRadius(400.0f);
 		break;
 
@@ -666,13 +829,6 @@ void AAesirEnemyCharacter::HandleAttackTelegraphStarted(
 
 void AAesirEnemyCharacter::HandleAttackTelegraphEnded()
 {
-	if (UWorld* World = GetWorld())
-	{
-		if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
-		{
-			VFX->StopBossWarning(this);
-		}
-	}
 	if (UPointLightComponent* Light = TelegraphLight.Get(); IsValid(Light))
 	{
 		Light->SetVisibility(false);

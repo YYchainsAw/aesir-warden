@@ -381,8 +381,8 @@ private:
 			const FGameplayAttribute HealthAttribute = UAesirAttributeSet::GetHealthAttribute();
 			const float PlayerHP = PlayerASC->GetNumericAttribute(HealthAttribute);
 			const float BossHP = BossASC->GetNumericAttribute(HealthAttribute);
-			if (!FMath::IsNearlyEqual(PlayerHP, 150.0f) || !FMath::IsNearlyEqual(BossHP, 500.0f))
-				return Finish(TEXT("Sparring requires the expected fresh 150 HP player and 500 HP Boss."));
+			if (!FMath::IsNearlyEqual(PlayerHP, 150.0f) || !FMath::IsNearlyEqual(BossHP, 1000.0f))
+				return Finish(TEXT("Sparring requires the expected fresh 150 HP player and 1000 HP Boss."));
 
 			SparStartedAt = FPlatformTime::Seconds();
 			LastSparProgressAt = SparStartedAt;
@@ -441,7 +441,7 @@ private:
 
 	bool ObserveSparCombat(AAesirCombatPrototypePlayerController* Controller)
 	{
-		if (Mode->GetMatchResult() != EAesirMatchResult::None)
+		if (Mode->GetMatchResult() != EAesirMatchResult::None || Mode->IsAwaitingExecution())
 		{
 			SparringPlayer.ReleaseGuard();
 			Stage = EStage::Result;
@@ -639,22 +639,37 @@ private:
 	bool VerifySparResult(AAesirCombatPrototypePlayerController* Controller)
 	{
 		const EAesirMatchResult Result = Mode->GetMatchResult();
+		if (Mode->IsAwaitingExecution())
+		{
+			if (Mode->IsExecutionReady())
+			{
+				if (!Mode->ConfirmExecution()) return Finish(TEXT("The spar execution prompt rejected confirmation."));
+			}
+			else if (APawn* Player = Controller->GetPawn(); Player && CurrentBoss.IsValid())
+			{
+				const FVector ToBoss = CurrentBoss->GetActorLocation() - Player->GetActorLocation();
+				if (ToBoss.Size2D() > 155.f) Player->AddMovementInput(ToBoss.GetSafeNormal2D(), 1.f, true);
+			}
+			return true;
+		}
 		if (Result == EAesirMatchResult::None || Mode->IsPresentingVictory())
 			return true;
 
 		const auto* BossController = CurrentBossController.Get();
 		const auto* Telemetry = BossController ? BossController->GetBossTelemetryComponent() : nullptr;
 		auto* Widget = Controller->GetCombatResultWidget();
-		auto* Button = Widget ? Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_Restart"))) : nullptr;
+		const bool bBossWon = Result == EAesirMatchResult::Defeat;
+		auto* Button = Widget ? Cast<UButton>(Widget->GetWidgetFromName(bBossWon
+			? TEXT("BTN_Restart") : TEXT("BTN_ReturnToMenu"))) : nullptr;
+		if (!bBossWon && Button && Button->GetRenderOpacity() < .999f) return true;
 		if (!Telemetry || Telemetry->IsEpisodeActive() || ResultEvents != 1 || EventResult != Result ||
 			Director->GetFlowState() != EAesirLevelFlowState::Results ||
 			!Widget || Widget->GetDisplayedResult() != Result || !Widget->IsInViewport() ||
 			!Button || !Button->IsVisible() || !Button->GetIsEnabled())
 		{
-			return Finish(TEXT("The natural spar result did not finalize its episode and show the Retry button."));
+			return Finish(TEXT("The natural spar result did not finalize its episode and show the default action."));
 		}
 
-		const bool bBossWon = Result == EAesirMatchResult::Defeat;
 		const AActor* Loser = bBossWon ? static_cast<AActor*>(Controller->GetPawn()) : CurrentBoss.Get();
 		const auto* LoserHealth = Loser ? Loser->FindComponentByClass<UAesirHealthComponent>() : nullptr;
 		const auto Summary = Telemetry->GetEpisodeSummary();
@@ -671,7 +686,7 @@ private:
 		++TerminalSparRounds;
 		if (TerminalSparRounds == SparRounds.Num())
 			return Finish();
-		return ClickResultButton(Controller, Widget, Button, true);
+		return TravelFromResult(Controller, Widget, Button, true);
 	}
 
 	bool AwaitResult(AAesirCombatPrototypePlayerController* Controller)
@@ -715,10 +730,10 @@ private:
 
 		ReportCombatPerformance();
 		++Defeats;
-		return ClickResultButton(Controller, Widget, Button, Round < 2);
+		return TravelFromResult(Controller, Widget, Button, Round < 2);
 	}
 
-	bool ClickResultButton(AAesirCombatPrototypePlayerController* Controller, UAesirCombatResultWidget* Widget,
+	bool TravelFromResult(AAesirCombatPrototypePlayerController* Controller, UAesirCombatResultWidget* Widget,
 		UButton* Button, bool bRetry)
 	{
 		RetiredMode = Mode;
@@ -729,10 +744,17 @@ private:
 		RetiredPlayerHealth = Controller->GetPawn()->FindComponentByClass<UAesirHealthComponent>();
 		RetiredBossHealth = CurrentBoss->FindComponentByClass<UAesirHealthComponent>();
 
-		// Click the actual UMG button wiring. A repeated same-frame request
-		// and a competing route must not replace the accepted travel.
-		Button->OnClicked.Broadcast();
-		Button->OnClicked.Broadcast();
+		// Only the test harness can continue a spar sequence after winning.
+		if (bRetry && Widget->GetDisplayedResult() == EAesirMatchResult::Victory)
+		{
+			if (!Mode->RequestRetryMatch() || Mode->RequestRetryMatch())
+				return Finish(TEXT("The next spar round must accept exactly one retry request."));
+		}
+		else
+		{
+			Button->OnClicked.Broadcast();
+			Button->OnClicked.Broadcast();
+		}
 		if (bRetry ? Mode->RequestReturnToMenu() : Mode->RequestRetryMatch())
 		{
 			return Finish(TEXT("A competing travel action was accepted after the result button click."));

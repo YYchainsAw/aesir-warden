@@ -26,6 +26,7 @@ public:
 protected:
 	virtual void NativeOnInitialized() override;
 	virtual void NativeDestruct() override;
+	virtual void NativeTick(const FGeometry& Geometry, float DeltaTime) override;
 	virtual FReply NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
 
 	UPROPERTY(meta = (BindWidgetOptional))
@@ -48,6 +49,15 @@ protected:
 
 private:
 	friend class FCompanionChatInputTest;
+	UPROPERTY(Transient)
+	TObjectPtr<class UFont> MenuFont;
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> ConnectionLabel;
+	UPROPERTY(Transient)
+	TObjectPtr<UButton> RetryButton;
+	UPROPERTY(Transient)
+	TObjectPtr<UButton> CancelButton;
+
 	void BuildFallbackPanel();
 	void AppendLine(const FString& Speaker, const FString& Message);
 	void SubmitMessage(const FString& Text, const TCHAR* Source);
@@ -88,5 +98,7 @@ private:
 	TWeakObjectPtr<UCompanionChatSubsystem> BoundChat;
 	TWeakObjectPtr<UCompanionRecoverySubsystem> BoundRecovery;
 	TArray<FString> TranscriptLines;
+	float StatusRefreshIn = 0.f;
+	FString LastChatStatus;
 	bool bSubmittingMessage = false;
 };

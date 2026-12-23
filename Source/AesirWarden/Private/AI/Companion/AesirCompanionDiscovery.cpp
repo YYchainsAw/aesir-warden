@@ -41,14 +41,14 @@ namespace
 	constexpr float RavenPoiseBonus = 8.f;
 	const FClue Clues[] = {
 		{ {3377, 24, 2719}, {3490, 123, 2535}, {0, 115, 12}, 210.f, 4800.f, TEXT("DecalActor"),
-			LOCTEXT("WallNotice", "艾莉　等等，墙上有字。"),
+			LOCTEXT("WallNotice", "等等，墙上有字。"),
 			LOCTEXT("WallPrompt", "[F]　和艾莉辨认墙上的符文"),
-			LOCTEXT("WallRead", "艾莉　“过桥，留银币一枚。”下面还刻着渡鸦。") },
+			LOCTEXT("WallRead", "“过桥，留银币一枚。”下面还刻着渡鸦。") },
 		// Share the chest's warm light with Alice as she turns back to the player.
 		{ {5515, -1426, 2636}, {5390, -1180, 2630}, {-55, 85, 125}, 390.f, 3150.f, TEXT("BPP_Treasure_Chest_00_N1_C"),
-			LOCTEXT("ChestNotice", "艾莉　这边，石堆上有只旧箱子。"),
+			LOCTEXT("ChestNotice", "这边，石堆上有只旧箱子。"),
 			LOCTEXT("ChestPrompt", "[F]　和艾莉查看旧箱子"),
-			LOCTEXT("ChestRead", "艾莉　箱扣上有只渡鸦。谁把这些钱留在这儿了？") }
+			LOCTEXT("ChestRead", "箱扣上有只渡鸦。谁把这些钱留在这儿了？") }
 	};
 
 	AActor* FindClueActor(UWorld* World, const FClue& Clue)
@@ -146,7 +146,7 @@ void AAesirCompanionAIController::EndDiscovery()
 	if (DiscoveryLight.IsValid()) DiscoveryLight->DestroyComponent();
 	DiscoveryLight.Reset();
 	DiscoveryTarget.Reset();
-	DiscoveryHint = FText::GetEmpty();
+	SetDiscoveryCue();
 	Discovery = EDiscovery::None;
 	DiscoveryIndex = INDEX_NONE;
 	if (bOwnsExplorationBrainPause && !bWaitingForPlayerCommand && !bFollowingPlayerCommand)
@@ -338,7 +338,7 @@ bool AAesirCompanionAIController::InspectDiscovery()
 		EndDiscovery();
 		Discovery = EDiscovery::Suggesting;
 		DiscoverySince = GetWorld()->GetTimeSeconds();
-		DiscoveryHint = LOCTEXT("GuideBlocked", "艾莉　这条路过不去，我跟你走。");
+		SetDiscoveryCue(LOCTEXT("GuideBlocked", "这条路过不去，我跟你走。"));
 		return true;
 	}
 	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampStoryReady)
@@ -350,7 +350,7 @@ bool AAesirCompanionAIController::InspectDiscovery()
 			bHeardCampStory = true;
 			Discovery = EDiscovery::CampStory;
 			DiscoverySince = GetWorld()->GetTimeSeconds();
-			DiscoveryHint = LOCTEXT("CampStory", "艾莉　小时候，我在桥头丢了一枚银币。\n第二天，一只渡鸦叼回来两枚。");
+			SetDiscoveryCue(LOCTEXT("CampStory", "小时候，我在桥头丢了一枚银币。\n第二天，一只渡鸦叼回来两枚。"));
 			const bool bPlayed = Alice->PlayExplorationGesture(TEXT("gesture.think"), true);
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_STORY: played=%d"), bPlayed);
 			return true;
@@ -358,7 +358,7 @@ bool AAesirCompanionAIController::InspectDiscovery()
 		bCampFarewell = true;
 		Discovery = EDiscovery::CampDepart;
 		DiscoverySince = GetWorld()->GetTimeSeconds();
-		DiscoveryHint = LOCTEXT("CampDepart", "艾莉　让火再烧一会儿。回来的时候，远远就能看见。");
+		SetDiscoveryCue(LOCTEXT("CampDepart", "让火再烧一会儿。回来的时候，远远就能看见。"));
 		const bool bPlayed = Alice->PlayExplorationGesture(TEXT("gesture.enthusiastic_nod"), true);
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_DEPART: nodded=%d"), bPlayed);
 		return true;
@@ -371,18 +371,18 @@ bool AAesirCompanionAIController::InspectDiscovery()
 	FText Finding = Clues[DiscoveryIndex].Finding;
 	if (Discovered.Num() == UE_ARRAY_COUNT(Clues))
 		Finding = DiscoveryIndex == 1
-			? LOCTEXT("ChestLast", "艾莉　箱扣上也有渡鸦。这些银币是过桥人留下的。")
-			: LOCTEXT("WallLast", "艾莉　“过桥，留银币一枚。”难怪箱扣上也有渡鸦。");
+			? LOCTEXT("ChestLast", "箱扣上也有渡鸦。这些银币是过桥人留下的。")
+			: LOCTEXT("WallLast", "“过桥，留银币一枚。”难怪箱扣上也有渡鸦。");
 	if (HasRavenCoin())
 	{
-		DiscoveryHint = FText::Format(LOCTEXT("CoinFound", "2 / 2　获得渡鸦银币 · 下次合击削韧 +{0}\n{1}"),
-			FText::AsNumber(RavenPoiseBonus), Finding);
+		SetDiscoveryCue(Finding, FText::Format(LOCTEXT("CoinFound", "2 / 2　获得渡鸦银币 · 下次合击削韧 +{0}"),
+			FText::AsNumber(RavenPoiseBonus)));
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RAVEN_COIN: site=%d"), DiscoveryIndex);
 	}
 	else
 	{
-		DiscoveryHint = FText::Format(LOCTEXT("Finding", "渡鸦的印记　{0} / {1}\n{2}"),
-			FText::AsNumber(Discovered.Num()), FText::AsNumber(UE_ARRAY_COUNT(Clues)), Finding);
+		SetDiscoveryCue(Finding, FText::Format(LOCTEXT("Finding", "渡鸦的印记　{0} / {1}"),
+			FText::AsNumber(Discovered.Num()), FText::AsNumber(UE_ARRAY_COUNT(Clues))));
 	}
 	if (auto* Alice = Cast<AAesirCompanionCharacter>(GetPawn()))
 	{
@@ -419,7 +419,7 @@ bool AAesirCompanionAIController::UpdateCampFarewell(AAesirCompanionCharacter& A
 		Discovery = EDiscovery::CampReady;
 		DiscoveryTarget = Camp;
 		DiscoverySince = Now;
-		DiscoveryHint = LOCTEXT("CampReady", "[F]　和艾莉商量出发");
+		SetDiscoveryCue(FText::GetEmpty(), LOCTEXT("CampReady", "[F]　和艾莉商量出发"));
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_READY"));
 	}
 	// A player walking out after the farewell never needs another input.
@@ -429,7 +429,7 @@ bool AAesirCompanionAIController::UpdateCampFarewell(AAesirCompanionCharacter& A
 	{
 		Discovery = EDiscovery::CampStoryReady;
 		DiscoverySince = Now;
-		DiscoveryHint = LOCTEXT("CampStoryReady", "艾莉　你听过渡鸦桥的故事吗？\n[F]　再听一会儿");
+		SetDiscoveryCue(LOCTEXT("CampStoryReady", "你听过渡鸦桥的故事吗？"), LOCTEXT("Listen", "[F]　再听一会儿"));
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_CAMP_STORY_READY"));
 	}
 	if (Discovery == EDiscovery::CampReady || Discovery == EDiscovery::CampStoryReady)
@@ -488,7 +488,7 @@ bool AAesirCompanionAIController::StartClueGuide(ACharacter& Player)
 	Discovery = EDiscovery::Guiding;
 	DiscoverySince = GetWorld()->GetTimeSeconds();
 	ClosestClueDistance = FVector::Dist2D(Player.GetActorLocation(), Clue.Stand);
-	DiscoveryHint = LOCTEXT("FollowMe", "艾莉　跟我来。");
+	SetDiscoveryCue(LOCTEXT("FollowMe", "跟我来。"));
 	LightClue(*Alice);
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GUIDE_START: clue=%d length=%.0f"), DiscoveryIndex, Route->GetLength());
 	return true;
@@ -512,17 +512,17 @@ bool AAesirCompanionAIController::UpdateClueGuide(AAesirCompanionCharacter& Alic
 		if (Gap > 560.0 && Path->GetStatus() == EPathFollowingStatus::Moving)
 		{
 			Path->PauseMove(DiscoveryMove);
-			DiscoveryHint = LOCTEXT("GuideWait", "艾莉　我在这儿等你。");
+			SetDiscoveryCue(LOCTEXT("GuideWait", "我在这儿等你。"));
 		}
 		else if (Gap < 350.0 && Path->GetStatus() == EPathFollowingStatus::Paused)
 		{
 			Path->ResumeMove(DiscoveryMove);
-			DiscoveryHint = FText::GetEmpty();
+			SetDiscoveryCue();
 		}
 		else if (Path->GetStatus() == EPathFollowingStatus::Paused)
 			TurnTo(Alice, Player.GetActorLocation());
 		else if (Now - DiscoverySince > 2.0)
-			DiscoveryHint = FText::GetEmpty();
+			SetDiscoveryCue();
 		return true;
 	}
 
@@ -538,12 +538,12 @@ bool AAesirCompanionAIController::UpdateClueGuide(AAesirCompanionCharacter& Alic
 	if (Distance > 430.0 || !InReach(Player, *Target, 660.0))
 	{
 		TurnTo(Alice, Player.GetActorLocation());
-		DiscoveryHint = LOCTEXT("ComeCloser", "艾莉　过来看看这个。");
+		SetDiscoveryCue(LOCTEXT("ComeCloser", "过来看看这个。"));
 		return true;
 	}
 	Discovery = EDiscovery::Studying;
 	DiscoverySince = Now;
-	DiscoveryHint = FText::GetEmpty();
+	SetDiscoveryCue();
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GUIDE_ARRIVE: clue=%d"), DiscoveryIndex);
 	return true;
 }
@@ -589,12 +589,12 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 			DiscoverySince = Now;
 			if (bHeardCampStory)
 			{
-				DiscoveryHint = Index == 0
-					? LOCTEXT("RavenWallNotice", "艾莉　看，墙上那只渡鸦！跟桥头的一模一样。")
-					: LOCTEXT("RavenChestNotice", "艾莉　那只箱子上也有渡鸦。我的银币不会是从这儿来的吧？");
+				SetDiscoveryCue(Index == 0
+					? LOCTEXT("RavenWallNotice", "看，墙上那只渡鸦！跟桥头的一模一样。")
+					: LOCTEXT("RavenChestNotice", "那只箱子上也有渡鸦。我的银币不会是从这儿来的吧？"));
 				UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STORY_RECALL: clue=%d"), Index);
 			}
-			else DiscoveryHint = Clue.Notice;
+			else SetDiscoveryCue(Clue.Notice);
 			ClosestClueDistance = FVector::Dist2D(Feet, Clue.Stand);
 			LastNoticedClue = Index;
 			LightClue(Alice);
@@ -622,15 +622,15 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 			Discovery = EDiscovery::Suggesting;
 			DiscoverySince = Now;
 			bSuggestedMissingClue = true;
-			DiscoveryHint = Missing == 1
-				? LOCTEXT("LookForCoins", "艾莉　那么多银币，总得有个地方收着。看看石堆那边？")
-				: LOCTEXT("LookForRunes", "艾莉　箱扣上的渡鸦……我们找找石壁上有没有一样的记号。");
+			SetDiscoveryCue(Missing == 1
+				? LOCTEXT("LookForCoins", "那么多银币，总得有个地方收着。看看石堆那边？")
+				: LOCTEXT("LookForRunes", "箱扣上的渡鸦……我们找找石壁上有没有一样的记号。"));
 			if (Discovered.IsEmpty())
-				DiscoveryHint = Missing == 1
-					? LOCTEXT("MissedChest", "艾莉　刚才那只箱子，想回去看看吗？")
-					: LOCTEXT("MissedWall", "艾莉　刚才墙上的字，你看清了吗？");
+				SetDiscoveryCue(Missing == 1
+					? LOCTEXT("MissedChest", "刚才那只箱子，想回去看看吗？")
+					: LOCTEXT("MissedWall", "刚才墙上的字，你看清了吗？"));
 			if (DiscoveryTarget.IsValid())
-				DiscoveryHint = FText::Format(LOCTEXT("GuideOffer", "{0}\n[F]　请艾莉带路"), DiscoveryHint);
+				DiscoveryPrompt = LOCTEXT("GuideOffer", "[F]　请艾莉带路");
 			const bool bPlayed = Alice.PlayExplorationGesture(TEXT("gesture.look_around"));
 			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_DISCOVERY_LEAD: clue=%d gesture=%d"), Missing, bPlayed);
 			return true;
@@ -788,7 +788,8 @@ bool AAesirCompanionAIController::UpdateDiscovery(AAesirCompanionCharacter& Alic
 	else if (Discovery == EDiscovery::Waiting)
 	{
 		if (Age > 1.5 && !Alice.IsPlayingExplorationGesture(false)) TurnTo(Alice, Player.GetActorLocation());
-		DiscoveryHint = CanInspectDiscovery() ? Clue.Prompt : LOCTEXT("ComeCloser", "艾莉　过来看看这个。");
+		if (CanInspectDiscovery()) SetDiscoveryCue(FText::GetEmpty(), Clue.Prompt);
+		else SetDiscoveryCue(LOCTEXT("ComeCloser", "过来看看这个。"));
 	}
 	return true;
 }

@@ -999,13 +999,7 @@ void AAesirLevelFlowDirector::ShowEncounterGuide(EAesirLevelFlowState Phase)
 				NSLOCTEXT("AesirLevelFlow", "FollowArenaLights", "沿暖色灯标前往 Boss 竞技场"), GuideColor, 6.0f);
 		}
 	}
-	else if (Phase == EAesirLevelFlowState::BossCombat && Controller->GetCompanionPoiseBurstKey().IsValid())
-	{
-		const FKey& Key = Controller->GetCompanionPoiseBurstKey();
-		Feedback->OnCombatCallout.Broadcast(
-			FText::Format(NSLOCTEXT("AesirLevelFlow", "PrimeAliceBurst", "按 [{0}] 让 Alice 待命，Boss 破韧时爆破"),
-				Key.GetDisplayName()), GuideColor, 5.0f);
-	}
+
 }
 
 void AAesirLevelFlowDirector::UnbindOpeningSequence()

@@ -317,8 +317,8 @@ def setup(line: str) -> dict:
     positions = re.search(r"\bplayer=(.*?) boss=(.*?) distance=", line)
     values = fields(line)
     player_hp, boss_hp, distance = [number(values[key]) for key in ("player_hp", "boss_hp", "distance")]
-    if not positions or (player_hp, boss_hp) != (150.0, 500.0) or distance <= 0:
-        raise ValueError("expected fresh 150/500 HP and valid spar placement")
+    if not positions or (player_hp, boss_hp) != (150.0, 1000.0) or distance <= 0:
+        raise ValueError("expected fresh 150/1000 HP and valid spar placement")
     return {"player": positions[1], "boss": positions[2], "player_hp": player_hp, "boss_hp": boss_hp, "distance": distance}
 
 

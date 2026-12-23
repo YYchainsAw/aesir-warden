@@ -1,6 +1,6 @@
 # AI服务与跨端约定
 
-> 2026-10-23对齐服务main的v0.4/SQL/Bearer能力；保留2026-10-18交界规则及UE现有legacy差异。双仓提交、升级步骤和真实支持边界见[scoped交接](08_NPCScopedHandoff.md)。技能数量及真实阶段回执仍按原边界维护。
+> UE 8b7ce0d 的聊天与战斗已使用作用域请求。2026-10-23 的[跨仓交接记录](08_NPCScopedHandoff.md)保留当时的旧接口与服务版本。部署和运行验收按各自证据核对。
 
 UE是单机游戏执行端。正式目标为Boss本地推理、NPC远程HTTPS服务；NPC服务调用外部LLM/ASR，多个独立玩家的数据按认证主体与存档隔离，不引入多人联机战斗。当前源码仍以本机HTTP联调为主，下表描述实现现状。目标位置、缓存同步、断网与模型分发见[部署说明](06_Deployment.md)和[ADR-003](Decisions/03_ADR003SplitAIDeployment.md)，配置入口见[工程速查](../../05_Development_Guide/01_ProjectQuickReference.md)。
 
@@ -9,10 +9,10 @@ UE是单机游戏执行端。正式目标为Boss本地推理、NPC远程HTTPS服
 | 链路 | 当前端点 / 资料 | 接入状态 |
 | --- | --- | --- |
 | Boss冻结策略 | `127.0.0.1:8012/v1/boss/policy/decide`，协议1.0、Schema4 | 规则见[RL契约](../../08_RL_Research/01_BossRLContract.md)；完整UE运行待验 |
-| NPC统一心跳/文本建议 | UE默认 `127.0.0.1:8011/v1/agent/step`，协议0.3 | 已有请求/解析及限定探索follow/wait，完整动作执行按M5接通 |
-| NPC作用域文本/控制/持久恢复 | 服务 `/v1/scoped/`，协议0.4，SQL/Bearer可选配置 | 服务DEP2/3/4能力已合入；UE未接。端点、绑定/epoch、认证和支持限制见[scoped交接](08_NPCScopedHandoff.md) |
+| NPC 心跳与文本建议 | 默认 `127.0.0.1:8011/v1/scoped/agent/step`，协议 0.4 | 聊天与战斗子系统分别构建请求。探索支持 follow 和 wait，战斗由 UE 复核执行 |
+| NPC 作用域控制与恢复 | `/v1/scoped/` | 现有 UE 包含会话绑定、遭遇控制、回执队列及恢复代码。持久确认和跨玩家隔离仍需运行证据，见[交接记录](08_NPCScopedHandoff.md) |
 | NPC旧战术/语音 | `/v1/commands/parse`、`/v1/tactical/resolve`、`/v1/voice/command` | 分别存在0.1/0.2旧契约，不能用统一0.3字段假定兼容 |
-| 事件 / 回执 / 调试 | `/v1/world/events`、`/v1/tactical/executions`、`/v1/console/state`、`/memory`、`POST /memory/reset` | Python接口存在，游戏侧上报、生命周期与实际回执需独立验证 |
+| 历史事件 / 回执 / 调试接口 | `/v1/world/events`、`/v1/tactical/executions`、`/v1/console/state`、`/memory`、`POST /memory/reset` | Python接口存在，游戏侧上报、生命周期与实际回执需独立验证 |
 
 2026-10-18交界规则的历史输入为Python仓库 `78c7c246ebe55d5ea3ec260a9c65cb11f950b4e9` 的[NPC SDD v1.1](https://github.com/YYchainsAw/aesir-ai-service/blob/78c7c246ebe55d5ea3ec260a9c65cb11f950b4e9/docs/planning/aesir-agent-sdd-v1.1.md)及schema/路由，保留当时端口8000差异。服务默认8011，Boss独立8012。2026-10-23核对服务`main@b641b2f`已有`docs/guides/deployment.md`及AT-DEP定义；鉴权/存档/同步采用独立v0.4契约，不能把新字段追加到0.1/0.2/0.3请求便宣称兼容。两仓仍按[15项能力分配](06_Deployment.md)的`placement-v1`对照，最新固定资料入口见[scoped交接](08_NPCScopedHandoff.md)。
 
@@ -56,7 +56,7 @@ EVO-20261021已采纳的20项增量及NPC-UC01～07步骤扩展集中在[NPC交�
 
 ## 幂等与回执的当前差异
 
-本节区分UE仍在使用的legacy路径与scoped SQL后端。v0.4具有请求/事件身份及最小回执账本，SQL模式将相关业务状态和确认同事务提交；重启后旧业务绑定失效，只从恢复接口读取历史确认，不重放旧动作。JSON/内存模式仍有进程内保留限制，详见[scoped交接](08_NPCScopedHandoff.md)。
+本节区分旧接口的缓存行为与 scoped SQL 后端的持久确认。v0.4具有请求/事件身份及最小回执账本，SQL模式将相关业务状态和确认同事务提交；重启后旧业务绑定失效，只从恢复接口读取历史确认，不重放旧动作。JSON/内存模式仍有进程内保留限制，详见[scoped交接](08_NPCScopedHandoff.md)。
 
 legacy `event_policy.py` 使用(companion_id, encounter_id或空串, event_id)的锁保护内存缓存，最多1024项；服务重启或淘汰后不保证回放。重复响应可能仍携带同一companion_action，UE必须据稳定ID去重；不要在重试时给同一事实随意生成新event_id。
 

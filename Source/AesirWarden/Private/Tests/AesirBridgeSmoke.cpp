@@ -3,8 +3,15 @@
 #if !UE_BUILD_SHIPPING && WITH_DEV_AUTOMATION_TESTS
 
 #include "AesirWarden.h"
+#include "AI/Companion/AesirCompanionAIController.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
+#include "Components/TextBlock.h"
+#include "Components/ScrollBox.h"
+#include "Components/VerticalBox.h"
+#include "UI/AesirCompanionChatWidget.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Camera/CameraActor.h"
 #include "InputKeyEventArgs.h"
 #include "Misc/CommandLine.h"
@@ -31,7 +38,7 @@ namespace AesirBridgeSmoke
 {
 struct FRun
 {
-	enum class EStep { Start, Stream, Follow, Talk, Close, Resume, Fall, Retry };
+	enum class EStep { Start, Stream, Follow, Caption, OpenChat, Talk, Close, Resume, Fall, Retry };
 	EStep Step = EStep::Start;
 	TWeakObjectPtr<UGameInstance> Game;
 	TWeakObjectPtr<UWorld> Initial;
@@ -40,12 +47,78 @@ struct FRun
 	double TalkAt = 0.;
 	double StartedFollow = 0.;
 	FVector LastAlice = FVector::ZeroVector;
+	// Explicit opt-in only. This submits real text to the configured companion service.
+	const bool bLiveChat = FParse::Param(FCommandLine::Get(), TEXT("AesirLiveChatProbe"));
+	int32 Sent = 0;
+	double SentAt = 0.;
+	double ReplyAt = 0.;
+	bool bCapturedReply = false;
+
+	bool CheckChat(UWorld* World, AAesirCompanionCharacter* Alice)
+	{
+		TArray<UUserWidget*> Widgets;
+		UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World, Widgets, UAesirCompanionChatWidget::StaticClass(), true);
+		auto* Panel = Widgets.Num() == 1 ? Widgets[0] : nullptr;
+		auto* Input = Panel ? Cast<UEditableTextBox>(Panel->GetWidgetFromName(TEXT("ChatInput"))) : nullptr;
+		auto* Transcript = Panel ? Cast<UScrollBox>(Panel->GetWidgetFromName(TEXT("TranscriptScroll"))) : nullptr;
+		auto* AI = Cast<AAesirCompanionAIController>(Alice->GetController());
+		if (!Input || !Transcript || !AI) return Finish(TEXT("missing chat controls or Alice controller"));
+		const double Now = FPlatformTime::Seconds();
+		if (!Sent && !SentAt)
+		{
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceOpening"), true, false);
+			SentAt = Now;
+			return true;
+		}
+		if (Sent)
+		{
+			auto* Row = Cast<UVerticalBox>(Transcript->GetChildAt(Transcript->GetChildrenCount() - 1));
+			auto* Speaker = Row ? Cast<UTextBlock>(Row->GetChildAt(0)) : nullptr;
+			auto* Body = Row ? Cast<UTextBlock>(Row->GetChildAt(1)) : nullptr;
+			if (!Speaker || !Body || Body->GetText().IsEmpty()) return Finish(TEXT("missing dialogue line"));
+			if (Speaker->GetText().ToString() == TEXT("提示")) return Finish(TEXT("chat reported a service error"));
+			if (Speaker->GetText().ToString() != TEXT("艾莉"))
+				return Now - SentAt < 25. ? true : Finish(TEXT("no reply appeared in chat"));
+		}
+		if (Sent > 0)
+		{
+			// Allow the text layout, scroll position and connection label to settle.
+			if (ReplyAt == 0.) ReplyAt = Now;
+			if (Now - ReplyAt < .35) return true;
+			if (Sent == 1 && !bCapturedReply)
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("AliceDialogue"), true, false);
+				bCapturedReply = true;
+				return true;
+			}
+			ReplyAt = 0.;
+		}
+		if (Sent == 2 && !AI->IsWaitingForPlayerCommand()) return Finish(TEXT("wait not applied"));
+		if (Sent == 3)
+		{
+			if (!AI->IsFollowingPlayerCommand()) return Finish(TEXT("follow not applied"));
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceOnline"), true, false);
+			Step = EStep::Resume;
+			TalkAt = World->GetTimeSeconds() - StartedFollow - 1.5;
+			return true;
+		}
+		const TCHAR* Messages[] = {TEXT("我们走到哪儿了？接下来要小心什么？"), TEXT("艾莉，原地等待"), TEXT("艾莉，跟随我")};
+		const FText Message = FText::FromString(Messages[Sent++]);
+		SentAt = Now;
+		Input->SetText(Message);
+		Input->OnTextCommitted.Broadcast(Message, ETextCommit::OnEnter);
+		return Input->GetText().IsEmpty() ? true : Finish(TEXT("message was rejected"));
+	}
 
 	bool Finish(const TCHAR* Failure = nullptr) const
 	{
 		if (Failure)
 		{
 			UE_LOG(LogAesirWarden, Error, TEXT("BRIDGE_SMOKE_FAIL: step=%d %s"), int32(Step), Failure);
+		}
+		else if (bLiveChat)
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_CHAT_SMOKE_PASS: replies=3 wait=1 follow=1 controls=1"));
 		}
 		else
 		{
@@ -141,6 +214,22 @@ struct FRun
 		const double Age = World->GetTimeSeconds() - StartedFollow;
 		const FVector Here = Alice->GetActorLocation();
 		const FVector Offset = Here - Player->GetActorLocation();
+		if (Step == EStep::Caption)
+		{
+			if (Age - TalkAt < .45) return true;
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceCaption"), true, false);
+			Step = EStep::OpenChat;
+			return true;
+		}
+		if (Step == EStep::OpenChat)
+		{
+			if (Age - TalkAt < .65) return true;
+			FScreenshotRequest::RequestScreenshot(TEXT("AliceSwitch"), true, false);
+			TalkAt = Age;
+			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::E, IE_Pressed, 1.f));
+			Step = EStep::Talk;
+			return true;
+		}
 		if (Step == EStep::Talk)
 		{
 			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::E, IE_Released, 0));
@@ -154,6 +243,7 @@ struct FRun
 			if (!PC->IsCompanionChatOpen() || !PC->IsMoveInputIgnored() || !Camera ||
 				FVector::DotProduct(Camera->GetActorForwardVector(), (Here + FVector(0,0,56) - Camera->GetActorLocation()).GetSafeNormal()) < .92)
 				return Finish(TEXT("nearby E did not frame Alice and open the chat"));
+			if (bLiveChat) return CheckChat(World, Alice);
 			FScreenshotRequest::RequestScreenshot(TEXT("ChatNearAlice"), true, false);
 			Step = EStep::Resume;
 			return true;
@@ -166,6 +256,7 @@ struct FRun
 			if (PC->GetViewTarget() != Player || PC->IsMoveInputIgnored() || PC->IsLookInputIgnored())
 				return Finish(TEXT("chat did not restore camera and controls"));
 			UE_LOG(LogAesirWarden, Display, TEXT("BRIDGE_CHAT_PASS: near=1 camera=1 controls=1"));
+			if (bLiveChat) return Finish();
 			if (!StartFall(*Player)) return Finish(TEXT("no clear fall beside bridge"));
 			Step = EStep::Fall;
 			return true;
@@ -179,8 +270,17 @@ struct FRun
 		if (Age < 1.95 || FMath::Abs(Offset.Size2D()-300.) > 70. || FMath::Abs(Offset.Z) > 180. ||
 			FVector::DotProduct(Player->GetActorForwardVector(), Offset.GetSafeNormal2D()) > -.5)
 			return Finish(TEXT("unexpected catch-up timing or landing"));
-		if (FParse::Param(FCommandLine::Get(), TEXT("AesirChatProbe")))
+		if (bLiveChat || FParse::Param(FCommandLine::Get(), TEXT("AesirChatProbe")))
 		{
+			if (FParse::Param(FCommandLine::Get(), TEXT("AesirCaptionProbe")))
+			{
+				auto* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
+				if (!Feedback) return Finish(TEXT("speech event source missing"));
+				Feedback->OnAliceSpeech.Broadcast(NSLOCTEXT("AesirRoute", "AliceBridge", "穿过洞口就是石桥，我跟着你。"), 2.f);
+				TalkAt = Age;
+				Step = EStep::Caption;
+				return true;
+			}
 			TalkAt = Age;
 			PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::E, IE_Pressed, 1.f));
 			Step = EStep::Talk;

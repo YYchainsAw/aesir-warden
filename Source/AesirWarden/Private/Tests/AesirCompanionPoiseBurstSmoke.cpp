@@ -10,7 +10,6 @@
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Combat/AesirPoiseComponent.h"
 #include "Components/CapsuleComponent.h"
-#include "Components/TextBlock.h"
 #include "Containers/Ticker.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -22,6 +21,7 @@
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformTime.h"
 #include "InputKeyEventArgs.h"
+#include "Internationalization/TextKey.h"
 #include "Services/Companion/CompanionCombatSubsystem.h"
 #include "Services/Companion/CompanionRecoverySubsystem.h"
 #include "Tests/AesirCompanionSmokeHelpers.h"
@@ -119,14 +119,16 @@ private:
 			{&Fighter, &Target, &OtherFighter}, Location) && Fighter.TeleportTo(Location, (Origin - Location).Rotation());
 	}
 
-	bool ShowsPoiseBurst(const FText& Status, const FKey& Key) const
+	bool HasCleanBossHUD(bool bOrderPending) const
 	{
 		TArray<UUserWidget*> Widgets;
 		UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World.Get(), Widgets, UAesirCombatHUDWidget::StaticClass(), true);
-		if (Widgets.Num() != 1 || !Widgets[0]->IsInViewport()) { return false; }
-		const UTextBlock* Label = Cast<UTextBlock>(Widgets[0]->GetWidgetFromName(TEXT("Txt_AlicePoiseBurst")));
-		return Label && Label->IsVisible() && Label->GetText().ToString().Contains(Key.GetDisplayName().ToString()) &&
-			Label->GetText().ToString().Contains(Status.ToString());
+		const auto* HUD = Widgets.Num() == 1 ? Cast<UAesirCombatHUDWidget>(Widgets[0]) : nullptr;
+		if (!HUD || !HUD->IsInViewport() || !HUD->IsVisible() || HUD->GetDisplayedBoss() != Boss.Get()) { return false; }
+		const UWidget* Panel = HUD->GetWidgetFromName(TEXT("AliceCombatPanel"));
+		const UWidget* Label = HUD->GetWidgetFromName(TEXT("Txt_AlicePoiseBurst"));
+		const UWidget* Icon = HUD->GetWidgetFromName(TEXT("Img_AliceOrder"));
+		return Icon && Icon->IsVisible() == bOrderPending && (!Panel || !Panel->IsVisible()) && (!Label || !Label->IsVisible());
 	}
 
 	bool HasNoHit() const
@@ -266,9 +268,9 @@ private:
 		case EStage::WaitBeforeBreak:
 			if (!HasNoHit()) { return Finish(TEXT("Alice acted before Boss poise broke.")); }
 			if (Elapsed < 0.7) { return true; }
-			if (!ShowsPoiseBurst(ArmedStatus, Controller->GetCompanionPoiseBurstKey()))
+			if (!HasCleanBossHUD(true))
 			{
-				return Elapsed < 4.0 ? true : Finish(TEXT("The HUD did not display the armed command."));
+				return Elapsed < 4.0 ? true : Finish(TEXT("Expected the standby icon without a persistent V command label."));
 			}
 			Combat->TogglePoiseBurst();
 			if (Combat->GetPoiseBurstStatus().EqualTo(ArmedStatus) || !Poise->ApplyPoiseDamage(Poise->GetCurrentPoise()))
@@ -284,6 +286,7 @@ private:
 			{
 				return Elapsed < 8.0 ? true : Finish(TEXT("Boss did not naturally recover poise."));
 			}
+			if (!HasCleanBossHUD(false)) return Finish(TEXT("Cancelled order left a stale standby icon."));
 			Combat->TogglePoiseBurst();
 			if (!Combat->GetPoiseBurstStatus().EqualTo(ArmedStatus) || !Poise->ApplyPoiseDamage(Poise->GetCurrentPoise()))
 			{
@@ -303,7 +306,8 @@ private:
 			ResourceSpent = ResourceBefore - Executor->GetResourcePercent();
 			if (Accepted != 1 || !FMath::IsNearlyEqual(Damage, 35.0f, 0.5f) ||
 				!FMath::IsNearlyEqual(ResourceSpent, 20.0f, 0.5f) ||
-				!Combat->GetPoiseBurstStatus().ToString().Contains(TEXT("已命中")))
+				FTextInspector::GetTextId(Combat->GetPoiseBurstStatus()) !=
+					FTextId(FTextKey(TEXT("AesirCompanionCombat")), FTextKey(TEXT("BurstHit"))))
 			{
 				return Finish(TEXT("Expected one local blast with 35 damage and 20 resource spent."));
 			}
@@ -324,6 +328,7 @@ private:
 				return Finish(TEXT("A later break re-used the consumed local command."));
 			}
 			if (Elapsed < 1.0 || StageStartedAt == Now) { return true; }
+			if (!HasCleanBossHUD(false)) return Finish(TEXT("Consumed order left a stale standby icon."));
 			Director->EndBossCombat(true);
 			SetStage(EStage::Cleanup);
 			return true;

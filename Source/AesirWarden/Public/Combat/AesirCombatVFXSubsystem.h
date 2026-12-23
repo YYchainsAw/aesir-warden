@@ -27,7 +27,7 @@ public:
 
 	void SpawnBossPhaseShift(AActor* Boss);
 	void SpawnBossReveal(AActor* Boss, const FVector& Tip);
-	void StartBossWarning(AActor* Attacker, bool bUnblockable);
+	void StartBossWarning(AActor* Attacker, UMeshComponent* Weapon, FName Base, FName Tip, bool bArea, bool bUnblockable);
 	void StopBossWarning(AActor* Attacker);
 	void SpawnPoiseBreak(AActor* Actor, const FVector& Location);
 	void SpawnAliceWarmup(AActor* Alice);
@@ -61,13 +61,11 @@ protected:
 private:
 	enum class EEffect : uint8
 	{
-		Warning,
 		PoiseBreak,
 		AliceWarmup,
 		TeamMark,
 		AliceArrow,
 		AliceExplosion,
-		BossAreaRelease,
 		MetalImpact,
 		PlayerSwing
 	};
@@ -88,7 +86,7 @@ private:
 
 	struct FVisual
 	{
-		EEffect Kind = EEffect::Warning;
+		EEffect Kind = EEffect::PoiseBreak;
 		TWeakObjectPtr<AActor> Actor;
 		TWeakObjectPtr<USkeletalMeshComponent> HandMesh;
 		TWeakObjectPtr<UInstancedStaticMeshComponent> Mesh;
@@ -97,7 +95,6 @@ private:
 		FName HandSocket;
 		float Lifetime = 0.0f;
 		float Age = 0.0f;
-		bool bUnblockable = false;
 		bool bHeavySwing = false;
 		TArray<FFragment> Fragments;
 		TArray<FTransform> Pieces;
@@ -124,7 +121,7 @@ private:
 	void RemoveVisual(int32 Index);
 	void StopOwnedVisual(EEffect Kind, const AActor* Owner);
 	static void DrawRing(TArray<FTransform>& Pieces, int32 Count, float Radius, float Thickness, float Height,
-		float AngleOffset, bool bSegmented, float VerticalOffset = 0.0f);
+		float AngleOffset, float VerticalOffset = 0.0f);
 	static void InitFragments(FVisual& Visual, int32 Count, double Speed, double Size);
 	static void DrawFragments(FVisual& Visual, int32 Offset, float Fade, float Gravity);
 	static FVector GroundMarkPosition(const AActor& Actor);
@@ -138,9 +135,6 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraSystem> DirtImpactSystem;
-
-	UPROPERTY(Transient)
-	TObjectPtr<UNiagaraSystem> LightningSystem;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraSystem> MetalImpactSystem;
@@ -178,6 +172,19 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UNiagaraSystem> IceImpact;
 
+	UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> Boundary;
+	UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> SwordStorm;
+	UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> StormAura;
+	UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> SwordFrost;
+	UPROPERTY(Transient) TObjectPtr<UNiagaraSystem> GroundDust;
+
+	TWeakObjectPtr<AActor> WarningOwner;
+	TWeakObjectPtr<UNiagaraComponent> WarningRing;
+	TWeakObjectPtr<UNiagaraComponent> WarningBlade;
+	float WarningTime = 0.f;
+	void FrostBurst(const FVector& Location, float Scale, bool bMajor);
+	void StormBurst(const FVector& Location, float Scale);
+	void SpawnStormArc(const FVector& From, const FVector& To, float Lifetime, const TCHAR* Event);
 	TWeakObjectPtr<AActor> VisualHost;
 	TArray<FTrackedNiagara> TrackedNiagara;
 	TArray<FVisual> Visuals;

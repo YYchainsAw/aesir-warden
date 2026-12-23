@@ -195,13 +195,21 @@ void UAesirEncounterAudioSubsystem::PlayGuardContact(const FVector& Location, bo
 	PlaySpatialCue(bBroken ? BreakCue : GuardCue, Location, bBroken ? 0.53f : 0.32f, bBroken ? 1.23f : 0.72f);
 }
 
+void UAesirEncounterAudioSubsystem::PlayCounterHit(const FVector& Location)
+{
+	if (!CanPlayInWorld()) return;
+	// A low blade impact with a short, brighter metallic tail.
+	PlaySpatialCue(HeavyHitCue, Location, 0.57f, 0.94f);
+	PlaySpatialCue(GuardCue, Location, 0.23f, 1.34f);
+}
+
 void UAesirEncounterAudioSubsystem::PlayPerfectGuard(const FVector& Location)
 {
 	if (!CanPlayInWorld()) { return; }
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (Now - LastPerfectGuardAt < CueDebounceSeconds) { return; }
 	LastPerfectGuardAt = Now;
-	PlaySpatialCue(GuardCue, Location, 0.56f);
+	PlaySpatialCue(GuardCue, Location, 0.64f, 1.12f);
 }
 
 void UAesirEncounterAudioSubsystem::PlayPoiseBreak(const FVector& Location)
@@ -210,7 +218,7 @@ void UAesirEncounterAudioSubsystem::PlayPoiseBreak(const FVector& Location)
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (Now - LastPoiseBreakAt < CueDebounceSeconds) { return; }
 	LastPoiseBreakAt = Now;
-	PlaySpatialCue(BreakCue, Location, 0.65f);
+	PlaySpatialCue(BreakCue, Location, 0.69f, 0.88f);
 }
 
 void UAesirEncounterAudioSubsystem::PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch, float StartTime)

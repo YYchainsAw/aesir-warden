@@ -1,6 +1,6 @@
 {
 	"FileVersion": 3,
-	"EngineAssociation": "{742D7591-484D-6573-1ED6-D4A19528A586}",
+	"EngineAssociation": "5.9",
 	"Category": "",
 	"Description": "",
 	"Modules": [
@@ -69,6 +69,22 @@
 		},
 		{
 			"Name": "WaterExtras",
+			"Enabled": true
+		},
+		{
+			"Name": "AnimGenOffline",
+			"Enabled": true
+		},
+		{
+			"Name": "Kimodo",
+			"Enabled": true
+		},
+		{
+			"Name": "PythonMLPackages",
+			"Enabled": true
+		},
+		{
+			"Name": "MovieSceneAnimMixer",
 			"Enabled": true
 		}
 	]

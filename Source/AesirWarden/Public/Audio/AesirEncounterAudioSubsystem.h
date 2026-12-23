@@ -25,6 +25,7 @@ public:
 	void PlayPlayerSwing(const FVector& Location, bool bHeavy);
 	void PlayPlayerHit(const FVector& Location, bool bHeavy);
 	void PlayGuardContact(const FVector& Location, bool bBroken);
+	void PlayCounterHit(const FVector& Location);
 	void PlayPerfectGuard(const FVector& Location);
 	void PlayPoiseBreak(const FVector& Location);
 	void PlayMatchResult(EAesirMatchResult Result);

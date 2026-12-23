@@ -64,6 +64,7 @@ public:
 	void EndLocalBossEncounter();
 	void TogglePoiseBurst();
 	bool CanShowPoiseBurst() const;
+	bool IsPoiseBurstPending() const { return (bPoiseBurstArmed || !PoiseBurstDirectiveId.IsEmpty()) && CanShowPoiseBurst(); }
 	FText GetPoiseBurstStatus() const;
 	float AutonomousArrowScale(double Now) const;
 	bool YieldToPlayerExecution(AActor* Target);
@@ -193,7 +194,6 @@ private:
 	TWeakObjectPtr<UAnimInstance> RescueAnim;
 	TWeakObjectPtr<UAnimMontage> RescueShot;
 	int32 RescueInstance = INDEX_NONE;
-	double NextTacticalLineAt = 0.;
 	double PlayerPressureUntil = -1.;
 	double ExecutionHoldUntil = -1.;
 	double RecentArrowUntil = -1.;

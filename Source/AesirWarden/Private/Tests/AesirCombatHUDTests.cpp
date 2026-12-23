@@ -17,6 +17,7 @@
 #include "Components/Border.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
+#include "Components/Image.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
 #include "Engine/Engine.h"
@@ -30,6 +31,7 @@
 #include "GameplayEffect.h"
 #include "Slate/SceneViewport.h"
 #include "UI/AesirCombatHUDWidget.h"
+#include "Services/Companion/CompanionChatSubsystem.h"
 #include "UI/SAesirSkillGuide.h"
 #include "UObject/UnrealType.h"
 #include "Widgets/SViewport.h"
@@ -185,7 +187,7 @@ private:
 	AAesirEnemyCharacter* Boss = nullptr;
 	AAesirPlayerCharacter* PreviousPlayer = nullptr;
 	float InitialCooldownRatio = 0.0f;
-	FText InitialOpening;
+	FLinearColor NormalPoise;
 	int32 Frames = 0;
 	int32 Stage = 0;
 };
@@ -229,6 +231,7 @@ bool FExerciseHUD::Update()
 	{
 		if (Stage == 0)
 		{
+			Test->TestFalse(TEXT("Full health needs no digits"), HealthText->IsVisible());
 			Test->TestTrue(TEXT("Initial native health appears full"), FMath::IsNearlyEqual(Health->GetPercent(), 1.0f));
 			Test->TestTrue(TEXT("Guard pressure starts empty rather than pretending to be stamina"), FMath::IsNearlyZero(Guard->GetPercent()));
 			Test->TestFalse(TEXT("An unconfigured ability panel adds no placeholder skills"), Abilities->IsVisible());
@@ -237,26 +240,27 @@ bool FExerciseHUD::Update()
 			Test->TestTrue(TEXT("Damage initially leaves a delayed health trail"), Trail->GetPercent() >= Health->GetPercent());
 			ASC->SetNumericAttributeBase(UAesirAttributeSet::GetMaxHealthAttribute(), 200.0f);
 			Test->TestTrue(TEXT("Changing maximum health refreshes the ratio"), FMath::IsNearlyEqual(Health->GetPercent(), 0.3f));
+			Test->TestTrue(TEXT("Critical health reveals the exact amount"), HealthText->IsVisible());
 			Test->TestTrue(TEXT("Current health remains readable after the maximum changes"), HealthText->GetText().ToString().Contains(TEXT("60")));
 			Test->TestTrue(TEXT("Maximum health remains readable"), HealthText->GetText().ToString().Contains(TEXT("200")));
 			ASC->SetNumericAttributeBase(UAesirPlayerAttributeSet::GetGuardPressureAttribute(), 65.0f);
 			Test->TestTrue(TEXT("Guard pressure fills upward as pressure accumulates"), FMath::IsNearlyEqual(Guard->GetPercent(), 0.65f));
 			ASC->SetNumericAttributeBase(UAesirPlayerAttributeSet::GetMaxGuardPressureAttribute(), 200.0f);
 			Test->TestTrue(TEXT("Maximum guard pressure changes update its denominator"), FMath::IsNearlyEqual(Guard->GetPercent(), 0.325f));
-			const FText NormalGuardLabel = GuardText->GetText();
+			Test->TestFalse(TEXT("Guard instructions stay off the HUD"), GuardText->IsVisible());
 			const FLinearColor NormalGuardColor = Guard->GetFillColorAndOpacity();
 			ASC->SetNumericAttributeBase(UAesirPlayerAttributeSet::GetGuardPressureAttribute(), 180.0f);
-			Test->TestFalse(TEXT("High guard pressure changes the warning label"), GuardText->GetText().EqualTo(NormalGuardLabel));
+			Test->TestFalse(TEXT("High pressure stays icon-only"), GuardText->IsVisible());
 			Test->TestFalse(TEXT("High guard pressure adds a visible color warning"), Guard->GetFillColorAndOpacity().Equals(NormalGuardColor));
 			ASC->SetNumericAttributeBase(UAesirPlayerAttributeSet::GetGuardPressureAttribute(), 65.0f);
-			Test->TestTrue(TEXT("Recovering guard pressure restores its normal label and color"),
-				GuardText->GetText().EqualTo(NormalGuardLabel) && Guard->GetFillColorAndOpacity().Equals(NormalGuardColor));
+			Test->TestTrue(TEXT("Recovering guard pressure restores its normal color without a label"),
+				!GuardText->IsVisible() && Guard->GetFillColorAndOpacity().Equals(NormalGuardColor));
 			ASC->AddLooseGameplayTag(FGameplayTag::RequestGameplayTag(TEXT("state.guard_broken")));
 			Stage = 1;
 			return false;
 		}
 		Test->TestTrue(TEXT("Guard-broken state changes the displayed bar color"), Guard->GetFillColorAndOpacity().Equals(HUD->BrokenGuardColor));
-		Test->TestFalse(TEXT("Guard-broken state has a readable label"), GuardText->GetText().IsEmpty());
+		Test->TestTrue(TEXT("Broken guard fills the shield track without a label"), !GuardText->IsVisible() && Guard->GetPercent() == 1.f);
 		ASC->RemoveLooseGameplayTag(FGameplayTag::RequestGameplayTag(TEXT("state.guard_broken")));
 		return true;
 	}
@@ -298,36 +302,50 @@ bool FExerciseHUD::Update()
 	if (Mode == TEXT("MessageStrip"))
 	{
 		auto* Strip = Widget<UBorder>(HUD, TEXT("HUDMessageStrip"));
-		auto* Discovery = Widget<UTextBlock>(HUD, TEXT("Txt_AliceDiscovery"));
+		auto* Line = Widget<UTextBlock>(HUD, TEXT("Txt_AliceLine"));
+		auto* Dialogue = HUD->GetWidgetFromName(TEXT("AliceDialogue"));
 		auto* Callout = Widget<UTextBlock>(HUD, TEXT("Txt_CombatCallout"));
 		auto* Feedback = Fixture->World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
-		if (!Test->TestTrue(TEXT("Migrated HUD exposes the shared message surface"),
-			Strip && Discovery && Callout && Feedback)) return true;
+		if (!Test->TestTrue(TEXT("HUD exposes separate speech and gameplay surfaces"),
+			Strip && Dialogue && Line && Callout && Feedback)) return true;
 		if (Stage == 1)
 		{
 			HUD->AddToViewport();
 			HUD->RefreshHUDSources();
 			Test->TestTrue(TEXT("Reattachment reuses the same surface without stale feedback"),
-				HUD->GetWidgetFromName(TEXT("HUDMessageStrip")) == Strip && !Strip->IsVisible() && !Callout->IsVisible());
+				HUD->GetWidgetFromName(TEXT("HUDMessageStrip")) == Strip && !Strip->IsVisible() && !Callout->IsVisible() && !Dialogue->IsVisible());
 			return true;
 		}
 		const auto* StripSlot = Cast<UCanvasPanelSlot>(Strip->Slot);
-		Test->TestTrue(TEXT("Feedback and exploration share one centered lane with bounded line length"),
+		Test->TestTrue(TEXT("Gameplay feedback stays centered without the old discovery strip"),
 			StripSlot && StripSlot->GetAutoSize() && StripSlot->GetAlignment().X == 0.5 &&
-			Discovery->GetParent() && Discovery->GetParent() == Callout->GetParent() &&
-			Discovery->GetWrapTextAt() > 0.f && Discovery->GetWrapTextAt() <= 820.f &&
-			Callout->GetWrapTextAt() == Discovery->GetWrapTextAt());
-		Test->TestFalse(TEXT("An idle HUD has no empty message panel"), Strip->IsVisible());
+			!HUD->GetWidgetFromName(TEXT("Txt_AliceDiscovery")) && Line->GetParent() == Dialogue);
+		Test->TestFalse(TEXT("An idle HUD has no empty message panel"), Strip->IsVisible() || Dialogue->IsVisible());
 		Feedback->OnCombatCallout.Broadcast(FText::GetEmpty(), FLinearColor::White, 1.f);
-		Test->TestFalse(TEXT("Empty events cannot display an empty frame"), Strip->IsVisible());
-		Discovery->SetVisibility(ESlateVisibility::HitTestInvisible);
+		Feedback->OnAliceSpeech.Broadcast(FText::GetEmpty(), 2.f);
+		Test->TestFalse(TEXT("Empty events cannot display an empty frame"), Strip->IsVisible() || Dialogue->IsVisible());
+		auto* Chat = HUD->GetGameInstance()->GetSubsystem<UCompanionChatSubsystem>();
+		if (!Test->TestNotNull(TEXT("Late reply source"), Chat)) return true;
+		const FString Page(TEXT("穿过石桥再往前走一段，拱门下的灯火就能看清了。"));
+		FCompanionChatReply Reply;
+		Reply.CompanionId = TEXT("companion.alice");
+		Reply.ReplyText = Page + Page;
+		Chat->OnReplyReceived.Broadcast(Reply);
+		Test->TestEqual(TEXT("Complete sentence takes priority over a later comma"), Line->GetText().ToString(), Page);
+		Test->TestTrue(TEXT("A late reply starts transparent"), Dialogue->IsVisible() && Dialogue->GetRenderOpacity() == 0.f);
+		const FText Speech = FText::FromString(TEXT("我拦住他了，快退！"));
+		Feedback->OnAliceSpeech.Broadcast(Speech, 2.f);
+		Test->TestTrue(TEXT("Speech goes only to the dialogue panel"),
+			Dialogue->IsVisible() && Line->GetText().EqualTo(Speech) && !Strip->IsVisible());
 		Strip->SetRenderOpacity(.2f);
-		const FText Message = FText::FromString(TEXT("精准格挡"));
+		Feedback->OnCombatReaction.Broadcast(1.f);
+		Test->TestFalse(TEXT("Combat reactions never occupy the route strip"), Strip->IsVisible());
+		const FText Message = FText::FromString(TEXT("先完成前方的战斗教学"));
 		Feedback->OnCombatCallout.Broadcast(Message, FLinearColor::White, 1.f);
 		HUD->RefreshHUDSources();
-		Test->TestTrue(TEXT("New combat feedback interrupts exploration without inheriting a fade"),
+		Test->TestTrue(TEXT("System feedback does not overwrite speech or inherit a fade"),
 			Strip->GetVisibility() == ESlateVisibility::HitTestInvisible && Strip->GetRenderOpacity() == 1.f &&
-			!Discovery->IsVisible() && Callout->IsVisible() && Callout->GetText().EqualTo(Message));
+			Dialogue->IsVisible() && Line->GetText().EqualTo(Speech) && Callout->IsVisible() && Callout->GetText().EqualTo(Message));
 		HUD->RemoveFromParent();
 		Stage = 1;
 		return false;
@@ -342,71 +360,73 @@ bool FExerciseHUD::Update()
 		}
 		auto* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
 		auto* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
-		auto* Prompt = Widget<UTextBlock>(HUD, TEXT("Txt_BossTelegraph"));
-		auto* Callout = Widget<UTextBlock>(HUD, TEXT("Txt_CombatCallout"));
+		auto* Bar = Widget<UProgressBar>(HUD, TEXT("PB_BossPoise"));
+		auto* Lightning = Widget<UImage>(HUD, TEXT("Img_Dodge"));
+		auto* Strip = HUD->GetWidgetFromName(TEXT("HUDMessageStrip"));
 		auto* Feedback = Fixture->World->GetSubsystem<UAesirCombatFeedbackSubsystem>();
-		if (!Test->TestTrue(TEXT("The actual combat HUD exposes both feedback channels"),
-			Combat && Poise && Prompt && Feedback && Callout)) return true;
-
+		if (!Test->TestTrue(TEXT("Live boss exposes icon and poise track"),
+			Combat && Poise && Bar && Lightning && Feedback && Strip)) return true;
 		if (Stage == 0)
 		{
+			NormalPoise = Bar->GetFillColorAndOpacity();
 			Test->TestTrue(TEXT("Opening is accepted"), Poise->OpenCounterWindow(1.55f));
 			HUD->RefreshHUDSources();
-			InitialOpening = Prompt->GetText();
-			Test->TestTrue(TEXT("Reaction countdown uses the warning row without replacing the name"),
-				Prompt->IsVisible() && InitialOpening.ToString().Contains(TEXT("削韧")) &&
-				InitialOpening.ToString().Contains(TEXT("秒")) && BossName->GetText().ToString() == TEXT("Warden"));
+			Test->TestTrue(TEXT("An opening highlights poise without changing the boss name"),
+				!Bar->GetFillColorAndOpacity().Equals(NormalPoise) &&
+				Bar->GetRenderTransform().Scale.Y > 1.f && BossName->GetText().ToString() == TEXT("Warden"));
 			Stage = 1;
 			return false;
 		}
 		if (Stage == 1)
 		{
-			HUD->RefreshHUDSources();
-			Test->TestTrue(TEXT("Countdown advances with the world clock"),
-				Poise->GetCounterWindowRemaining() < 1.55f && !InitialOpening.EqualTo(Prompt->GetText()));
 			Combat->OnAttackTelegraphStarted.Broadcast(EAesirAttackType::UnblockableArea, EAesirGuardInteraction::Unblockable);
 			HUD->RefreshHUDSources();
 			Test->TestTrue(TEXT("An incoming strike preempts a still-open counter bonus"),
-				Prompt->IsVisible() && Prompt->GetText().ToString().Contains(TEXT("不可格挡")));
+				Lightning->IsVisible() && Bar->GetFillColorAndOpacity().Equals(NormalPoise));
 			Combat->OnAttackTelegraphEnded.Broadcast();
 			Boss->GetAbilitySystemComponent()->AddLooseGameplayTag(AesirGameplayTags::State_Blocking);
 			HUD->RefreshHUDSources();
-			Test->TestFalse(TEXT("No attack invitation while the boss guards"), Prompt->IsVisible());
+			Test->TestTrue(TEXT("No invitation while guarding"), !Lightning->IsVisible() && Bar->GetFillColorAndOpacity().Equals(NormalPoise));
 			Boss->GetAbilitySystemComponent()->RemoveLooseGameplayTag(AesirGameplayTags::State_Blocking);
 			HUD->RefreshHUDSources();
-			Test->TestTrue(TEXT("Remaining bonus is shown when unguarded"), Prompt->IsVisible());
+			Test->TestFalse(TEXT("Remaining bonus is shown when unguarded"), Bar->GetFillColorAndOpacity().Equals(NormalPoise));
 			Poise->ApplyPoiseDamage(10.f);
 			HUD->RefreshHUDSources();
-			Test->TestTrue(TEXT("A confirmed hit removes the bonus and countdown"),
-				!Prompt->IsVisible() && Poise->GetCounterWindowRemaining() == 0.f);
-			Feedback->OnCombatCallout.Broadcast(FText::FromString(TEXT("Guard")), FLinearColor::White, 1.f);
-			Feedback->OnCombatCallout.Broadcast(NSLOCTEXT("AesirCombatFeedback", "ExecutionReady", "重击命中 · 处决首领"),
-				FLinearColor::White, 1.f);
-			Test->TestTrue(TEXT("Execution notification never overwrites central guard feedback"),
-				Callout->IsVisible() && Callout->GetText().ToString() == TEXT("Guard"));
-			Poise->OpenCounterWindow(0.05f);
+			Test->TestTrue(TEXT("A confirmed hit consumes the highlight"),
+				Bar->GetFillColorAndOpacity().Equals(NormalPoise) && Poise->GetCounterWindowRemaining() == 0.f);
+			Feedback->OnCombatCallout.Broadcast(FText::FromString(TEXT("Obsolete instruction")), FLinearColor::White, 1.f);
+			Test->TestFalse(TEXT("No text strip during a fight"), Strip->IsVisible());
+			Poise->OpenCounterWindow(.05f);
 			HUD->RefreshHUDSources();
-			Test->TestTrue(TEXT("Short windows are visible before expiry"), Prompt->IsVisible());
+			Test->TestFalse(TEXT("Short windows are visible before expiry"), Bar->GetFillColorAndOpacity().Equals(NormalPoise));
 			Stage = 2;
 			return false;
 		}
 		HUD->RefreshHUDSources();
-		Test->TestTrue(TEXT("Unspent window expires cleanly"), !Prompt->IsVisible() && !Poise->IsCounterWindowOpen());
+		Test->TestTrue(TEXT("Unspent window expires cleanly"), Bar->GetFillColorAndOpacity().Equals(NormalPoise) &&
+			Bar->GetRenderTransform().Scale.Y == 1.f && !Poise->IsCounterWindowOpen());
 		return true;
 	}
 	if (Mode == TEXT("BossTarget"))
 	{
 		auto* PoiseBar = Widget<UProgressBar>(HUD, TEXT("PB_BossPoise"));
-		auto* PoiseState = Widget<UTextBlock>(HUD, TEXT("Txt_BossPoiseState"));
-		if (!Test->TestNotNull(TEXT("The existing HUD gains a Boss poise bar"), PoiseBar) ||
-			!Test->TestNotNull(TEXT("The Boss poise bar has a readable state"), PoiseState))
+		auto* Parry = Widget<UImage>(HUD, TEXT("Img_Parry"));
+		auto* Dodge = Widget<UImage>(HUD, TEXT("Img_Dodge"));
+		Test->TestNull(TEXT("No premature execute cue"), HUD->GetWidgetFromName(TEXT("Img_Execute")));
+		auto* Order = Widget<UImage>(HUD, TEXT("Img_AliceOrder"));
+		if (!Test->TestTrue(TEXT("Poise track and action icons have real brushes"), PoiseBar &&
+			Parry && Parry->GetBrush().GetResourceObject() && Dodge && Dodge->GetBrush().GetResourceObject() &&
+			Order && Order->GetBrush().GetResourceObject())) return true;
+		for (const TCHAR* Name : {TEXT("Txt_BossPoiseState"), TEXT("Txt_BossTelegraph"), TEXT("BossTelegraphPanel"),
+			TEXT("AliceCombatPanel"), TEXT("Txt_AliceBurstState"), TEXT("Txt_AlicePoiseBurst"), TEXT("Txt_AliceResource")})
 		{
-			return true;
+			const auto* Legacy = HUD->GetWidgetFromName(Name);
+			Test->TestTrue(Name, !Legacy || !Legacy->IsVisible());
 		}
 		if (Stage == 0)
 		{
 			Test->TestFalse(TEXT("There is no boss panel without a real boss target"), BossPanel->IsVisible());
-			Test->TestFalse(TEXT("Poise starts hidden without a target"), PoiseBar->IsVisible() || PoiseState->IsVisible());
+			Test->TestFalse(TEXT("Poise starts hidden without a target"), PoiseBar->IsVisible());
 			Boss = Fixture->CreateBoss();
 			if (!Test->TestNotNull(TEXT("A real enemy with its own GAS health is available"), Boss))
 			{
@@ -420,36 +440,21 @@ bool FExerciseHUD::Update()
 			Test->TestTrue(TEXT("The boss health bar follows actual enemy health"), FMath::IsNearlyEqual(BossHealth->GetPercent(), 0.5f));
 			UAesirCombatComponent* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
 			UAesirPoiseComponent* Poise = Boss->FindComponentByClass<UAesirPoiseComponent>();
-			UWidget* TelegraphPanel = HUD->GetWidgetFromName(TEXT("BossTelegraphPanel"));
-			UTextBlock* Telegraph = Widget<UTextBlock>(HUD, TEXT("Txt_BossTelegraph"));
 			if (!Test->TestNotNull(TEXT("The boss has its native combat event source"), Combat) ||
-				!Test->TestNotNull(TEXT("The boss has a real poise component"), Poise) ||
-				!Test->TestNotNull(TEXT("The HUD has a boss warning panel"), TelegraphPanel) ||
-				!Test->TestNotNull(TEXT("The HUD has readable boss warning text"), Telegraph))
-			{
-				return true;
-			}
+				!Test->TestNotNull(TEXT("The boss has a real poise component"), Poise)) return true;
 			const auto* HealthFrame = HUD->GetWidgetFromName(TEXT("BossHealthFrame"));
 			const auto* Divider = HUD->GetWidgetFromName(TEXT("Img_BossDivider"));
 			const auto* HealthSlot = HealthFrame ? Cast<UCanvasPanelSlot>(HealthFrame->Slot) : nullptr;
 			const auto* PanelSlot = Cast<UCanvasPanelSlot>(BossPanel->Slot);
 			const auto* BarSlot = Cast<UCanvasPanelSlot>(PoiseBar->Slot);
-			const auto* LabelSlot = Cast<UCanvasPanelSlot>(PoiseState->Slot);
-			const auto* WarningSlot = Cast<UCanvasPanelSlot>(TelegraphPanel->Slot);
-			if (!Test->TestTrue(TEXT("Boss readouts have measurable canvas slots"),
-				HealthSlot && PanelSlot && BarSlot && LabelSlot && WarningSlot)) { return true; }
+			if (!Test->TestTrue(TEXT("Boss readouts have measurable canvas slots"), HealthSlot && PanelSlot && BarSlot)) return true;
 			const double HealthBottom = HealthSlot->GetPosition().Y + HealthSlot->GetSize().Y;
-			Test->TestTrue(TEXT("Poise fits beneath health and leaves the attack warning clear"),
-				HealthBottom < LabelSlot->GetPosition().Y && HealthBottom < BarSlot->GetPosition().Y &&
-				LabelSlot->GetPosition().X + LabelSlot->GetSize().X < BarSlot->GetPosition().X &&
-				BarSlot->GetPosition().X + BarSlot->GetSize().X <= PanelSlot->GetSize().X &&
-				BarSlot->GetPosition().Y + BarSlot->GetSize().Y <= PanelSlot->GetSize().Y &&
-				LabelSlot->GetPosition().Y + LabelSlot->GetSize().Y <= PanelSlot->GetSize().Y &&
-				PanelSlot->GetPosition().Y + PanelSlot->GetSize().Y < WarningSlot->GetPosition().Y);
+			Test->TestTrue(TEXT("Poise is centered below health, within the boss frame"),
+				HealthBottom < BarSlot->GetPosition().Y && BarSlot->GetPosition().Y + BarSlot->GetSize().Y <= PanelSlot->GetSize().Y &&
+				FMath::IsNearlyEqual(BarSlot->GetPosition().X + BarSlot->GetSize().X * .5,
+					HealthSlot->GetPosition().X + HealthSlot->GetSize().X * .5));
 			Test->TestTrue(TEXT("Live poise replaces the decorative divider"),
-				PoiseBar->IsVisible() && PoiseState->IsVisible() && (!Divider || !Divider->IsVisible()) &&
-				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) && !PoiseState->GetText().IsEmpty());
-			const FText NormalState = PoiseState->GetText();
+				PoiseBar->IsVisible() && (!Divider || !Divider->IsVisible()) && FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.f));
 			const FSlateColor NormalTrack = PoiseBar->GetWidgetStyle().BackgroundImage.TintColor;
 			Poise->ApplyPoiseDamage(Poise->GetMaxPoise() * 0.25f);
 			HUD->RefreshHUDSources();
@@ -457,38 +462,24 @@ bool FExerciseHUD::Update()
 				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 0.75f) && FMath::IsNearlyEqual(BossHealth->GetPercent(), 0.5f));
 			Poise->ApplyPoiseDamage(Poise->GetMaxPoise());
 			HUD->RefreshHUDSources();
-			Test->TestTrue(TEXT("A poise break has a visible label and tinted empty track"),
+			Test->TestTrue(TEXT("A poise break has a tinted empty track"),
 				Poise->IsBroken() && FMath::IsNearlyZero(PoiseBar->GetPercent()) &&
-				PoiseState->GetText().ToString().Contains(TEXT("破韧")) &&
 				PoiseBar->GetWidgetStyle().BackgroundImage.TintColor != NormalTrack);
 			Poise->ResetPoise();
 			HUD->RefreshHUDSources();
 			Test->TestTrue(TEXT("Recovery clears both break indicators"),
-				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) && PoiseState->GetText().EqualTo(NormalState) &&
+				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) &&
 				PoiseBar->GetWidgetStyle().BackgroundImage.TintColor == NormalTrack);
-			Test->TestFalse(TEXT("An idle boss has no attack warning"), TelegraphPanel->IsVisible());
-			struct FTelegraphCase
+			Test->TestFalse(TEXT("Idle boss shows no cue or standby prompt"),
+				Parry->IsVisible() || Dodge->IsVisible() || Order->IsVisible());
+			for (auto Type : {EAesirAttackType::Light, EAesirAttackType::Heavy, EAesirAttackType::UnblockableArea})
 			{
-				EAesirAttackType AttackType;
-				const TCHAR* ExpectedWarning;
-			};
-			const FTelegraphCase TelegraphCases[] = {
-				{ EAesirAttackType::Light, TEXT("可格挡") },
-				{ EAesirAttackType::Heavy, TEXT("精准格挡或闪避") },
-				{ EAesirAttackType::UnblockableArea, TEXT("不可格挡") }
-			};
-			for (const FTelegraphCase& Case : TelegraphCases)
-			{
-				Combat->OnAttackTelegraphStarted.Broadcast(Case.AttackType, Combat->GetGuardInteractionForAttack(Case.AttackType));
-				const FString Warning = Telegraph->GetText().ToString();
-				Test->TestTrue(FString::Printf(TEXT("The boss warning is visible and readable for %s"), Case.ExpectedWarning),
-					TelegraphPanel->IsVisible() && Telegraph->IsVisible() && Warning.Contains(Case.ExpectedWarning));
-				if (Case.AttackType == EAesirAttackType::Light)
-				{
-					Test->TestFalse(TEXT("An ordinary blockable attack does not show the unblockable warning"), Warning.Contains(TEXT("不可格挡")));
-				}
+				Combat->OnAttackTelegraphStarted.Broadcast(Type, Combat->GetGuardInteractionForAttack(Type));
+				Test->TestTrue(TEXT("Only special attacks get a single actionable icon"),
+					Parry->IsVisible() == (Type == EAesirAttackType::Heavy) &&
+					Dodge->IsVisible() == (Type == EAesirAttackType::UnblockableArea));
 				Combat->OnAttackTelegraphEnded.Broadcast();
-				Test->TestEqual(TEXT("Ending the attack warning collapses its panel"), TelegraphPanel->GetVisibility(), ESlateVisibility::Collapsed);
+				Test->TestFalse(TEXT("End clears the icon"), Parry->IsVisible() || Dodge->IsVisible());
 			}
 			Combat->OnAttackTelegraphStarted.Broadcast(EAesirAttackType::Heavy, EAesirGuardInteraction::PerfectGuardRequired);
 			HUD->ClearBossTarget();
@@ -498,27 +489,27 @@ bool FExerciseHUD::Update()
 			Poise->ApplyPoiseDamage(Poise->GetMaxPoise());
 			HUD->RefreshHUDSources();
 			Test->TestTrue(TEXT("The old target cannot leave stale poise behind"),
-				!PoiseBar->IsVisible() && !PoiseState->IsVisible() && PoiseState->GetText().IsEmpty() &&
+				!PoiseBar->IsVisible() &&
 				FMath::IsNearlyZero(PoiseBar->GetPercent()));
 			Combat->OnAttackTelegraphStarted.Broadcast(EAesirAttackType::Heavy, EAesirGuardInteraction::PerfectGuardRequired);
-			Test->TestFalse(TEXT("Clearing a boss hides its warning and detaches it from later updates"), TelegraphPanel->IsVisible());
+			Test->TestFalse(TEXT("Clearing a boss hides its warning and detaches it from later updates"), Parry->IsVisible());
 			HUD->SetBossTarget(Boss, FText::FromString(TEXT("Test Warden")));
 			Boss->GetAbilitySystemComponent()->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 0.0f);
 			HUD->RefreshHUDSources();
 			Test->TestFalse(TEXT("A dead boss does not leave an active boss panel"), BossPanel->IsVisible());
-			Test->TestFalse(TEXT("Death hides the break state"), PoiseBar->IsVisible() || PoiseState->IsVisible());
+			Test->TestFalse(TEXT("Death hides the break state"), PoiseBar->IsVisible());
 			Boss->Destroy();
 			Boss = Fixture->CreateBoss();
 			HUD->SetBossTarget(Boss, FText::FromString(TEXT("Replacement Warden")));
-			Test->TestTrue(TEXT("A replacement target has its own full poise and normal label"),
-				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) && PoiseState->GetText().EqualTo(NormalState));
+			Test->TestTrue(TEXT("A replacement target has its own full poise and normal track"),
+				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) && PoiseBar->GetWidgetStyle().BackgroundImage.TintColor == NormalTrack);
 			Boss->Destroy();
 			Stage = 1;
 			return false;
 		}
 		Test->TestNull(TEXT("Automatic refresh drops a destroyed boss"), HUD->GetDisplayedBoss());
 		Test->TestFalse(TEXT("A destroyed boss does not leave a stale health bar"), BossPanel->IsVisible());
-		Test->TestFalse(TEXT("Destroying the boss clears its poise row"), PoiseBar->IsVisible() || PoiseState->IsVisible());
+		Test->TestFalse(TEXT("Destroying the boss clears its poise row"), PoiseBar->IsVisible());
 		return true;
 	}
 	if (Mode == TEXT("ConfiguredAbility"))

@@ -19,7 +19,12 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
+#include "Services/Companion/CompanionCombatSubsystem.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
+#include "UI/AesirCombatHUDWidget.h"
 #include "BrainComponent.h"
+#include "Combat/AesirCombatComponent.h"
+#include "AI/Boss/AesirBossActionComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Enemy/AesirFengMaoGuard.h"
@@ -38,6 +43,9 @@
 #include "Framework/Flow/AesirBossDropGate.h"
 #include "Framework/Flow/AesirBossArenaPlatform.h"
 #include "NiagaraComponent.h"
+#include "NiagaraSystem.h"
+#include "Components/PostProcessComponent.h"
+#include "UObject/UObjectIterator.h"
 #include "Framework/Flow/AesirBossReveal.h"
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirCampfireStart.h"
@@ -48,6 +56,7 @@
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformTime.h"
 #include "InputKeyEventArgs.h"
+#include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Navigation/PathFollowingComponent.h"
@@ -1167,17 +1176,136 @@ private:
 			auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 			auto* PC = Cast<AAesirCombatPrototypePlayerController>(World->GetFirstPlayerController());
 			const double Age = World->GetTimeSeconds() - FallStarted;
-			if (!Mode || !PC || Age > 9.) return Finish(TEXT("Lost unpaired victory sequence."));
+			if (!Mode || !PC || Age > (bVaultProbe ? 24. : 18.)) return Finish(TEXT("Lost unpaired victory sequence."));
 			if (!bQueuedDeath)
 			{
-				if (Age < 2.)
+				if (Age < (bVaultProbe ? 6. : 2.))
 				{
+					if (bVaultProbe && Age > .87 && !bVaultFramed)
+					{
+						bVaultFramed = true;
+						const FVector Here = Boss->GetActorLocation() + FVector(-165.,-430.,0.);
+						if (!Player->TeleportTo(Here, FRotator(0.,70.,0.))) return Finish(TEXT("Unable to frame strike."));
+						PC->SetControlRotation(FRotator(-13.,61.,0.));
+					}
+					// Optionally exercise the actual bound command before the first windup.
+					if (bVaultProbe && bHUDProbe && bVaultFramed && OrderStep < 4)
+					{
+						if (OrderStep == 0 || (OrderStep == 2 && OrderIcon.IsValid() && Age > 1.38))
+						{
+							PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, PC->GetCompanionPoiseBurstKey(), IE_Pressed, 1.f));
+							++OrderStep;
+						}
+						else if (OrderStep == 1 || OrderStep == 3)
+						{
+							PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, PC->GetCompanionPoiseBurstKey(), IE_Released, 0));
+							++OrderStep;
+						}
+						else if (Age > 1.18 && !OrderIcon.IsValid())
+						{
+							TArray<UUserWidget*> Widgets;
+							UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World.Get(), Widgets, UAesirCombatHUDWidget::StaticClass(), true);
+							auto* Icon = Widgets.Num() == 1 ? Widgets[0]->GetWidgetFromName(TEXT("Img_AliceOrder")) : nullptr;
+							if (!Icon || !Icon->IsVisible()) return Finish(TEXT("Arming Alice did not show the order icon."));
+							FScreenshotRequest::RequestScreenshot(TEXT("VaultOrder"), true, false);
+							OrderIcon = Icon;
+						}
+					}
+					if (bVaultProbe && Age > 1.65)
+					{
+						auto* Attack = Boss->FindComponentByClass<UAesirCombatComponent>();
+						auto* Enemy = Cast<APawn>(Boss.Get());
+						auto* AI = Enemy ? Cast<AAesirBossAIController>(Enemy->GetController()) : nullptr;
+						auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
+						if (!Attack || !Actions) return Finish(TEXT("Missing arena action components."));
+						if (!bVaultCast && !Attack->IsAttacking())
+						{
+							if (bHUDProbe)
+							{
+								auto* Support = PC->GetGameInstance()->GetSubsystem<UCompanionCombatSubsystem>();
+								if (!OrderIcon.IsValid() || OrderIcon->IsVisible() || !Support || Support->IsPoiseBurstPending())
+									return Finish(TEXT("Standby command did not clear on second press."));
+							}
+							Actions->TryExecuteAction(EAesirBossAction::UnblockableAreaSkill, Player.Get());
+							bVaultCast = Attack->IsAttacking();
+							CastAt = Age;
+							if (bVaultCast) UE_LOG(LogAesirWarden, Display, TEXT("VAULT_PROBE: cast distance=%.0f"), Boss->GetDistanceTo(Player.Get()));
+						}
+						// Only inspect active, world-local systems at the sampled frames. An open
+						// damage window alone does not prove that an effect made it onto the deck.
+						auto HasEffect = [this](FName System)
+						{
+							for (TObjectIterator<UNiagaraComponent> It; It; ++It)
+								if (It->GetWorld() == World.Get() && It->IsActive() && It->GetAsset() &&
+									It->GetAsset()->GetFName() == System) return true;
+							return false;
+						};
+						if (bVaultCast && VaultFrame == 0 && Age-CastAt > .42)
+						{
+							if (!HasEffect(TEXT("NS_Boundary_Cylinder")) || !HasEffect(TEXT("NS_Sword_Lightning")))
+								return Finish(TEXT("Area windup missing ring or sword charge."));
+							FScreenshotRequest::RequestScreenshot(TEXT("VaultCharge"), true, false);
+							++VaultFrame;
+						}
+						if (bVaultCast && ContactAt == 0. && Attack->IsDamageWindowActive()) ContactAt = Age;
+						if (ContactAt > 0. && VaultFrame == 1 && Age-ContactAt > .18)
+						{
+							FScreenshotRequest::RequestScreenshot(TEXT("VaultImpact"), true, false);
+							++VaultFrame;
+						}
+						else if (VaultFrame == 2 && Age-ContactAt > .29)
+						{
+							if (!HasEffect(TEXT("NS_Sword_Lightning")) || !HasEffect(TEXT("NS_Dirt_Explosion_Medium")) ||
+								!HasEffect(TEXT("NS_Hit_Ice_Once")))
+								return Finish(TEXT("Missing lightning, ground impact or ice on the deck."));
+							FScreenshotRequest::RequestScreenshot(TEXT("VaultAfter"), true, false);
+							++VaultFrame;
+						}
+						else if (VaultFrame == 3 && Age-ContactAt > 1.5)
+						{
+							if (auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss.Get()))
+								ASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), 70.f);
+							++VaultFrame;
+						}
+						else if (VaultFrame == 4 && Age-ContactAt > 1.67)
+						{
+							if (!HasEffect(TEXT("NS_Sword_Lightning")) || !HasEffect(TEXT("NS_AuraFX_Lightning")) ||
+								!HasEffect(TEXT("NS_Spark_Burst")))
+								return Finish(TEXT("Phase transition missing its aura, arcs or sparks."));
+							FScreenshotRequest::RequestScreenshot(TEXT("VaultPhase"), true, false);
+							++VaultFrame;
+						}
+						else if (VaultFrame == 5 && Age-ContactAt > 2.05)
+						{
+							if (auto* FX = World->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+								FX->OnAliceSpeech.Broadcast(FText::FromString(TEXT("我拦住他了，快退！")), .8f);
+							++VaultFrame;
+						}
+						else if (VaultFrame == 6 && Age-ContactAt > 2.4)
+						{
+							FScreenshotRequest::RequestScreenshot(TEXT("VaultCaption"), true, false);
+							++VaultFrame;
+						}
+					}
 					if (!bCapturedArena && Age >= .65)
 					{
 						int32 Fires = 0;
 						for (TActorIterator<AAesirBossArenaPlatform> It(World.Get()); It; ++It)
+						{
+							if (bVaultProbe)
+							{
+								auto* Grade = It->FindComponentByClass<UPostProcessComponent>();
+								float Distance = 0.f;
+								if (!Grade || !PC->PlayerCameraManager || !Grade->GetProperties().bIsEnabled ||
+									!Grade->EncompassesPoint(PC->PlayerCameraManager->GetCameraLocation(), 0.f, &Distance))
+									return Finish(TEXT("Local arena grade missing at gameplay camera."));
+							}
 							for (const auto* Hearth : TInlineComponentArray<UNiagaraComponent*>(*It))
-								if (Hearth->IsActive() && Hearth->GetAsset()) ++Fires;
+								if (Hearth->IsActive() && Hearth->GetAsset())
+								{
+									++Fires;
+								}
+						}
 						if (Fires != 4) return Finish(TEXT("Expected all four arena fires on arrival."));
 						UE_LOG(LogAesirWarden, Display, TEXT("ARENA_HEARTHS_READY: active=%d"), Fires);
 						FScreenshotRequest::RequestScreenshot(TEXT("ArenaArrival"), false, false);
@@ -1185,6 +1313,7 @@ private:
 					}
 					return true;
 				}
+				if (bVaultProbe && VaultFrame < 7) return Finish(TEXT("Vault presentation missed an attack window."));
 				// Simulate a fatal hit without a heavy execution after a real arena handoff.
 				auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Boss.Get());
 				if (!ASC) return Finish(TEXT("Missing Boss ability system."));
@@ -1193,22 +1322,22 @@ private:
 				return true;
 			}
 			const auto* Widget = PC->GetCombatResultWidget();
-			if (Mode->IsPresentingExecution()) return Finish(TEXT("Unexpected paired execution."));
 			if (Mode->IsPresentingVictory())
 			{
 				if (Widget && Widget->IsInViewport()) return Finish(TEXT("Result obscured victory shot."));
-				if (Mode->IsPresentingAlice()) bSawPortrait = true;
-				else if (Age >= 2.95 && !bSawFall)
+				if (Mode->IsAwaitingExecution())
 				{
-					bSawFall = true;
-					FScreenshotRequest::RequestScreenshot(TEXT("UnpairedFall"), false, false);
+					const FVector Delta = Boss->GetActorLocation() - Player->GetActorLocation();
+					if (Delta.Size2D() > 165.) Player->AddMovementInput(Delta.GetSafeNormal2D(), 1.f, true);
+					if (Mode->IsExecutionReady()) bSawPrompt = Mode->ConfirmExecution();
 				}
+				if (Mode->IsPresentingExecution()) bSawFall = true;
 				return true;
 			}
 			if (!Widget || !Widget->IsInViewport()) return true;
-			if (!bSawFall || !bSawPortrait || Widget->GetDisplayedResult() != EAesirMatchResult::Victory)
-				return Finish(TEXT("Missing fall, Alice reaction or victory result."));
-			UE_LOG(LogAesirWarden, Display, TEXT("UNPAIRED_VICTORY_PASS: fall=1 alice=1 victory=1"));
+			if (!bSawFall || !bSawPrompt || Widget->GetDisplayedResult() != EAesirMatchResult::Victory)
+				return Finish(TEXT("Missing prompt, paired execution or victory result."));
+			UE_LOG(LogAesirWarden, Display, TEXT("UNPAIRED_VICTORY_PASS: prompt=1 execution=1 victory=1"));
 			return Finish();
 		}
 		if (!Flow.IsValid())
@@ -1378,7 +1507,7 @@ private:
 					if (Drop > 650. && Controller->PlayerCameraManager && Controller->PlayerCameraManager->FadeAmount > .8f)
 						bDarkened = true;
 				}
-				if (!bCapturedStrike && bDiscoverySmoke)
+				if (!bCapturedStrike && (bDiscoverySmoke || bVaultProbe))
 				{
 					auto* Enemy = Cast<ACharacter>(Boss.Get());
 					auto* Anim = Enemy && Enemy->GetMesh() ? Enemy->GetMesh()->GetAnimInstance() : nullptr;
@@ -1415,6 +1544,12 @@ private:
 			if (!bCheckpoints && FParse::Param(FCommandLine::Get(), TEXT("AesirFallProbe")))
 			{
 				FallStarted = World->GetTimeSeconds();
+				if (bVaultProbe)
+				{
+					auto* Pawn = Cast<APawn>(Boss.Get());
+					auto* AI = Pawn ? Cast<AAIController>(Pawn->GetController()) : nullptr;
+					if (AI && AI->GetBrainComponent()) AI->GetBrainComponent()->StopLogic(TEXT("Vault FX capture"));
+				}
 				Stage = EStage::FallProbe;
 				return true;
 			}
@@ -1903,7 +2038,16 @@ private:
 	bool bDarkened = false;
 	int32 IntroTicks = 0;
 	double FallStarted = -1.;
-	bool bSawFall = false, bSawPortrait = false, bQueuedDeath = false, bCapturedArena = false;
+	bool bSawFall = false, bSawPrompt = false, bQueuedDeath = false, bCapturedArena = false;
+	const bool bVaultProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirVaultProbe"));
+	bool bVaultFramed = false;
+	const bool bHUDProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirHUDProbe"));
+	int32 OrderStep = 0;
+	TWeakObjectPtr<UWidget> OrderIcon;
+	bool bVaultCast = false;
+	double CastAt = 0.;
+	double ContactAt = 0.;
+	int32 VaultFrame = 0;
 	bool bCapturedStrike = false;
 	float TutorialHealthBeforeHit = 0.0f;
 	double LessonCompletedAt = -1.0;
