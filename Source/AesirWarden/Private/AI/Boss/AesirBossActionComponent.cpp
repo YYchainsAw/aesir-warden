@@ -1,6 +1,12 @@
 #include "AI/Boss/AesirBossActionComponent.h"
 
 #include "AesirWarden.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimSequence.h"
+#include "Combat/AesirCombatComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Engine/SkeletalMesh.h"
+#include "TimerManager.h"
 #include "AI/Boss/AesirBossAdaptationSubsystem.h"
 #include "Engine/GameInstance.h"
 #include "AI/Boss/AesirBossTelemetryTypes.h"
@@ -43,6 +49,9 @@ void UAesirBossActionComponent::BeginEncounter()
 	EndEncounter();
 	if (UAbilitySystemComponent* ASC = ResolveAbilitySystem())
 	{
+		// Resolve before combat so the threshold hit never has to stream an animation.
+		PhaseBrace = LoadObject<UAnimSequence>(nullptr,
+			TEXT("/Game/Aesir/Animations/Enemies/Boss/Library/IP/A_GreatSwordCombatAnimationV1_Defence_IP.A_GreatSwordCombatAnimationV1_Defence_IP"));
 		PhaseHealthHandle = ASC->GetGameplayAttributeValueChangeDelegate(
 			UAesirAttributeSet::GetHealthAttribute()).AddUObject(this, &ThisClass::HandlePhaseHealth);
 		RefreshPhase();
@@ -58,6 +67,9 @@ void UAesirBossActionComponent::EndEncounter()
 				UAesirAttributeSet::GetHealthAttribute()).Remove(PhaseHealthHandle);
 		PhaseHealthHandle.Reset();
 	}
+	if (UWorld* World = GetWorld()) World->GetTimerManager().ClearTimer(PhaseBraceTimer);
+	PhaseBrace = nullptr;
+	PhaseResumeAt = 0.;
 	bPhaseTwo = false;
 	bAlternateLight = false;
 	bAlternateHeavy = false;
@@ -91,13 +103,58 @@ void UAesirBossActionComponent::RefreshPhase()
 		return;
 
 	bPhaseTwo = true;
-	// Non-blocking transition. Do not interrupt damage windows, stagger or player control.
+	const double Now = GetWorld()->GetTimeSeconds();
+	// While a stagger or a dodge owns the slot, defer the brace for a bounded
+	// time. PlayPhaseBrace shortens this gate immediately when the slot is free.
+	PhaseResumeAt = Now + AesirBossAttackTiming::PhaseMaxWait;
+	ComboReadyAt = Now + AesirBossAttackTiming::PhaseFirstLinkDelay;
+	// Close the old trace before advertising a safe approach. Do not freeze the player
+	// or grant the boss invulnerability. Let any poise break from this hit resolve first.
+	const bool bInterrupted = Enemy->IsAttacking();
+	if (auto* Combat = Enemy->FindComponentByClass<UAesirCombatComponent>(); Combat && bInterrupted)
+		Combat->CancelAttack(.12f);
+	GetWorld()->GetTimerManager().SetTimer(PhaseBraceTimer, this, &ThisClass::PlayPhaseBrace,
+		AesirBossAttackTiming::PhaseBraceDelay, false);
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_TWO actor=%s health=%.1f max=%.1f interrupt=%d at=%.3f"),
+		*GetNameSafe(Enemy), Enemy->GetGASHealth(), Enemy->GetGASMaxHealth(), bInterrupted, Now);
+}
+
+void UAesirBossActionComponent::PlayPhaseBrace()
+{
+	auto* Enemy = Cast<AAesirEnemyCharacter>(GetAvatar());
+	const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	if (!bPhaseTwo || !IsValid(Enemy) || Enemy->IsDead() || !Mode || Mode->GetMatchBoss() != Enemy ||
+		Mode->GetMatchResult() != EAesirMatchResult::None || GetWorld()->GetTimeSeconds() >= PhaseResumeAt)
+		return;
+
+	auto* Mesh = Enemy->GetMesh();
+	auto* Anim = Mesh ? Mesh->GetAnimInstance() : nullptr;
+	const bool bFree = !Enemy->IsStunned() && !Enemy->IsDodging() && !Enemy->IsDefending() &&
+		!Enemy->IsExecutingMovementAction() && !Enemy->IsAttacking();
+	const double Now = GetWorld()->GetTimeSeconds();
+	constexpr float Retry = .08f;
+	if (!bFree && Now + Retry < PhaseResumeAt)
+	{
+		GetWorld()->GetTimerManager().SetTimer(PhaseBraceTimer, this, &ThisClass::PlayPhaseBrace, Retry, false);
+		return;
+	}
+	const double StartedAt = PhaseResumeAt - AesirBossAttackTiming::PhaseMaxWait;
+	const float Length = AesirBossAttackTiming::BraceDuration(Now - StartedAt);
+	PhaseResumeAt = FMath::Max(StartedAt + AesirBossAttackTiming::PhaseBreather, Now + Length + .12);
+	ComboReadyAt = FMath::Max(ComboReadyAt, PhaseResumeAt + 1.85);
+	bool bPlayed = false;
+	if (bFree && Anim && PhaseBrace && Mesh->GetSkeletalMeshAsset() &&
+		PhaseBrace->GetSkeleton() == Mesh->GetSkeletalMeshAsset()->GetSkeleton() && PhaseBrace->GetPlayLength() > 0.f)
+	{
+		bPlayed = Anim->PlaySlotAnimationAsDynamicMontage(PhaseBrace, TEXT("DefaultSlot"), .16f, .24f,
+			PhaseBrace->GetPlayLength() / Length) != nullptr;
+	}
 	if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
 		VFX->SpawnBossPhaseShift(Enemy);
 	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
 		Audio->PlayGuardContact(Enemy->GetActorLocation(), true);
-	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_TWO actor=%s health=%.1f max=%.1f"),
-		*GetNameSafe(Enemy), Enemy->GetGASHealth(), Enemy->GetGASMaxHealth());
+	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_BRACE played=%d free=%d wait=%.3f resume=%.3f first_link=%.3f"),
+		bPlayed, bFree, Now - StartedAt, PhaseResumeAt, ComboReadyAt);
 }
 
 bool UAesirBossActionComponent::PrepareFollowThrough(
@@ -309,6 +366,9 @@ EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 
 		if (EnemyAvatar->IsStunned())
 			return EAesirBossActionResult::Stunned;
+
+		if (bPhaseTwo && GetWorld()->GetTimeSeconds() < PhaseResumeAt)
+			return EAesirBossActionResult::Busy;
 
 		// Use the same gate for the policy mask and actual execution.
 		// This overlaps the montage tail rather than adding time after it.

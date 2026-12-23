@@ -166,7 +166,32 @@ bool AAesirExecutionShot::Compose(bool bPaired, float Motion)
 		Frames = MoveTemp(Plan);
 		return true;
 	}
-	return false;
+	if (!bPaired) return false;
+
+	// MakeRoomForFall can move both fighters several metres after the kneel.
+	// A blocked rail must never leave the lens pointing at their old positions.
+	// Keep the eye stationary, then pan from the lift to the landing.
+	auto FramePair = [&](FVector Eye, float FOV)
+	{
+		if (!IsClear(Eye, Eye)) return false;
+		const FVector Lift = Center + Axis * 42. + FVector::UpVector * 31.;
+		const FVector Fall = Center + Axis * 106. - FVector::UpVector * 4.;
+		Frames.Reset();
+		Frames.Add({0.f, Eye, Lift, FOV});
+		Frames.Add({.56f, Eye, Lift, FOV});
+		Frames.Add({.83f, Eye, FMath::Lerp(Lift, Fall, Motion), FOV});
+		UE_LOG(LogAesirWarden, Display, TEXT("EXECUTION_CAMERA_WALL fov=%.1f"), FOV);
+		return true;
+	};
+	for (const double Sign : {1., -1.})
+	{
+		for (const FVector& Offset : {FVector(-125, 445, 95), FVector(-202, 320, 155), FVector(-90, 245, 224)})
+		{
+			const FVector Eye = Center + Axis * Offset.X + Side * (Sign * Offset.Y) + FVector::UpVector * Offset.Z;
+			if (FramePair(Eye, Offset.Y > 400. ? 71.f : 84.f)) return true;
+		}
+	}
+	return !Frames.IsEmpty() && FramePair(Frames[0].Eye, 86.f);
 }
 
 void FAesirExecutionCamera::Update(ACharacter* Player, float NormalizedPosition)
@@ -180,8 +205,11 @@ void FAesirExecutionCamera::Update(ACharacter* Player, float NormalizedPosition)
 	{
 		Shot->bWaitingForInput = false;
 		Shot->Elapsed = 0.f;
-		// A blocked arc leaves the original, safe two-shot in place.
-		const bool bStaged = Shot->Compose(true, ExecutionMotion());
+		if (!Shot->Compose(true, ExecutionMotion()))
+		{
+			Shot->Finish();
+			return;
+		}
 		// A soft, stationary key keeps the blade readable against the dark arena.
 		const FVector Center = (Player->GetActorLocation() + Shot->Opponent->GetActorLocation()) * .5;
 		const FVector Side = (Shot->Frames[0].Eye - Center).GetSafeNormal2D();
@@ -194,7 +222,7 @@ void FAesirExecutionCamera::Update(ACharacter* Player, float NormalizedPosition)
 		Key->SetLightColor(FLinearColor(1.f,.73f,.48f));
 		Key->SetWorldLocation(Center + Side * 200. + FVector(0.,0.,155.));
 		Key->RegisterComponent();
-		UE_LOG(LogAesirWarden, Display, TEXT("EXECUTION_CAMERA_PAIRED staged=%d"), bStaged);
+		UE_LOG(LogAesirWarden, Display, TEXT("EXECUTION_CAMERA_PAIRED staged=1"));
 	}
 	// A completed montage can report zero on its final update. Never rewind the shot.
 	Shot->MontagePosition = FMath::Max(Shot->MontagePosition, FMath::Clamp(NormalizedPosition, 0.f, 1.f));

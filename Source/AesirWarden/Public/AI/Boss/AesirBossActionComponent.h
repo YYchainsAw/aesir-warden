@@ -5,6 +5,7 @@
 #include "AI/Boss/AesirBossDecisionTypes.h"
 #include "AesirBossActionComponent.generated.h"
 
+class UAnimSequence;
 class UAbilitySystemComponent;
 class UGameplayAbility;
 class APawn;
@@ -62,6 +63,11 @@ public:
 private:
 	void HandlePhaseHealth(const FOnAttributeChangeData& Change);
 	void RefreshPhase();
+	void PlayPhaseBrace();
+	FTimerHandle PhaseBraceTimer;
+	double PhaseResumeAt = 0.;
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimSequence> PhaseBrace;
 	FDelegateHandle PhaseHealthHandle;
 	bool bPhaseTwo = false;
 	bool bAlternateLight = false;

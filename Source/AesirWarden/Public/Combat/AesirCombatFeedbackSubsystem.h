@@ -24,7 +24,8 @@ enum class EAesirCombatImpactType : uint8
 	CompanionBasicHit,
 	CompanionExplosionHit,
 	PerfectEvade,
-	Execution
+	Execution,
+	CounterHit
 };
 
 USTRUCT(BlueprintType)

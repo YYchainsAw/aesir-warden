@@ -12,6 +12,7 @@ class UAnimSequence;
 class UAesirHealthComponent;
 class UAesirCombatComponent;
 class UAesirCombatStateComponent;
+class UPoseableMeshComponent;
 class UAesirPoiseComponent;
 class UAesirAbilitySystemComponent;
 class UAesirAttributeSet;
@@ -104,6 +105,14 @@ private:
 	static float ExecutionApproach(float Gap, float CapsuleRadii);
 	void AlignForExecution(ACharacter& Player, int32 PairedVariant = 0);
 	void PlayExecutionFall();
+	void UpdateKneelingSword(float Position);
+	TWeakObjectPtr<UPoseableMeshComponent> FallenSword;
+	FTransform SwordRelease;
+	FVector SwordGrip;
+	FVector SwordLanding;
+	FQuat SwordTurn;
+	float ReleasePosition = -1.f;
+	bool bSwordLanded = false;
 	static float ExecutionContactTime(int32 Variant, float Duration);
 	void UpdateExecutionContact(TWeakObjectPtr<UAnimInstance> HeroAnim, TWeakObjectPtr<UAnimMontage> HeroShot, int32 Variant);
 

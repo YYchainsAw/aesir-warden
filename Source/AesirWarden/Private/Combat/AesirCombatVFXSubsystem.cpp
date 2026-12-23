@@ -317,7 +317,8 @@ void UAesirCombatVFXSubsystem::SpawnPoiseBreak(AActor* Actor, const FVector& Loc
 	const auto* Mode = GetWorld()->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 	if (Mode && Actor && Mode->GetMatchBoss() == Actor)
 	{
-		StormBurst(Origin, .75f);
+		StormBurst(Origin, .85f);
+		SpawnGuardEmbers(Origin);
 		return;
 	}
 	if (FVisual* Visual = CreateVisual(EEffect::PoiseBreak, Origin, PoisePieces, 0.48f, FLinearColor(1.0f, 0.62f, 0.12f)))

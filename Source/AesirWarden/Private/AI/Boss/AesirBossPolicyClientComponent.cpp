@@ -158,18 +158,18 @@ void UAesirBossPolicyClientComponent::ApplyDecisionPacing(
 		Observation.bHeavyAttackAvailable = false;
 	}
 
-	// In phase one keep point-blank evasions and the initial retreat.
-	// Once that retreat creates space, avoid immediately backing away again.
+	// Closing the gap after a retreat should buy a melee exchange. Keep
+	// defensive options when there is no usable attack or pursuit instead.
 	const bool bRetreatCooling = Observation.WorldTimeSeconds < RetreatAt;
 	const bool bHoldGround = bPhaseTwo
 		? bRetreatCooling || (!bClose && bCanClose)
-		: bRetreatCooling && !bClose && Observation.bPursueAvailable;
+		: bRetreatCooling && (bCanStrike || (!bClose && Observation.bPursueAvailable));
 	if (bHoldGround)
 	{
 		Observation.bDodgeAvailable = false;
 		Observation.bDisengageAvailable = false;
 	}
-	if (bPhaseTwo && (Observation.WorldTimeSeconds < AreaAt || (bBeyondReach && bCanClose)))
+	if (Observation.WorldTimeSeconds < AreaAt || (bBeyondReach && bCanClose))
 		Observation.bUnblockableAreaSkillAvailable = false;
 }
 
@@ -488,10 +488,12 @@ void UAesirBossPolicyClientComponent::HandleDecisionResponse(
 	if (!bRunning || Outcome.Result != EAesirBossActionResult::Accepted) return;
 	// Count the action actually started, not an out-of-range area proposal
 	// that the controller converted to an approach.
+	const auto* Actions = Controller->GetBossActionComponent();
+	const bool bPhaseTwo = Actions && Actions->IsPhaseTwo();
 	if (Outcome.Action == EAesirBossAction::Dodge || Outcome.Action == EAesirBossAction::Disengage)
-		RetreatReadyAt = Outcome.WorldTimeSeconds + 2.5f;
+		RetreatReadyAt = Outcome.WorldTimeSeconds + (bPhaseTwo ? 3.25f : 3.f);
 	else if (Outcome.Action == EAesirBossAction::UnblockableAreaSkill)
-		AreaReadyAt = Outcome.WorldTimeSeconds + 6.f;
+		AreaReadyAt = Outcome.WorldTimeSeconds + (bPhaseTwo ? 7.5f : 10.f);
 }
 
 AActor* UAesirBossPolicyClientComponent::ResolveTarget() const

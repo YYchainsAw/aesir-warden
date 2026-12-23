@@ -26,12 +26,21 @@ namespace AesirBossAttackTiming
 	inline constexpr float ComboPause = 0.35f;
 	inline constexpr float ComboCooldown = 7.0f;
 	inline constexpr float PhaseLockLead = 0.28f;
+	inline constexpr float PhaseBreather = 1.65f;
+	inline constexpr float PhaseBraceDelay = 0.12f;
+	inline constexpr float PhaseMaxWait = 2.75f;
+	inline constexpr float BraceDuration(double Wait)
+	{
+		return Wait > .4 ? .88f : 1.25f;
+	}
+	inline constexpr float PhaseFirstLinkDelay = 3.5f;
+	static_assert(PhaseBraceDelay + BraceDuration(PhaseBraceDelay) < PhaseBreather && PhaseBreather < PhaseFirstLinkDelay);
 
 	// Count actual HP hits in this clip, not notify windows. A missed or
-	// blocked opener should leave the first connecting return at full power.
+	// blocked opener still gives the return the full first-contact budget.
 	inline float ContactDamageScale(int32 PreviousHits)
 	{
-		return PreviousHits <= 0 ? 1.f : (PreviousHits == 1 ? 0.5f : 0.35f);
+		return PreviousHits <= 0 ? 0.70f : (PreviousHits == 1 ? 0.25f : 0.15f);
 	}
 
 	inline bool ShouldEnterPhaseTwo(bool bObjective, float Health, float MaxHealth)
@@ -59,10 +68,11 @@ namespace AesirBossAttackTiming
 	// Phase two openers must finish the link decision before exposing the boss.
 	inline float OpeningDuration(EAesirBossAction Action, bool bPhaseTwo, bool bFollow, bool bLinkDeclined)
 	{
-		if (bFollow) return bPhaseTwo ? 1.9f : 0.f;
+		if (bFollow) return bPhaseTwo ? 2.7f : 0.f;
 		if (bPhaseTwo && !bLinkDeclined) return 0.f;
-		if (Action == EAesirBossAction::HeavyAttack || Action == EAesirBossAction::UnblockableAreaSkill)
-			return bPhaseTwo ? 1.75f : 1.55f;
+		if (Action == EAesirBossAction::HeavyAttack || Action == EAesirBossAction::UnblockableAreaSkill ||
+			Action == EAesirBossAction::GapCloserSkill)
+			return 2.5f;
 		return bPhaseTwo && Action == EAesirBossAction::LightAttack ? 1.45f : 0.f;
 	}
 

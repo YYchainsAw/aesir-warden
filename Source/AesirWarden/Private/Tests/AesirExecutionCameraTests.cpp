@@ -120,6 +120,39 @@ bool FAesirExecutionCameraTest::RunTest(const FString&)
 	FAesirExecutionCamera::End(Player);
 	TestTrue(TEXT("A newer view owner takes priority"), PC->GetViewTarget() == Player);
 
+	// Reproduce the wall kill where MakeRoomForFall shifted both capsules 240.3 cm
+	// between the initial composition and the confirmed execution. Block both
+	// low arcs (including the tighter variants) but leave the high angle clear.
+	FAesirExecutionCamera::Begin(Player, Boss, 8.f);
+	Shot = Cast<AAesirExecutionShot>(PC->GetViewTarget());
+	if (!TestNotNull(TEXT("Pre-alignment view"), Shot)) return false;
+	const FVector Shift(-240.3, 0, 0);
+	const FVector Before = Player->GetActorLocation();
+	const FVector TargetBefore = Boss->GetActorLocation();
+	Player->SetActorLocation(Before + Shift);
+	Boss->SetActorLocation(TargetBefore + Shift);
+	const FVector Center = (Before + TargetBefore) * .5 + Shift;
+	for (double Sign : {1., -1.})
+		BlockSpace(Center + FVector(85, Sign * 414., -40), FVector(20, 75, 18));
+	FAesirExecutionCamera::Update(Player, 7.f / 60);
+	const FVector WallEye = Shot->GetActorLocation();
+	for (float Time : {7.f / 60, 35.f / 60, 48.f / 60})
+	{
+		FAesirExecutionCamera::Update(Player, Time);
+		TestTrue(TEXT("Obstructed rail holds a clear fixed viewpoint"),
+			PC->GetViewTarget() == Shot && Shot->GetActorLocation().Equals(WallEye));
+		for (const ACharacter* Subject : {Player, Boss})
+		{
+			const FVector Local = Shot->GetActorTransform().InverseTransformPosition(Subject->GetActorLocation());
+			const double HalfWidth = Local.X * FMath::Tan(FMath::DegreesToRadians(Shot->GetCameraComponent()->FieldOfView * .5f));
+			TestTrue(TEXT("Both shifted torsos fit inside the 16:9 frame"),
+				FMath::Abs(Local.Y) + 40. < HalfWidth && FMath::Abs(Local.Z) + 50. < HalfWidth * 9. / 16.);
+		}
+	}
+	FAesirExecutionCamera::End(Player);
+	Boss->SetActorLocation(TargetBefore);
+	Player->SetActorLocation(Before);
+
 	BlockSpace(FVector(0, 150, 0), FVector(600, 30, 500));
 	FAesirExecutionCamera::Begin(Player, Boss, 0.1f);
 	Shot = Cast<AAesirExecutionShot>(PC->GetViewTarget());

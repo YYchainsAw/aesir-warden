@@ -207,6 +207,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 			? (Attacker->GetActorLocation() - GuardLocation).GetSafeNormal() : FVector::ZeroVector;
 		const FVector GuardNormal = FacingAttack.IsNearlyZero() ? Event.ImpactNormal : FacingAttack;
 		VFX->SpawnGuardImpact(GuardLocation, GuardNormal, bPerfectGuard);
+		if (bPerfectGuard) FlashLocation = GuardLocation;
 	}
 	const bool bHeavyHit = Event.ImpactType == EAesirCombatImpactType::HeavyHit ||
 		Event.ImpactType == EAesirCombatImpactType::Execution;
@@ -218,6 +219,15 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 
 	switch (Event.ImpactType)
 	{
+	case EAesirCombatImpactType::CounterHit:
+		if (VFX) VFX->SpawnPlayerWeaponHit(FlashLocation, Event.ImpactNormal, true);
+		if (Audio) Audio->PlayCounterHit(FlashLocation);
+		ApplyActorHitStop(Attacker, 0.12f, 0.075f);
+		ApplyActorHitStop(Target, 0.10f, 0.09f);
+		SpawnImpactFlash(FlashLocation, FLinearColor(1.f, .51f, .15f), 13000.f, 340.f, .10f);
+		UE_LOG(LogTemp, Verbose, TEXT("COUNTER_IMPACT damage=%.1f"), Event.Damage);
+		break;
+
 	case EAesirCombatImpactType::PerfectEvade:
 		// Do not freeze the player mid-dodge or cancel the enemy's swing.
 		SpawnImpactFlash(FlashLocation, FLinearColor(0.28f, 0.83f, 1.0f), 6200.0f, 300.0f, 0.10f);
@@ -247,7 +257,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		}
 		ApplyActorHitStop(Attacker, 0.08f, 0.085f);
 		ApplyActorHitStop(Target, 0.15f, 0.07f);
-		SpawnImpactFlash(FlashLocation, FLinearColor(1.0f, 0.85f, 0.25f), 14000.0f, 360.0f, 0.12f);
+		SpawnImpactFlash(FlashLocation, FLinearColor(0.48f, 0.86f, 1.f), 15500.f, 320.f, .105f);
 		break;
 
 	case EAesirCombatImpactType::GuardBroken:
@@ -480,6 +490,11 @@ void UAesirCombatFeedbackSubsystem::PlayPlayerImpactShake(const FAesirCombatImpa
 	case EAesirCombatImpactType::UnblockableHit:
 		ShakeClass = UAesirHeavyHitCameraShake::StaticClass();
 		Scale = 1.15f;
+		break;
+
+	case EAesirCombatImpactType::CounterHit:
+		ShakeClass = UAesirHeavyHitCameraShake::StaticClass();
+		Scale = 1.1f;
 		break;
 
 	case EAesirCombatImpactType::HeavyHit:

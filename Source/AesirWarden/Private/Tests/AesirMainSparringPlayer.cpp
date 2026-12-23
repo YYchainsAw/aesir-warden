@@ -12,6 +12,7 @@
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatStateComponent.h"
 #include "Combat/AesirHealthComponent.h"
+#include "Combat/AesirPoiseComponent.h"
 #include "Combat/AesirTargetingComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
@@ -23,7 +24,8 @@ namespace AesirMainSparring
 {
 bool IsProfile(const FString& Profile)
 {
-	return Profile == TEXT("SparAggressive") || Profile == TEXT("SparBalanced") || Profile == TEXT("SparDefensive");
+	return Profile == TEXT("SparAggressive") || Profile == TEXT("SparBalanced") ||
+		Profile == TEXT("SparCounter") || Profile == TEXT("SparDefensive");
 }
 
 bool PlacePlayer(AAesirPlayerCharacter* Player, const ACharacter* Boss, float& PlacementDistance)
@@ -116,7 +118,13 @@ void FPlayer::Tick(AActor* Boss, AAesirCombatPrototypePlayerController* Controll
 	const double Now = FPlatformTime::Seconds();
 	const bool bBossAttacking = BossEnemy->IsAttacking();
 	const bool bBossStunned = BossEnemy->IsStunned();
-	if (bSparGuardHeld && (Now >= SparGuardReleaseAt || GuardPressureRatio >= 0.75f || bBossStunned))
+	// Read the same openings shown in combat. Do not change the baseline profiles
+	// or grant the player interrupts, extra input ticks or guaranteed hits.
+	const bool bCounterProfile = Profile == TEXT("SparCounter");
+	const auto* Poise = bCounterProfile ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
+	const bool bRiposte = bCounterProfile && (Player->HasGuardCounterWindow() || Player->HasEvadeCounterWindow());
+	const bool bPunish = bCounterProfile && (bRiposte || bBossStunned || (Poise && Poise->IsInCounterRecovery()));
+	if (bSparGuardHeld && (Now >= SparGuardReleaseAt || GuardPressureRatio >= 0.75f || bBossStunned || bPunish))
 	{
 		ReleaseGuard();
 	}
@@ -127,7 +135,7 @@ void FPlayer::Tick(AActor* Boss, AAesirCombatPrototypePlayerController* Controll
 
 	float ForwardInput = 0.0f;
 	float RightInput = 0.0f;
-	if (Profile == TEXT("SparAggressive"))
+	if (Profile == TEXT("SparAggressive") || bCounterProfile)
 	{
 		if (Dist > 190.0f)
 		{
@@ -264,6 +272,26 @@ void FPlayer::Tick(AActor* Boss, AAesirCombatPrototypePlayerController* Controll
 		else if (Dist <= 235.0f)
 		{
 			StartAttack(0.35f);
+		}
+	}
+	else if (bCounterProfile)
+	{
+		if (bPunish || !bBossAttacking)
+		{
+			if (Dist <= 235.f)
+				StartAttack(bRiposte ? 0.f : bPunish ? 0.55f : 0.33f);
+		}
+		else if (Dist < 340.f && !bSparGuardHeld)
+		{
+			const auto* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
+			EAesirAttackType Type;
+			EAesirGuardInteraction Interaction;
+			const bool bUnblockable = Combat && Combat->GetActiveTelegraph(Type, Interaction) &&
+				Interaction == EAesirGuardInteraction::Unblockable;
+			if (bUnblockable || GuardPressureRatio >= 0.7f || Roll < 0.4f)
+				StartEvade(bUnblockable ? -1.f : 0.f);
+			else
+				StartGuard(0.75);
 		}
 	}
 	else if (Profile == TEXT("SparBalanced"))

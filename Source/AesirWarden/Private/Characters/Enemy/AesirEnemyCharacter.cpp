@@ -25,6 +25,8 @@
 #include "Engine/World.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Components/PointLightComponent.h"
+#include "Components/PoseableMeshComponent.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -526,6 +528,75 @@ bool AAesirEnemyCharacter::BeginExecutionKneel()
 	return true;
 }
 
+void AAesirEnemyCharacter::UpdateKneelingSword(float Position)
+{
+	if (Position < .30f || bSwordLanded || !GetMesh()) return;
+	if (ReleasePosition < 0.f)
+	{
+		// Kwang's sword shares its material with shoulder armor. Isolate the
+		// weapon slot by index and retain the exact hand pose at release.
+		USkeletalMeshComponent* Body = GetMesh();
+		USkeletalMesh* Asset = Body->GetSkeletalMeshAsset();
+		const int32 Slot = Body->GetMaterialIndex(TEXT("M16_Weapon"));
+		if (!Asset || Slot == INDEX_NONE || !Body->DoesSocketExist(TEXT("FX_weapon_tip")) ||
+			!Body->DoesSocketExist(TEXT("weapon_r")))
+		{
+			bSwordLanded = true;
+			return;
+		}
+		ReleasePosition = Position;
+		SwordRelease = Body->GetComponentTransform();
+		SwordGrip = Body->GetSocketLocation(TEXT("weapon_r"));
+		const FVector Blade = Body->GetSocketLocation(TEXT("FX_weapon_tip")) - SwordGrip;
+		const FVector Side = GetActorRightVector();
+		const FVector Drop = GetActorLocation() + Side * 78.;
+		FHitResult Floor;
+		const bool bGround = GetWorld()->LineTraceSingleByChannel(Floor, Drop, Drop - FVector(0,0,260),
+			ECC_WorldStatic, FCollisionQueryParams(SCENE_QUERY_STAT(BossSwordDrop), false, this));
+		const FVector Up = bGround ? Floor.ImpactNormal : FVector::UpVector;
+		SwordLanding = (bGround ? Floor.ImpactPoint : Drop - FVector::UpVector *
+			GetCapsuleComponent()->GetScaledCapsuleHalfHeight()) + Up * 5.;
+		const auto From = FRotationMatrix::MakeFromYX(Blade, Body->GetSocketQuaternion(TEXT("weapon_r")).GetAxisX());
+		const auto To = FRotationMatrix::MakeFromXY(Up, -GetActorForwardVector() + .28 * Side);
+		SwordTurn = To.ToQuat() * From.ToQuat().Inverse();
+
+		auto* Sword = NewObject<UPoseableMeshComponent>(this, NAME_None, RF_Transient);
+		Sword->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Sword->SetCanEverAffectNavigation(false);
+		Sword->SetSkinnedAssetAndUpdate(Asset);
+		Sword->SetWorldTransform(SwordRelease);
+		Sword->SetMaterial(Slot, Body->GetMaterial(Slot));
+		Sword->RegisterComponent();
+		Sword->CopyPoseFromSkeletalComponent(Body);
+		for (int32 Lod = 0; Lod < Asset->GetLODNum(); ++Lod)
+		{
+			Body->ShowMaterialSection(Slot, INDEX_NONE, false, Lod);
+			for (int32 Index = 0; Index < Asset->GetMaterials().Num(); ++Index)
+				Sword->ShowMaterialSection(Index, INDEX_NONE, Index == Slot, Lod);
+		}
+		FallenSword = Sword;
+	}
+
+	auto* Sword = FallenSword.Get();
+	if (!Sword) return;
+	// Pivot at the hand, not the mesh origin at the character's feet.
+	const double Height = FMath::Max(0., SwordGrip.Z - SwordLanding.Z);
+	const double Fall = FMath::Clamp(FMath::Sqrt(2. * Height / 980.), .23, .55);
+	const double T = FMath::Clamp((Position - ReleasePosition) / Fall, 0., 1.);
+	const FQuat Rotation = FQuat::Slerp(FQuat::Identity, SwordTurn, T);
+	FVector Grip = FMath::Lerp(SwordGrip, SwordLanding, T);
+	Grip.Z = FMath::Lerp(SwordGrip.Z, SwordLanding.Z, T * T);
+	Sword->SetWorldLocationAndRotation(Grip + Rotation.RotateVector(SwordRelease.GetLocation() - SwordGrip),
+		Rotation * SwordRelease.GetRotation());
+	if (T >= 1.)
+	{
+		bSwordLanded = true;
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayGuardContact(SwordLanding, false);
+		UE_LOG(LogTemp, Display, TEXT("BOSS_SWORD_LANDED position=%.3f"), Position);
+	}
+}
+
 bool AAesirEnemyCharacter::UpdateExecutionKneel(bool& bInLoop)
 {
 	bInLoop = false;
@@ -535,6 +606,7 @@ bool AAesirEnemyCharacter::UpdateExecutionKneel(bool& bInLoop)
 	const float Position = Anim->Montage_GetPosition(Montage);
 	if (!bKneelLooping)
 	{
+		UpdateKneelingSword(Position);
 		if (Position + KINDA_SMALL_NUMBER < Montage->GetPlayLength()) return Anim->Montage_IsPlaying(Montage);
 		// Match the final pose directly to frame zero without returning to locomotion.
 		KneelMontage = Anim->PlaySlotAnimationAsDynamicMontage(KneelLoop, TEXT("DefaultSlot"), .06f, .12f, 1.f, 10000);

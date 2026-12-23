@@ -608,8 +608,8 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	if (!Spec.Data.IsValid())
 		return true;
 
-	// Only the registered boss's successive blade contacts on the player
-	// scale down. Guard pressure and the selected difficulty remain separate.
+	// Soften long multi-hit strings in the boss duel only. Guard pressure
+	// and the selected difficulty retain their own tuning.
 	const bool bBossContact = CurrentAttackWindowIndex != INDEX_NONE && Match &&
 		Match->GetMatchBoss() == GetOwner() && Match->IsMatchPlayer(TargetActor);
 	if (bBossContact)
@@ -620,8 +620,18 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 	const bool bExecution = CurrentAttackType == EAesirAttackType::Heavy && Damage > 0.0f &&
 		!bIsBlocking && CoreAttributes && Cast<AAesirPlayerCharacter>(GetOwner()) &&
 		IsExecutionTarget(TargetActor);
+	bool bPunish = false;
 	if (bExecution)
 		Damage = FMath::Max(Damage, CoreAttributes->GetHealth());
+	else if (Match && Match->IsMatchPlayer(GetOwner()) && Match->GetMatchBoss() == TargetActor &&
+		!bIsBlocking && (CurrentAttackType == EAesirAttackType::Light || CurrentAttackType == EAesirAttackType::Heavy))
+	{
+		// The same first blade contact consumes the poise window below.
+		// Guard/evade counters already resolve earlier and do not stack.
+		const auto* Poise = TargetActor->FindComponentByClass<UAesirPoiseComponent>();
+		bPunish = Poise && Poise->IsCounterWindowOpen();
+		if (bPunish) Damage *= 1.4f;
+	}
 
 	Spec.Data->SetSetByCallerMagnitude(
 		AesirGameplayTags::Data_Damage,
@@ -724,7 +734,7 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 						? EAesirCombatImpactType::HeavyHit
 						: EAesirCombatImpactType::NormalHit;
 			EmitCombatImpactFeedback(
-				HitImpact,
+				bPunish ? EAesirCombatImpactType::CounterHit : HitImpact,
 				TargetActor,
 				ImpactLocation,
 				ImpactNormal,
@@ -1014,7 +1024,7 @@ bool UAesirCombatComponent::ApplyGuardCounterHit(
 	}
 
 	EmitCombatImpactFeedback(
-		EAesirCombatImpactType::HeavyHit,
+		EAesirCombatImpactType::CounterHit,
 		TargetActor,
 		TargetActor->GetActorLocation() + FVector(0.0f, 0.0f, 85.0f),
 		FVector::UpVector,

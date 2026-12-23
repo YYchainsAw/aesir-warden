@@ -48,12 +48,19 @@ bool FAesirPhaseTwoPacingTest::RunTest(const FString&)
 	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 11.f, 12.f);
 	TestTrue(TEXT("An opening retreat cannot immediately chain into a distant dodge"),
 		!Sample.bDodgeAvailable && !Sample.bDisengageAvailable && Sample.bPursueAvailable);
-	TestTrue(TEXT("Keep midrange cuts, defense and the phase-one area proposal"),
-		Sample.bLightAttackAvailable && Sample.bHeavyAttackAvailable && Sample.bDefendAvailable && Sample.bUnblockableAreaSkillAvailable);
+	TestTrue(TEXT("Phase one keeps midrange cuts and defense during area cooldown"),
+		Sample.bLightAttackAvailable && Sample.bHeavyAttackAvailable && Sample.bDefendAvailable && !Sample.bUnblockableAreaSkillAvailable);
+	Sample = Base;
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 11.f, 10.f);
+	TestTrue(TEXT("Phase one can slam again at expiry"), Sample.bUnblockableAreaSkillAvailable);
 	Sample = Base;
 	Sample.DistanceToTarget = 330.f;
 	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 11.f, 12.f);
-	TestTrue(TEXT("Close pressure still permits an opening-phase escape"), Sample.bDodgeAvailable && Sample.bDisengageAvailable);
+	TestTrue(TEXT("Re-entry after a retreat gives a melee exchange"), !Sample.bDodgeAvailable && !Sample.bDisengageAvailable);
+	Sample = Base;
+	Sample.DistanceToTarget = 170.f;
+	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 10.f, 12.f);
+	TestTrue(TEXT("At cooldown expiry the boss can evade at point blank"), Sample.bDodgeAvailable && Sample.bDisengageAvailable);
 	Sample = Base;
 	Sample.DistanceToTarget = 937.f;
 	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 10.f, 12.f);
@@ -113,10 +120,14 @@ bool FAesirBossAttackTimingTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("A declined phase two chain exposes the boss"), OpeningDuration(Action::LightAttack, true, false, true) > 1.f);
 	TestTrue(TEXT("A full follow through leaves the longest opening"),
 		OpeningDuration(Action::LightAttack, true, true, false) > OpeningDuration(Action::HeavyAttack, true, false, true));
-	TestEqual(TEXT("First landed contact, including a delayed return"), ContactDamageScale(0), 1.f);
-	TestEqual(TEXT("Two heavy contacts cost 45 HP"), 30.f * (ContactDamageScale(0) + ContactDamageScale(1)), 45.f);
-	TestEqual(TEXT("Three light contacts cost 37 HP"), 20.f * ContactDamageScale(0) +
-		20.f * ContactDamageScale(1) + 20.f * ContactDamageScale(2), 37.f);
+	TestTrue(TEXT("Dash recovery is punishable"), OpeningDuration(Action::GapCloserSkill, false, false, false) > 1.5f);
+	TestEqual(TEXT("No opening before a possible dash link"), OpeningDuration(Action::GapCloserSkill, true, false, false), 0.f);
+	TestTrue(TEXT("Reward a two-second return after the chain"), OpeningDuration(Action::HeavyAttack, true, true, false) > 2.f);
+	TestEqual(TEXT("First landed contact, including a delayed return"), ContactDamageScale(0), 0.70f);
+	TestTrue(TEXT("Two heavy contacts cost 28.5 HP"), FMath::IsNearlyEqual(
+		30.f * (ContactDamageScale(0) + ContactDamageScale(1)), 28.5f, KINDA_SMALL_NUMBER));
+	TestTrue(TEXT("Three light contacts cost 22.0 HP"), FMath::IsNearlyEqual(
+		20.f * (ContactDamageScale(0) + ContactDamageScale(1) + ContactDamageScale(2)), 22.0f, KINDA_SMALL_NUMBER));
 	TestTrue(TEXT("Leave 140ms to evade"), FMath::IsNearlyEqual(LockPosition(0.75f, 0.14f), 0.61f));
 	TestEqual(TEXT("Preserve short windup"), LockPosition(0.1f, 0.14f), 0.05f);
 	TestEqual(TEXT("No window falls back to actual notify"), LockPosition(-1.0f, 0.14f), -1.0f);
@@ -265,6 +276,9 @@ bool FAesirBossPhaseTwoTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Exactly half"), ShouldEnterPhaseTwo(true, 50.f, 100.f));
 	TestFalse(TEXT("Lethal damage"), ShouldEnterPhaseTwo(true, 0.f, 100.f));
 	TestFalse(TEXT("Uninitialized health"), ShouldEnterPhaseTwo(true, 1.f, 0.f));
+	TestTrue(TEXT("A stagger leads into the shorter brace"), BraceDuration(1.5) < BraceDuration(PhaseBraceDelay));
+	TestTrue(TEXT("Normal brace ends before attacks resume"), PhaseBraceDelay + BraceDuration(PhaseBraceDelay) < PhaseBreather);
+	TestTrue(TEXT("A combo cannot follow immediately after the brace"), PhaseFirstLinkDelay > PhaseBreather + 1.f);
 	TestFalse(TEXT("Phase one unchanged"), CanLink(false, 3., 0., 190.f, 1.f));
 	TestFalse(TEXT("Player escaped"), CanLink(true, 3., 0., 340.f, 1.f));
 	TestFalse(TEXT("Side roll escapes"), CanLink(true, 3., 0., 190.f, 0.f));
@@ -305,8 +319,10 @@ bool FAesirBossCounterWindowTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("First strike doubles poise damage"), Poise->GetCurrentPoise(), Max - 20.f);
 		Poise->ApplyPoiseDamage(10.f);
 		TestEqual(TEXT("Second strike is normal"), Poise->GetCurrentPoise(), Max - 30.f);
-		Poise->OpenCounterWindow(1.9f);
+		Poise->OpenCounterWindow(AesirBossAttackTiming::OpeningDuration(EAesirBossAction::HeavyAttack, false, false, false));
 		for (int32 Frame = 0; Frame < 13; ++Frame) World->Tick(LEVELTICK_TimeOnly, 0.1f);
+		TestTrue(TEXT("Heavy recovery holds through a delayed approach"), Poise->IsInCounterRecovery());
+		for (int32 Frame = 0; Frame < 7; ++Frame) World->Tick(LEVELTICK_TimeOnly, 0.1f);
 		TestTrue(TEXT("The bonus outlasts forced recovery"), !Poise->IsInCounterRecovery() && Poise->IsCounterWindowOpen());
 		Poise->OpenCounterWindow(0.05f);
 		World->Tick(LEVELTICK_TimeOnly, 0.1f);

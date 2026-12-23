@@ -26,7 +26,9 @@ bool UAesirPoiseComponent::OpenCounterWindow(float Duration)
 	if (!World || Duration <= 0.f || bIsBroken || CurrentPoise <= 0.f)
 		return false;
 
-	RecoveryEnd = World->GetTimeSeconds() + FMath::Min(1.1f, Duration);
+	// Hold the last cut a little longer after a follow-through. The first
+	// landed punish consumes the opening and releases this lock immediately.
+	RecoveryEnd = World->GetTimeSeconds() + FMath::Min(Duration >= 2.f ? 1.85f : 1.1f, Duration);
 	CounterWindowEnd = World->GetTimeSeconds() + Duration;
 	return true;
 }

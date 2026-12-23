@@ -478,6 +478,7 @@ private:
 			CombatStartedAt = FPlatformTime::Seconds();
 			if (IsSparRun())
 			{
+				bCaptureFinisher = FParse::Param(FCommandLine::Get(), TEXT("AesirCaptureFinisher"));
 				int32 Seed = 1001;
 				FParse::Value(FCommandLine::Get(), TEXT("AesirSparSeed="), Seed);
 				SparringPlayer.Begin(RunCase, Seed, CombatStartedAt);
@@ -636,6 +637,21 @@ private:
 			ProbeCounter(*CastChecked<AAesirPlayerCharacter>(Controller->GetPawn()),
 				*CastChecked<ACharacter>(Boss), BossHealth->GetCurrentHealth());
 		}
+		if (bCaptureFinisher && !bCapturedPhase && BossAI->GetBossActionComponent() && BossAI->GetBossActionComponent()->IsPhaseTwo())
+		{
+			if (PhaseCaptureAt < 0.) PhaseCaptureAt = World->GetTimeSeconds() + .6;
+			else if (World->GetTimeSeconds() >= PhaseCaptureAt)
+			{
+				const auto* Enemy = Cast<AAesirEnemyCharacter>(Boss);
+				if (Enemy && (Enemy->IsStunned() || Enemy->IsDodging() || Enemy->IsDefending() || Enemy->IsExecutingMovementAction()))
+					PhaseCaptureAt = World->GetTimeSeconds() + .38;
+				else
+				{
+					CaptureFinisherFrame(TEXT("PhaseTwo"));
+					bCapturedPhase = true;
+				}
+			}
+		}
 		if (bProbeHalfHealth && PlayerHealth->GetCurrentHealth() > 0.f && PlayerHealth->GetCurrentHealth() <= InitialPlayerHealth * 0.30f)
 		{
 			if (LowHealthAt < 0.0) LowHealthAt = World->GetTimeSeconds();
@@ -774,6 +790,12 @@ private:
 			: true;
 	}
 
+	void CaptureFinisherFrame(const TCHAR* Name) const
+	{
+		const FString Path = bCaptureFinisher ? FPaths::GetPath(Screenshot) / (FString(Name) + TEXT(".png")) : FString(Name);
+		FScreenshotRequest::RequestScreenshot(Path, true, false);
+	}
+
 	bool VerifyResult(AAesirCombatPrototypeGameMode* GameMode, AAesirCombatPrototypePlayerController* Controller)
 	{
 		if (GameMode->IsPresentingVictory() && !GameMode->IsPresentingExecution())
@@ -793,8 +815,8 @@ private:
 				else if (PromptAt < 0.)
 				{
 					PromptAt = World->GetTimeSeconds();
-					if (bProbeExecution || bProbeVictory)
-						FScreenshotRequest::RequestScreenshot(TEXT("ExecutionReady"), true, false);
+					if (bProbeExecution || bProbeVictory || bCaptureFinisher)
+						CaptureFinisherFrame(TEXT("ExecutionReady"));
 				}
 				else if (!bPressedOne && World->GetTimeSeconds() - PromptAt >= (bWaitForKneel ? 5.5 : .55))
 				{
@@ -814,26 +836,27 @@ private:
 				Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::One, IE_Released, 0.f));
 				ExecutionStartedAt = World->GetTimeSeconds();
 			}
-			if (bProbeExecution && !bCapturedLift && World->GetTimeSeconds() - ExecutionStartedAt >= 2.5)
+			if ((bProbeExecution || bCaptureFinisher) && !bCapturedLift && World->GetTimeSeconds() - ExecutionStartedAt >= 2.5)
 			{
-				FScreenshotRequest::RequestScreenshot(TEXT("ExecutionLift"), true, false);
+				CaptureFinisherFrame(TEXT("ExecutionLift"));
 				bCapturedLift = true;
 			}
-			if (bProbeExecution && !bCapturedFall && World->GetTimeSeconds() - ExecutionStartedAt >= 3.56)
+			if ((bProbeExecution || bCaptureFinisher) && !bCapturedFall && World->GetTimeSeconds() - ExecutionStartedAt >= 3.56)
 			{
-				FScreenshotRequest::RequestScreenshot(TEXT("ExecutionFall"), true, false);
+				CaptureFinisherFrame(TEXT("ExecutionFall"));
 				bCapturedFall = true;
 			}
-			if (bProbeExecution && !bCapturedExecution && World->GetTimeSeconds() - ExecutionStartedAt >= 0.65)
+			if ((bProbeExecution || bCaptureFinisher) && !bCapturedExecution && World->GetTimeSeconds() - ExecutionStartedAt >= 0.65)
 			{
-				FScreenshotRequest::RequestScreenshot(TEXT("Execution"), true, false);
+				CaptureFinisherFrame(TEXT("Execution"));
 				bCapturedExecution = true;
 			}
 			return true;
 		}
 		if (bProbeExecution && !bCapturedExecution) return Finish(TEXT("Missing execution presentation."));
 		if (GameMode->GetMatchResult() == EAesirMatchResult::None) { return true; }
-		if ((bProbeVictory || bProbeExecution) && (!bPressedOne || ExecutionStartedAt < 0. ||
+		const bool bSparVictory = IsSparRun() && GameMode->GetMatchResult() == EAesirMatchResult::Victory;
+		if ((bSparVictory || bProbeVictory || bProbeExecution) && (!bPressedOne || ExecutionStartedAt < 0. ||
 			World->GetTimeSeconds() - ExecutionStartedAt < 4.2))
 			return Finish(TEXT("Missing kneel, confirmed finisher or slow ending."));
 		SparringPlayer.ReleaseGuard();
@@ -1166,6 +1189,9 @@ private:
 	bool bCapturedLift = false;
 	double PromptAt = -1.;
 	bool bProbeExecution = false;
+	bool bCaptureFinisher = false;
+	bool bCapturedPhase = false;
+	double PhaseCaptureAt = -1.;
 	bool bExecutionPressed = false;
 	float ExecutionFraction = 0.20f;
 	double ExecutionStartedAt = -1.0;
@@ -1207,7 +1233,7 @@ TSharedPtr<FRun> ActiveRun;
 
 FAutoConsoleCommandWithWorldAndArgs RunCommand(
 	TEXT("Aesir.Match.Smoke"),
-	TEXT("Aesir.Match.Smoke Victory|Defeat|MenuQuit|VictoryQuit|DefeatQuit|BTCombat|RLCombat|RLFallback|RLReengage|SparAggressive|SparBalanced|SparDefensive. Verify Main results, Quit buttons or Boss combat."),
+	TEXT("Aesir.Match.Smoke Victory|Defeat|MenuQuit|VictoryQuit|DefeatQuit|BTCombat|RLCombat|RLFallback|RLReengage|SparAggressive|SparBalanced|SparCounter|SparDefensive. Verify Main results, Quit buttons or Boss combat."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (GIsEditor || !World || World->WorldType != EWorldType::Game)
@@ -1223,7 +1249,7 @@ FAutoConsoleCommandWithWorldAndArgs RunCommand(
 		const TArray<FString> Cases = {
 			TEXT("Victory"), TEXT("Defeat"), TEXT("MenuQuit"), TEXT("VictoryQuit"), TEXT("DefeatQuit"),
 			TEXT("BTCombat"), TEXT("RLCombat"), TEXT("RLFallback"), TEXT("RLReengage"),
-			TEXT("SparAggressive"), TEXT("SparBalanced"), TEXT("SparDefensive")
+			TEXT("SparAggressive"), TEXT("SparBalanced"), TEXT("SparCounter"), TEXT("SparDefensive")
 		};
 		const FString* RunCase = Args.Num() == 1 ? Cases.FindByPredicate([&Args](const FString& Candidate)
 		{
@@ -1231,7 +1257,7 @@ FAutoConsoleCommandWithWorldAndArgs RunCommand(
 		}) : nullptr;
 		if (!RunCase)
 		{
-			UE_LOG(LogAesirWarden, Error, TEXT("MATCH_MAIN_SMOKE_FAIL: expected Victory, Defeat, MenuQuit, VictoryQuit, DefeatQuit, BTCombat, RLCombat, RLFallback, RLReengage, SparAggressive, SparBalanced or SparDefensive."));
+			UE_LOG(LogAesirWarden, Error, TEXT("MATCH_MAIN_SMOKE_FAIL: expected Victory, Defeat, MenuQuit, VictoryQuit, DefeatQuit, BTCombat, RLCombat, RLFallback, RLReengage, SparAggressive, SparBalanced, SparCounter or SparDefensive."));
 			FPlatformMisc::RequestExitWithStatus(false, 1);
 			return;
 		}

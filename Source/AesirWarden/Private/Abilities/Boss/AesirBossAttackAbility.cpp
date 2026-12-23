@@ -292,6 +292,8 @@ void UAesirBossAttackAbility::ActivateAbility(
 			break;
 
 		case EAesirBossAction::GapCloserSkill:
+			// The warped dash keeps its authored montage and damage windows.
+			BladeVariant = TEXT("GapCloser");
 			ActiveCombatComponent->TryGapCloserSkill();
 			break;
 
@@ -360,7 +362,7 @@ void UAesirBossAttackAbility::ActivateAbility(
 		if (End > 0.0f)
 		{
 			ComboPosition = End + AesirBossAttackTiming::LinkDelay(AttackAction);
-			if (bCustom && !bPhaseTwo) BladeRecoveryAt = End;
+			if (!bPhaseTwo && (bCustom || AttackAction == EAesirBossAction::GapCloserSkill)) BladeRecoveryAt = End;
 		}
 	}
 	const float HeavyLead = bPhaseTwo
