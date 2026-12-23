@@ -10,8 +10,6 @@
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Components/Button.h"
 #include "Components/CapsuleComponent.h"
-#include "Components/ProgressBar.h"
-#include "Components/TextBlock.h"
 #include "Containers/Ticker.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -101,7 +99,8 @@ private:
 		return false;
 	}
 
-	bool ShowsCombatHUD(AActor* Boss, const TCHAR* ExpectedState, float ResourcePercent) const
+	bool HasCleanHUDAndAbilityState(AActor* Boss, const UAesirCompanionCombatComponent& Executor,
+		EAesirExplosionHUDState ExpectedState) const
 	{
 		TArray<UUserWidget*> Widgets;
 		UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World.Get(), Widgets, UAesirCombatHUDWidget::StaticClass(), true);
@@ -110,12 +109,18 @@ private:
 		{
 			return false;
 		}
-		const UWidget* AlicePanel = HUD->GetWidgetFromName(TEXT("AliceCombatPanel"));
-		const UTextBlock* State = Cast<UTextBlock>(HUD->GetWidgetFromName(TEXT("Txt_AliceBurstState")));
-		const UProgressBar* Resource = Cast<UProgressBar>(HUD->GetWidgetFromName(TEXT("PB_AliceResource")));
-		return AlicePanel && AlicePanel->IsVisible() && State && State->IsVisible() && Resource && Resource->IsVisible() &&
-			State->GetText().ToString().Contains(ExpectedState) &&
-			FMath::IsNearlyEqual(Resource->GetPercent(), ResourcePercent * 0.01f, 0.01f);
+		for (const TCHAR* Name : {TEXT("AliceCombatPanel"), TEXT("Txt_AliceBurstState"), TEXT("Txt_AliceResource"),
+			TEXT("PB_AliceResource"), TEXT("Txt_AlicePoiseBurst")})
+		{
+			const UWidget* Legacy = HUD->GetWidgetFromName(Name);
+			if (Legacy && Legacy->IsVisible()) { return false; }
+		}
+
+		// The player no longer sees the executor's cooldown and resource counters.
+		const FAesirExplosionHUDStatus Status = Executor.GetExplosionHUDStatus();
+		return Executor.GetCombatTarget() == Boss && Status.State == ExpectedState && Status.MaxResource > 0.f &&
+			(Status.CooldownRemaining > 0.f) == (ExpectedState == EAesirExplosionHUDState::Cooldown) &&
+			FMath::IsNearlyEqual(Status.Resource / Status.MaxResource, Executor.GetResourcePercent() * 0.01f, 0.01f);
 	}
 
 	bool Tick(float)
@@ -305,9 +310,10 @@ private:
 			{
 				return Wait > 12.0 ? Finish(TEXT("Timed out waiting for companion combat encounter binding.")) : true;
 			}
-			if (!ShowsCombatHUD(Boss, TEXT("就绪"), AliceCombat->GetResourcePercent()))
+			if (Combat->GetActiveCombatComponent() != AliceCombat ||
+				!HasCleanHUDAndAbilityState(Boss, *AliceCombat, EAesirExplosionHUDState::Ready))
 			{
-				return Wait > 12.0 ? Finish(TEXT("The viewport HUD did not bind the actual boss and show Alice ready.")) : true;
+				return Wait > 12.0 ? Finish(TEXT("Expected a clean Boss HUD and a ready Alice explosion.")) : true;
 			}
 			UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_MAIN_SMOKE_HUD_READY_OK"));
 			BossHpBeforeStep = ReadActorGasHealth(Boss);
@@ -384,12 +390,13 @@ private:
 			const double Wait = Now - StageStartedAt;
 			if (!bCooldownHUDVerified)
 			{
-				// Cooldown starts at activation, so sample the HUD before waiting for the receipt.
+				// Sample the active cooldown before waiting for the receipt.
 				if (Wait < 0.12) { return true; }
 				const float ResourcePercent = AliceCombat->GetResourcePercent();
-				if (!ShowsCombatHUD(Boss, TEXT("冷却"), ResourcePercent))
+				if (Combat->GetActiveCombatComponent() != AliceCombat ||
+					!HasCleanHUDAndAbilityState(Boss, *AliceCombat, EAesirExplosionHUDState::Cooldown))
 				{
-					return Wait < 0.7 ? true : Finish(TEXT("The viewport HUD did not display Alice cooldown and spent resource."));
+					return Wait < 0.7 ? true : Finish(TEXT("Expected a clean Boss HUD while Alice was on cooldown."));
 				}
 				bCooldownHUDVerified = true;
 				UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_MAIN_SMOKE_HUD_COOLDOWN_OK: resource_ratio=%.3f"), ResourcePercent * 0.01f);

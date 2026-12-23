@@ -409,7 +409,7 @@ bool FCompanionExplorationExecutionTest::RunTest(const FString&)
 		TestFalse(TEXT("The story alone cannot qualify for the bridge ending"),
 			NormalLine.EqualTo(RavenExchange.Opening));
 		TestFalse(TEXT("Without both clues Alice avoids the bridge callback"), NormalLine.EqualTo(ClueLine));
-		Controller->ObserveCallout(FText::GetEmpty(), FLinearColor::White, 1.2f);
+		Controller->ObserveCombatReaction(1.2f);
 		auto Warn = [Controller](float HP, double Now, bool bChat = false)
 		{
 			return Controller->TryWarnPlayer(HP, 200.f, Now, bChat);

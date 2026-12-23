@@ -379,6 +379,8 @@ private:
 	bool bHasCompletedAttackWindowThisStep = false;
 	double AttackWindowEndedTime = -1.0;
 	bool bAttackTraceActive = false;
+	bool bBossImpactPending = false;
+	void SampleBossImpact(const FVector& BladeTip, bool bLastSample);
 	bool bResolvingWeaponSweep = false;
 	bool bTelegraphActive = false;
 	FTimerHandle RecoveryCancelTimerHandle;

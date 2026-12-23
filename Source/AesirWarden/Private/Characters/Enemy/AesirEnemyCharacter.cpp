@@ -22,7 +22,6 @@
 #include "Combat/AesirCombatStateComponent.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Combat/AesirPoiseComponent.h"
-#include "Combat/AesirCombatVFXSubsystem.h"
 #include "Engine/World.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Components/PointLightComponent.h"
@@ -620,19 +619,6 @@ void AAesirEnemyCharacter::HandleAttackTelegraphStarted(
 		return;
 	}
 
-	if (UWorld* World = GetWorld(); World && (AttackType == EAesirAttackType::Heavy ||
-		GuardInteraction != EAesirGuardInteraction::Blockable))
-	{
-		const AAesirCombatPrototypeGameMode* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
-		if (Mode && Mode->GetMatchBoss() == this && Mode->GetMatchResult() == EAesirMatchResult::None)
-		{
-			if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
-			{
-				VFX->StartBossWarning(this, GuardInteraction == EAesirGuardInteraction::Unblockable);
-			}
-		}
-	}
-
 	UPointLightComponent* Light = TelegraphLight.Get();
 	if (!IsValid(Light))
 	{
@@ -643,13 +629,13 @@ void AAesirEnemyCharacter::HandleAttackTelegraphStarted(
 	{
 	case EAesirGuardInteraction::Unblockable:
 		Light->SetLightColor(FLinearColor(1.0f, 0.08f, 0.06f));
-		Light->SetIntensity(14000.0f);
+		Light->SetIntensity(5500.0f);
 		Light->SetAttenuationRadius(520.0f);
 		break;
 
 	case EAesirGuardInteraction::PerfectGuardRequired:
 		Light->SetLightColor(FLinearColor(1.0f, 0.63f, 0.10f));
-		Light->SetIntensity(9000.0f);
+		Light->SetIntensity(4100.0f);
 		Light->SetAttenuationRadius(400.0f);
 		break;
 
@@ -666,13 +652,6 @@ void AAesirEnemyCharacter::HandleAttackTelegraphStarted(
 
 void AAesirEnemyCharacter::HandleAttackTelegraphEnded()
 {
-	if (UWorld* World = GetWorld())
-	{
-		if (UAesirCombatVFXSubsystem* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
-		{
-			VFX->StopBossWarning(this);
-		}
-	}
 	if (UPointLightComponent* Light = TelegraphLight.Get(); IsValid(Light))
 	{
 		Light->SetVisibility(false);

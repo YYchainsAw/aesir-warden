@@ -222,13 +222,19 @@ private:
 	{
 		HUD->RefreshHUDSources();
 		const auto* Bar = Cast<UProgressBar>(HUD->GetWidgetFromName(TEXT("PB_BossPoise")));
-		const auto* State = Cast<UTextBlock>(HUD->GetWidgetFromName(TEXT("Txt_BossPoiseState")));
+		const UWidget* Label = HUD->GetWidgetFromName(TEXT("Txt_BossPoiseState"));
 		if (!BossPoise.IsValid() || HUD->GetDisplayedBoss() != BossPoise->GetOwner() ||
-			!Bar || !Bar->IsVisible() || !State || !State->IsVisible() || State->GetText().IsEmpty() ||
-			BossPoise->IsBroken() != bBroken || State->GetText().ToString().Contains(TEXT("破韧")) != bBroken ||
+			!Bar || !Bar->IsVisible() || (Label && Label->IsVisible()) || BossPoise->IsBroken() != bBroken ||
 			!FMath::IsNearlyEqual(Bar->GetPercent(), bBroken ? 0.0f : 1.0f))
 		{
-			Finish(TEXT("The real Boss and its poise readout disagree."));
+			Finish(TEXT("Expected only the live Boss poise bar without its legacy caption."));
+			return false;
+		}
+		const FLinearColor Track = Bar->GetWidgetStyle().BackgroundImage.TintColor.GetSpecifiedColor();
+		const bool bRedTrack = Track.A > 0.f && Track.R > Track.G && Track.R > Track.B;
+		if (bRedTrack != bBroken)
+		{
+			Finish(TEXT("The empty poise track should turn red only during a break."));
 			return false;
 		}
 		return true;

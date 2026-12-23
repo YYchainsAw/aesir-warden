@@ -3,19 +3,18 @@
 #include "UI/AesirCombatHUDWidget.h"
 #include "UI/SAesirSkillGuide.h"
 #include "Widgets/SOverlay.h"
+#include "UI/AesirDialoguePanel.h"
+#include "Services/Companion/CompanionChatSubsystem.h"
 
 #include "Abilities/AesirAttributeSet.h"
 #include "Abilities/AesirPlayerAttributeSet.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "AI/Boss/AesirBossAIController.h"
-#include "AI/Boss/AesirBossActionComponent.h"
-#include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Tags/AesirGameplayTags.h"
-#include "Internationalization/TextKey.h"
 #include "Blueprint/WidgetTree.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
@@ -23,6 +22,7 @@
 #include "Combat/AesirPoiseComponent.h"
 #include "Combat/AesirTargetingComponent.h"
 #include "Components/Border.h"
+#include "Containers/StringConv.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
 #include "Components/HorizontalBox.h"
@@ -56,7 +56,6 @@
 namespace AesirHUD
 {
 	const FLinearColor Ivory(0.96f, 0.91f, 0.79f);
-	const FLinearColor Steel(0.72f, 0.90f, 1.0f);
 	const FLinearColor Frost(0.39f, 0.91f, 0.97f);
 	const FLinearColor Brass(0.76f, 0.52f, 0.21f);
 	const FLinearColor Night(0.008f, 0.019f, 0.031f, 0.87f);
@@ -128,26 +127,27 @@ void UAesirCombatHUDWidget::ResolveWidgets()
 	PlayerHealthTrail = Cast<UProgressBar>(GetWidgetFromName(TEXT("PB_PlayerHealthTrail")));
 	GuardPressureBar = Cast<UProgressBar>(GetWidgetFromName(TEXT("PB_GuardPressure")));
 	HealthValueText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_PlayerHealth")));
-	GuardStateText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_GuardState")));
+	GuardIcon = Cast<UImage>(GetWidgetFromName(TEXT("Img_Guard")));
 	CachedBossPanel = GetWidgetFromName(TEXT("BossPanel"));
 	BossHealthBar = Cast<UProgressBar>(GetWidgetFromName(TEXT("PB_BossHealth")));
 	BossNameText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_BossName")));
 	BossDivider = GetWidgetFromName(TEXT("Img_BossDivider"));
 	BossPoiseBar = Cast<UProgressBar>(GetWidgetFromName(TEXT("PB_BossPoise")));
-	BossPoiseText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_BossPoiseState")));
 	AbilityPanel = Cast<UHorizontalBox>(GetWidgetFromName(TEXT("HB_Abilities")));
-	BossTelegraphPanel = Cast<UBorder>(GetWidgetFromName(TEXT("BossTelegraphPanel")));
-	BossTelegraphText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_BossTelegraph")));
 	MessageStrip = Cast<UBorder>(GetWidgetFromName(TEXT("HUDMessageStrip")));
-	DiscoveryText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_AliceDiscovery")));
+	Dialogue = Cast<UAesirDialoguePanel>(GetWidgetFromName(TEXT("AliceDialogue")));
+	DialogueLine = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_AliceLine")));
+	DialoguePrompt = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_AliceAction")));
 	RoutePanel = GetWidgetFromName(TEXT("RouteHintPanel"));
 	RouteText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_RouteHint")));
 	CombatCalloutText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_CombatCallout")));
-	AlicePanel = Cast<UBorder>(GetWidgetFromName(TEXT("AliceCombatPanel")));
-	AliceBurstText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_AliceBurstState")));
-	AlicePoiseBurstText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_AlicePoiseBurst")));
-	AliceResourceBar = Cast<UProgressBar>(GetWidgetFromName(TEXT("PB_AliceResource")));
-	AliceResourceText = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_AliceResource")));
+	// Older widget blueprints may still contain these readouts.
+	for (const TCHAR* Name : {TEXT("Txt_GuardState"), TEXT("Txt_BossPoiseState"), TEXT("BossTelegraphPanel"),
+		TEXT("Txt_BossTelegraph"), TEXT("AliceCombatPanel"), TEXT("Txt_AliceBurstState"),
+		TEXT("Txt_AlicePoiseBurst"), TEXT("PB_AliceResource"), TEXT("Txt_AliceResource")})
+	{
+		if (auto* Legacy = GetWidgetFromName(Name)) Legacy->SetVisibility(ESlateVisibility::Collapsed);
+	}
 }
 
 void UAesirCombatHUDWidget::EnsureCombatReadouts()
@@ -236,83 +236,83 @@ void UAesirCombatHUDWidget::EnsureCombatReadouts()
 		AddStud();
 	};
 
-	// Older cooked HUDs have a decorative divider immediately below the health frame.
-	// Use that space for live poise and keep the attack warning below both rows.
-	double TelegraphTop = 150.0;
+	auto Icon = [this](UCanvasPanel* Parent, FName Name, const TCHAR* Asset, FVector2D Position,
+		double Size, FLinearColor Tint) -> UImage*
+	{
+		if (auto* Existing = Cast<UImage>(GetWidgetFromName(Name))) return Existing;
+		auto* Texture = LoadObject<UTexture2D>(nullptr, Asset);
+		if (!Texture) return nullptr;
+		auto* Image = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), Name);
+		Image->SetBrushFromTexture(Texture);
+		Image->SetColorAndOpacity(Tint);
+		Image->SetVisibility(ESlateVisibility::Collapsed);
+		auto* Slot = Parent->AddChildToCanvas(Image);
+		Slot->SetPosition(Position);
+		Slot->SetSize(FVector2D(Size, Size));
+		return Image;
+	};
+	// Align the thin poise track with the inset of the existing health frame.
 	auto* BossCanvas = Cast<UCanvasPanel>(CachedBossPanel.Get());
-	UWidget* HealthFrame = GetWidgetFromName(TEXT("BossHealthFrame"));
+	auto* HealthFrame = GetWidgetFromName(TEXT("BossHealthFrame"));
 	auto* HealthSlot = HealthFrame ? Cast<UCanvasPanelSlot>(HealthFrame->Slot) : nullptr;
 	auto* BossSlot = BossCanvas ? Cast<UCanvasPanelSlot>(BossCanvas->Slot) : nullptr;
-	if (BossSlot && HealthSlot && HealthFrame->GetParent() == BossCanvas && HealthSlot->GetSize().X > 80.0)
+	if (BossSlot && HealthSlot && HealthFrame->GetParent() == BossCanvas && HealthSlot->GetSize().X > 80.)
 	{
-		const FVector2D Row = HealthSlot->GetPosition() + FVector2D(0.0, HealthSlot->GetSize().Y + 1.0);
-		constexpr double LabelWidth = 72.0;
-		constexpr double RowHeight = 26.0;
-		if (!BossPoiseText.IsValid())
-		{
-			UTextBlock* Label = CreateLabel(TEXT("Txt_BossPoiseState"), 15, ETextJustify::Center);
-			Label->SetVisibility(ESlateVisibility::Collapsed);
-			UCanvasPanelSlot* LabelSlot = BossCanvas->AddChildToCanvas(Label);
-			LabelSlot->SetPosition(Row);
-			LabelSlot->SetSize(FVector2D(LabelWidth, RowHeight));
-			BossPoiseText = Label;
-		}
+		const FVector2D Row = HealthSlot->GetPosition() + FVector2D(10., HealthSlot->GetSize().Y + 5.);
 		if (!BossPoiseBar.IsValid())
 		{
-			UProgressBar* Bar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("PB_BossPoise"));
-			Bar->bIsVariable = false;
+			auto* Bar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("PB_BossPoise"));
 			Bar->SetBarFillStyle(EProgressBarFillStyle::Scale);
-			Bar->SetBorderPadding(FVector2D(1.0, 1.0));
-			Bar->SetFillColorAndOpacity(AesirHUD::Amber);
+			Bar->SetBorderPadding(FVector2D::ZeroVector);
 			Bar->SetVisibility(ESlateVisibility::Collapsed);
-			UCanvasPanelSlot* BarSlot = BossCanvas->AddChildToCanvas(Bar);
-			BarSlot->SetPosition(Row + FVector2D(LabelWidth + 4.0, 9.0));
-			BarSlot->SetSize(FVector2D(HealthSlot->GetSize().X - LabelWidth - 7.0, 8.0));
+			BossCanvas->AddChildToCanvas(Bar);
 			BossPoiseBar = Bar;
 		}
-		FVector2D PanelSize = BossSlot->GetSize();
-		PanelSize.Y = FMath::Max(PanelSize.Y, Row.Y + RowHeight);
-		BossSlot->SetSize(PanelSize);
-		TelegraphTop = FMath::Max(TelegraphTop, BossSlot->GetPosition().Y + PanelSize.Y + 8.0);
-	}
-	if (!BossTelegraphText.IsValid())
-	{
-		UBorder* Panel = CreatePanel(TEXT("BossTelegraphPanel"), FMargin(15.0f, 7.0f));
-		UTextBlock* Label = CreateLabel(TEXT("Txt_BossTelegraph"), 24, ETextJustify::Center);
-		Label->SetVisibility(ESlateVisibility::Collapsed);
-		Label->SetWrapTextAt(680.f);
-		FrameMessage(Panel, Label);
-		Place(Panel, FVector2D(0.5f, 0.0f), FVector2D(0.5f, 0.0f), FVector2D(0.0, TelegraphTop));
-		BossTelegraphPanel = Panel;
-		BossTelegraphText = Label;
-	}
-	if (!DiscoveryText.IsValid())
-	{
-		auto* Label = CreateLabel(TEXT("Txt_AliceDiscovery"), 23, ETextJustify::Center);
-		Label->SetColorAndOpacity(FSlateColor(AesirHUD::Ivory));
-		Label->SetVisibility(ESlateVisibility::Collapsed);
-		Label->SetWrapTextAt(820.f);
-		DiscoveryText = Label;
-		// In Main the two runtime messages occupy a single lane. Leave a custom
-		// Blueprint callout in its authored slot if the designer already supplied one.
-		if (CombatCalloutText.IsValid())
+		if (auto* BarSlot = Cast<UCanvasPanelSlot>(BossPoiseBar->Slot))
 		{
-			Place(Label, FVector2D(0.5, 0.74), FVector2D(0.5, 0.5), FVector2D::ZeroVector);
+			BarSlot->SetPosition(Row);
+			BarSlot->SetSize(FVector2D(HealthSlot->GetSize().X - 20., 5.));
 		}
-		else
+		const FVector2D PanelSize = BossSlot->GetSize();
+		BossSlot->SetSize(FVector2D(PanelSize.X, FMath::Max(PanelSize.Y, Row.Y + 5.)));
+
+		// Only one cue at a time, level with the frame rather than over the fight.
+		const FVector2D Cue = HealthSlot->GetPosition() + FVector2D(-49., HealthSlot->GetSize().Y * .5 - 19.);
+		ParryIcon = Icon(BossCanvas, TEXT("Img_Parry"), TEXT("/Game/Aesir/UI/Art/Emberhold/T_EH_shield.T_EH_shield"), Cue, 38., AesirHUD::Amber);
+		DodgeIcon = Icon(BossCanvas, TEXT("Img_Dodge"), TEXT("/Game/Aesir/UI/Art/Emberhold/T_EH_lightning.T_EH_lightning"), Cue, 38., FLinearColor(1.f,.13f,.055f));
+		ExecutionIcon = Icon(BossCanvas, TEXT("Img_Execute"), TEXT("/Game/Aesir/UI/Art/Emberhold/T_EH_sword.T_EH_sword"), Cue, 38., AesirHUD::Amber);
+	}
+	if (auto* PlayerCanvas = Cast<UCanvasPanel>(GetWidgetFromName(TEXT("PlayerVitals"))))
+	{
+		auto* Frame = GetWidgetFromName(TEXT("GuardPressureFrame"));
+		auto* GuardSlot = Frame ? Cast<UCanvasPanelSlot>(Frame->Slot) : nullptr;
+		if (GuardSlot && Frame->GetParent() == PlayerCanvas)
 		{
-			UBorder* Strip = CreatePanel(TEXT("HUDMessageStrip"), FMargin(16.f, 10.f));
-			auto* Messages = WidgetTree->ConstructWidget<UOverlay>();
-			Messages->AddChildToOverlay(Label)->SetHorizontalAlignment(HAlign_Center);
-			UTextBlock* Callout = CreateLabel(TEXT("Txt_CombatCallout"), 24, ETextJustify::Center);
-			Callout->SetWrapTextAt(820.f);
-			Callout->SetVisibility(ESlateVisibility::Collapsed);
-			Messages->AddChildToOverlay(Callout)->SetHorizontalAlignment(HAlign_Center);
-			CombatCalloutText = Callout;
-			MessageStrip = Strip;
-			FrameMessage(Strip, Messages);
-			Place(Strip, FVector2D(0.5, 0.74), FVector2D(0.5, 0.5), FVector2D::ZeroVector);
+			const FVector2D Offset(GuardSlot->GetSize().X + 10., GuardSlot->GetSize().Y * .5 - 13.);
+			BurstIndicator = Icon(PlayerCanvas, TEXT("Img_AliceOrder"), TEXT("/Game/Aesir/UI/Art/Emberhold/T_EH_lightning.T_EH_lightning"),
+				GuardSlot->GetPosition() + Offset, 26., AesirHUD::Frost);
 		}
+	}
+	if (!Dialogue.IsValid())
+	{
+		Dialogue = UAesirDialoguePanel::AddCaption(*WidgetTree, *RootCanvas, TEXT("Txt_AliceLine"));
+		DialogueLine = Cast<UTextBlock>(GetWidgetFromName(TEXT("Txt_AliceLine")));
+		auto* Prompt = CreateLabel(TEXT("Txt_AliceAction"), 18, ETextJustify::Left);
+		Prompt->SetColorAndOpacity(FSlateColor(FLinearColor(.94f,.74f,.43f)));
+		Prompt->SetWrapTextAt(400.f);
+		Dialogue->AddChildToVerticalBox(Prompt)->SetPadding(FMargin(0,6,0,0));
+		DialoguePrompt = Prompt;
+	}
+	if (!CombatCalloutText.IsValid())
+	{
+		UBorder* Strip = CreatePanel(TEXT("HUDMessageStrip"), FMargin(16.f, 10.f));
+		UTextBlock* Callout = CreateLabel(TEXT("Txt_CombatCallout"), 24, ETextJustify::Center);
+		Callout->SetWrapTextAt(820.f);
+		Callout->SetVisibility(ESlateVisibility::Collapsed);
+		CombatCalloutText = Callout;
+		MessageStrip = Strip;
+		FrameMessage(Strip, Callout);
+		Place(Strip, FVector2D(0.5, 0.74), FVector2D(0.5, 0.5), FVector2D::ZeroVector);
 	}
 	if (!RoutePanel.IsValid())
 	{
@@ -339,52 +339,6 @@ void UAesirCombatHUDWidget::EnsureCombatReadouts()
 		RoutePanel = Panel;
 		RouteText = Label;
 	}
-	if (!CombatCalloutText.IsValid())
-	{
-		UTextBlock* Label = CreateLabel(TEXT("Txt_CombatCallout"), 26, ETextJustify::Center);
-		Label->SetVisibility(ESlateVisibility::Collapsed);
-		Place(Label, FVector2D(0.5f, 0.72f), FVector2D(0.5f, 0.5f), FVector2D::ZeroVector);
-		CombatCalloutText = Label;
-	}
-	if (!AlicePanel.IsValid())
-	{
-		UBorder* Panel = CreatePanel(TEXT("AliceCombatPanel"), FMargin(14.0f, 8.0f));
-		USizeBox* Size = WidgetTree->ConstructWidget<USizeBox>();
-		Size->SetWidthOverride(352.0f);
-		Size->SetContent(Panel);
-		const float BottomOffset = AbilityPanel && !AbilityEntries.IsEmpty() ? -180.0f : -64.0f;
-		Place(Size, FVector2D(1.0f, 1.0f), FVector2D(1.0f, 1.0f), FVector2D(-72.0f, BottomOffset));
-		UVerticalBox* Readouts = WidgetTree->ConstructWidget<UVerticalBox>();
-		Panel->SetContent(Readouts);
-		UTextBlock* Burst = CreateLabel(TEXT("Txt_AliceBurstState"), 21, ETextJustify::Left);
-		Burst->SetAutoWrapText(true);
-		Readouts->AddChildToVerticalBox(Burst);
-		UTextBlock* PoiseBurst = CreateLabel(TEXT("Txt_AlicePoiseBurst"), 17, ETextJustify::Left);
-		PoiseBurst->SetAutoWrapText(true);
-		PoiseBurst->SetVisibility(ESlateVisibility::Collapsed);
-		Readouts->AddChildToVerticalBox(PoiseBurst)->SetPadding(FMargin(0.0f, 4.0f, 0.0f, 0.0f));
-		UTextBlock* Resource = CreateLabel(TEXT("Txt_AliceResource"), 17, ETextJustify::Left);
-		Resource->SetColorAndOpacity(FSlateColor(AesirHUD::Ivory));
-		Readouts->AddChildToVerticalBox(Resource)->SetPadding(FMargin(0.0f, 4.0f, 0.0f, 5.0f));
-		UProgressBar* Bar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("PB_AliceResource"));
-		FProgressBarStyle BarStyle;
-		BarStyle.BackgroundImage.DrawAs = ESlateBrushDrawType::Image;
-		BarStyle.BackgroundImage.TintColor = FSlateColor(FLinearColor(0.06f, 0.11f, 0.16f));
-		BarStyle.FillImage.DrawAs = ESlateBrushDrawType::Image;
-		BarStyle.FillImage.TintColor = FSlateColor(FLinearColor::White);
-		Bar->SetWidgetStyle(BarStyle);
-		Bar->SetBorderPadding(FVector2D::ZeroVector);
-		Bar->SetFillColorAndOpacity(AesirHUD::Frost);
-		USizeBox* Track = WidgetTree->ConstructWidget<USizeBox>();
-		Track->SetHeightOverride(5.0f);
-		Track->SetContent(Bar);
-		Readouts->AddChildToVerticalBox(Track);
-		AlicePanel = Panel;
-		AliceBurstText = Burst;
-		AlicePoiseBurstText = PoiseBurst;
-		AliceResourceBar = Bar;
-		AliceResourceText = Resource;
-	}
 }
 
 void UAesirCombatHUDWidget::NativePreConstruct()
@@ -410,9 +364,6 @@ void UAesirCombatHUDWidget::NativeConstruct()
 	Super::NativeConstruct();
 	ResolveWidgets();
 	EnsureCombatReadouts();
-	DisplayedAliceState.Reset();
-	DisplayedAliceResource = INDEX_NONE;
-	DisplayedAliceMaxResource = INDEX_NONE;
 	if (UWorld* World = GetWorld())
 	{
 		RouteMarkers.Reset();
@@ -436,6 +387,9 @@ void UAesirCombatHUDWidget::NativeConstruct()
 			break;
 		}
 	}
+	if (auto* GI = GetGameInstance())
+		if (auto* Chat = GI->GetSubsystem<UCompanionChatSubsystem>())
+			Chat->OnReplyReceived.AddUniqueDynamic(this, &ThisClass::HandleLateReply);
 	RebuildAbilitySlots();
 	RefreshHUDSources();
 	if (UWorld* World = GetWorld())
@@ -443,6 +397,7 @@ void UAesirCombatHUDWidget::NativeConstruct()
 		World->GetTimerManager().SetTimer(RefreshTimer, this, &UAesirCombatHUDWidget::RefreshHUDSources, 0.1f, true);
 		if (UAesirCombatFeedbackSubsystem* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>())
 		{
+			Feedback->OnAliceSpeech.AddUObject(this, &ThisClass::HandleAliceSpeech);
 			CombatCalloutHandle = Feedback->OnCombatCallout.AddUObject(
 				this, &UAesirCombatHUDWidget::HandleCombatCallout);
 		}
@@ -458,14 +413,22 @@ void UAesirCombatHUDWidget::NativeDestruct()
 		{
 			if (UAesirCombatFeedbackSubsystem* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>())
 			{
+				Feedback->OnAliceSpeech.RemoveAll(this);
 				Feedback->OnCombatCallout.Remove(CombatCalloutHandle);
 			}
 			CombatCalloutHandle.Reset();
 		}
 	}
+	if (auto* GI = GetGameInstance())
+		if (auto* Chat = GI->GetSubsystem<UCompanionChatSubsystem>())
+			Chat->OnReplyReceived.RemoveDynamic(this, &ThisClass::HandleLateReply);
+	SpeechRemaining = 0.f;
+	RemainingReply.Reset();
+	bCaptionRequested = false;
+	RouteSpeech = SpokenLine = FText::GetEmpty();
+	if (Dialogue.IsValid()) Dialogue->SetVisibility(ESlateVisibility::Collapsed);
 	CombatCalloutTimeRemaining = 0.f;
 	if (CombatCalloutText.IsValid()) CombatCalloutText->SetVisibility(ESlateVisibility::Collapsed);
-	if (DiscoveryText.IsValid()) DiscoveryText->SetVisibility(ESlateVisibility::Collapsed);
 	if (MessageStrip.IsValid()) MessageStrip->SetVisibility(ESlateVisibility::Collapsed);
 	UnbindPlayer();
 	UnbindBoss();
@@ -522,6 +485,12 @@ void UAesirCombatHUDWidget::BindBoss(AActor* Boss)
 	if (DisplayedBoss.Get() == Boss && BossASC.Get() == ASC && BossCombat.Get() == Combat) return;
 	UnbindBoss();
 	DisplayedBoss = Boss;
+	if (Boss && CombatCalloutTimeRemaining > 0.f)
+	{
+		CombatCalloutTimeRemaining = 0.f;
+		if (MessageStrip.IsValid()) MessageStrip->SetVisibility(ESlateVisibility::Collapsed);
+		if (CombatCalloutText.IsValid()) CombatCalloutText->SetVisibility(ESlateVisibility::Collapsed);
+	}
 	BossASC = ASC;
 	BossCombat = Combat;
 	if (ASC)
@@ -574,6 +543,7 @@ void UAesirCombatHUDWidget::UnbindBoss()
 	BossCombat.Reset();
 	BossASC.Reset();
 	DisplayedBoss.Reset();
+	if (BurstIndicator.IsValid()) BurstIndicator->SetVisibility(ESlateVisibility::Collapsed);
 	RefreshBossPoise();
 	HandleBossTelegraphEnded();
 }
@@ -616,7 +586,8 @@ void UAesirCombatHUDWidget::RefreshHUDSources()
 	RefreshBossVitals();
 	RefreshRouteHint();
 	RefreshAbilitySlots();
-	RefreshAliceStatus();
+	RefreshBurstIndicator();
+	RefreshDialogue();
 }
 
 void UAesirCombatHUDWidget::RefreshRouteHint()
@@ -653,31 +624,12 @@ void UAesirCombatHUDWidget::RefreshRouteHint()
 		}
 	}
 
-	if (UTextBlock* Label = DiscoveryText.Get())
-	{
-		const auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
-		const auto* AI = RouteCompanion.IsValid() ? Cast<AAesirCompanionAIController>(RouteCompanion->GetController()) : nullptr;
-		const bool bShowDiscovery = AI && PC && !PC->IsCompanionChatOpen() &&
-			!DisplayedBoss.IsValid() && (!RouteLesson.IsValid() || !RouteLesson->IsActive()) &&
-			CombatCalloutTimeRemaining <= 0.f && FlowDirector.IsValid() &&
-			FlowDirector->GetFlowState() == EAesirLevelFlowState::Exploration;
-		FText InteractionHint = bShowDiscovery ? AI->GetDiscoveryHint() : FText::GetEmpty();
-		if (bShowDiscovery && InteractionHint.IsEmpty() && AI->CanGreetAlice())
-			InteractionHint = LOCTEXT("AliceGreet", "H    和艾莉打招呼");
-		if (!InteractionHint.IsEmpty() && !Label->GetText().EqualTo(InteractionHint)) Label->SetText(InteractionHint);
-		const ESlateVisibility MessageVisibility = !InteractionHint.IsEmpty() ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-		Label->SetVisibility(MessageVisibility);
-		if (MessageStrip.IsValid() && CombatCalloutTimeRemaining <= 0.f)
-		{
-			MessageStrip->SetRenderOpacity(1.f);
-			MessageStrip->SetVisibility(MessageVisibility);
-		}
-	}
 	const double Now = GetWorld()->GetTimeSeconds();
 	// A tutorial callout can outlast the walk to the next sign. Defer the
 	// entry decision until there is room for the hint and it is still relevant.
 	if (Nearby != CurrentMarker.Get() && (!Nearby || CombatCalloutTimeRemaining <= 0.0f))
 	{
+		RouteSpeech = FText::GetEmpty();
 		CurrentMarker = Nearby;
 		MarkerEnteredAt = Now;
 		if (auto* Marker = Cast<AAesirBossEntrance>(Nearby); Marker && !AnnouncedMarkers.Contains(Marker))
@@ -699,7 +651,7 @@ void UAesirCombatHUDWidget::RefreshRouteHint()
 				if (!CompanionHint.IsEmpty())
 				{
 					AnnouncedMarkers.Add(Marker);
-					Hint = CompanionHint;
+					RouteSpeech = CompanionHint;
 					UE_LOG(LogAesirWarden, Display, TEXT("ALICE_ROUTE_HINT: %s"), *Marker->GetName());
 				}
 			}
@@ -712,7 +664,8 @@ void UAesirCombatHUDWidget::RefreshRouteHint()
 		}
 	}
 	const double Age = Now - MarkerEnteredAt;
-	const bool bShow = Nearby && Age < 5.0 && CombatCalloutTimeRemaining <= 0.0f;
+	if (!Nearby || Age >= 5.0) RouteSpeech = FText::GetEmpty();
+	const bool bShow = RouteSpeech.IsEmpty() && Nearby && Age < 5.0 && CombatCalloutTimeRemaining <= 0.0f;
 	const ESlateVisibility HintVisibility = bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
 	if (Panel->GetVisibility() != HintVisibility) Panel->SetVisibility(HintVisibility);
 	// Turning updates the direction without restarting the five-second hint.
@@ -771,14 +724,14 @@ void UAesirCombatHUDWidget::RefreshPlayerVitals()
 		if (GuardPressureBar->GetPercent() != Pressure) GuardPressureBar->SetPercent(Pressure);
 		if (GuardPressureBar->GetFillColorAndOpacity() != Fill) GuardPressureBar->SetFillColorAndOpacity(Fill);
 	}
-	if (GuardStateText)
+	if (GuardIcon)
 	{
-		const FText State = bBroken ? LOCTEXT("GuardBroken", "已破防") : bNearBreak
-			? LOCTEXT("GuardNearBreak", "防御压力 · 即将破防") : LOCTEXT("GuardPressure", "防御压力");
-		const FSlateColor Color(bBroken || bNearBreak ? AesirHUD::Danger : AesirHUD::Ivory);
-		if (!GuardStateText->GetText().IdenticalTo(State)) GuardStateText->SetText(State);
-		if (GuardStateText->GetColorAndOpacity() != Color) GuardStateText->SetColorAndOpacity(Color);
+		GuardIcon->SetColorAndOpacity(bBroken || bNearBreak ? Fill : AesirHUD::Brass);
+		GuardIcon->SetRenderScale(bBroken ? FVector2D(1.3, 1.3) : FVector2D(1., 1.));
 	}
+	// Keep the exact amount for the same critical threshold as Alice's low-health warning.
+	if (HealthValueText)
+		HealthValueText->SetVisibility(Ratio > 0.f && Ratio <= .30f ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
 void UAesirCombatHUDWidget::RefreshBossVitals()
@@ -800,95 +753,78 @@ void UAesirCombatHUDWidget::RefreshBossVitals()
 	}
 	if (BossNameText)
 	{
-		const auto* Pawn = Cast<APawn>(DisplayedBoss.Get());
-		const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
-		const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
-		FText Name = bBossPinned && !PinnedBossName.IsEmpty() ? PinnedBossName : LOCTEXT("Boss", "首领");
-		if (Actions && Actions->IsPhaseTwo())
-			Name = FText::Format(LOCTEXT("BossPhaseTwo", "{0}  ·  第二阶段"), Name);
+		const FText Name = bBossPinned && !PinnedBossName.IsEmpty() ? PinnedBossName : LOCTEXT("Boss", "首领");
 		if (!BossNameText->GetText().EqualTo(Name)) BossNameText->SetText(Name);
 	}
 	RefreshBossPoise();
-	RefreshBossOpportunity();
+	RefreshBossCue();
 }
 
-void UAesirCombatHUDWidget::RefreshBossOpportunity()
+void UAesirCombatHUDWidget::SetBossCue(EBossCue Cue)
 {
-	// The attack warning owns this row until its notify ends. In particular,
-	// don't replace a return cut with a low-health execution hint.
-	if (bBossTelegraphActive || !BossTelegraphText.IsValid()) return;
+	if (Cue == ActiveCue) return;
+	ActiveCue = Cue;
+	auto Show = [Cue](UImage* Icon, EBossCue State)
+	{
+		if (Icon) Icon->SetVisibility(Cue == State ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	};
+	Show(ParryIcon.Get(), EBossCue::Parry);
+	Show(DodgeIcon.Get(), EBossCue::Dodge);
+	Show(ExecutionIcon.Get(), EBossCue::Execute);
+}
+
+void UAesirCombatHUDWidget::RefreshBossCue()
+{
 	const auto* Boss = Cast<AAesirEnemyCharacter>(DisplayedBoss.Get());
 	const auto* Combat = BossCombat.Get();
 	const auto* Poise = Boss ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
-	const float Remaining = Poise ? Poise->GetCounterWindowRemaining() : 0.f;
 	const bool bThreat = Combat && (Combat->IsDamageWindowActive() ||
 		(Combat->IsAttacking() && !(Poise && Poise->IsInCounterRecovery())));
-	if (!Boss || bThreat || Boss->IsDodging() || Boss->IsDefending() ||
-		(BossASC.IsValid() && BossASC->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable)))
-	{
-		HideBossPrompt();
-		return;
-	}
+	const bool bOpening = Boss && !Telegraph.IsSet() && !bThreat && !Boss->IsDodging() && !Boss->IsDefending() &&
+		BossASC.IsValid() && !BossASC->HasMatchingGameplayTag(AesirGameplayTags::State_Invulnerable);
 
-	const bool bFinish = UAesirCombatComponent::IsExecutionTarget(Boss);
-	if (Remaining > 0.f)
+	// Never invite a counter through a follow-up, even on a nearly defeated boss.
+	EBossCue Cue = EBossCue::None;
+	if (Telegraph.IsSet())
 	{
-		// Round up to the next tenth so a live window never shows 0.0.
-		FNumberFormattingOptions Format;
-		Format.SetMinimumFractionalDigits(1).SetMaximumFractionalDigits(1);
-		const FText Time = FText::AsNumber(FMath::CeilToInt(Remaining * 10.f) / 10.0, &Format);
-		SetBossPrompt(FText::Format(bFinish
-			? LOCTEXT("TimedFinisher", "破绽 · 重击处决　{0} 秒")
-			: LOCTEXT("TimedCounter", "破绽 · 首击双倍削韧　{0} 秒"), Time),
-			bFinish ? AesirHUD::Amber : AesirHUD::Frost);
+		if (*Telegraph == EAesirGuardInteraction::Unblockable) Cue = EBossCue::Dodge;
+		else if (*Telegraph == EAesirGuardInteraction::PerfectGuardRequired) Cue = EBossCue::Parry;
 	}
-	else if (bFinish)
+	else if (bOpening && UAesirCombatComponent::IsExecutionTarget(Boss)) Cue = EBossCue::Execute;
+	SetBossCue(Cue);
+
+	if (auto* Bar = BossPoiseBar.Get())
 	{
-		SetBossPrompt(LOCTEXT("FinishAvailable", "重击命中可处决"), AesirHUD::Amber);
-	}
-	else
-	{
-		HideBossPrompt();
+		const bool bCounter = bOpening && Poise && !Poise->IsBroken() && Poise->IsCounterWindowOpen();
+		const FLinearColor Tint = bCounter ? AesirHUD::Frost : AesirHUD::Amber;
+		if (Bar->GetFillColorAndOpacity() != Tint) Bar->SetFillColorAndOpacity(Tint);
+		Bar->SetRenderScale(FVector2D(1., bCounter ? 1.6 : 1.));
 	}
 }
 
 void UAesirCombatHUDWidget::RefreshBossPoise()
 {
-	UProgressBar* Bar = BossPoiseBar.Get();
-	UTextBlock* Label = BossPoiseText.Get();
-	if (!Bar || !Label) return;
-
+	auto* Bar = BossPoiseBar.Get();
+	if (!Bar) return;
 	AActor* Boss = DisplayedBoss.Get();
 	const auto* Poise = Boss ? Boss->FindComponentByClass<UAesirPoiseComponent>() : nullptr;
-	const bool bShow = IsValid(Poise) && FMath::IsFinite(Poise->GetMaxPoise()) && Poise->GetMaxPoise() > 0.0f &&
+	const bool bShow = IsValid(Poise) && FMath::IsFinite(Poise->GetMaxPoise()) && Poise->GetMaxPoise() > 0.f &&
 		FMath::IsFinite(Poise->GetCurrentPoise());
-	const ESlateVisibility PoiseVisibility = bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-	if (Bar->GetVisibility() != PoiseVisibility) Bar->SetVisibility(PoiseVisibility);
-	if (Label->GetVisibility() != PoiseVisibility) Label->SetVisibility(PoiseVisibility);
+	Bar->SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 	if (UWidget* Divider = BossDivider.Get())
-	{
-		const ESlateVisibility Ornament = Boss && !bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-		if (Divider->GetVisibility() != Ornament) Divider->SetVisibility(Ornament);
-	}
-	const float Ratio = bShow ? SafeRatio(Poise->GetCurrentPoise(), Poise->GetMaxPoise()) : 0.0f;
+		Divider->SetVisibility(Boss && !bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	const float Ratio = bShow ? SafeRatio(Poise->GetCurrentPoise(), Poise->GetMaxPoise()) : 0.f;
 	if (Bar->GetPercent() != Ratio) Bar->SetPercent(Ratio);
-	if (!bShow)
-	{
-		if (!Label->GetText().IsEmpty()) Label->SetText(FText::GetEmpty());
-		return;
-	}
+	if (!bShow) return;
 
 	const bool bBroken = Poise->IsBroken();
-	const FText State = bBroken ? LOCTEXT("BossPoiseBroken", "已破韧") : LOCTEXT("BossPoise", "韧性");
-	if (!Label->GetText().IdenticalTo(State))
+	if (!LastPoiseBroken.IsSet() || *LastPoiseBroken != bBroken)
 	{
-		Label->SetText(State);
-		Label->SetColorAndOpacity(FSlateColor(bBroken ? AesirHUD::Danger : AesirHUD::Amber));
-		// A broken target has zero fill. Color the exposed track to keep the break visible.
+		LastPoiseBroken = bBroken;
+		// A broken target has zero fill, so tint the exposed track.
 		FProgressBarStyle Style;
 		Style.BackgroundImage.DrawAs = ESlateBrushDrawType::Image;
-		Style.BackgroundImage.TintColor = FSlateColor(bBroken ? FLinearColor(0.66f, 0.12f, 0.055f, 0.88f)
-			: AesirHUD::Night);
+		Style.BackgroundImage.TintColor = FSlateColor(bBroken ? FLinearColor(.66f, .12f, .055f, .88f) : AesirHUD::Night);
 		Style.FillImage.DrawAs = ESlateBrushDrawType::Image;
 		Style.FillImage.TintColor = FSlateColor(FLinearColor::White);
 		Bar->SetWidgetStyle(Style);
@@ -898,9 +834,39 @@ void UAesirCombatHUDWidget::RefreshBossPoise()
 void UAesirCombatHUDWidget::NativeTick(const FGeometry& MyGeometry, float DeltaSeconds)
 {
 	Super::NativeTick(MyGeometry, DeltaSeconds);
+	if (SpeechRemaining > 0.f)
+	{
+		SpeechRemaining = FMath::Max(0.f, SpeechRemaining - DeltaSeconds);
+		if (SpeechRemaining <= 0.f)
+		{
+			if (!RemainingReply.IsEmpty()) ShowReplyPage();
+			RefreshDialogue();
+		}
+	}
+	auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
+	// Chat and speech occupy exactly the same space. Hide speech before this
+	// frame is painted, without waiting for the 100 ms route refresh.
+	if (PC && PC->IsCompanionChatOpen() && Dialogue.IsValid() && Dialogue->IsVisible())
+	{
+		RefreshDialogue();
+	}
+	else if (Dialogue.IsValid() && Dialogue->IsVisible())
+	{
+		// Fade the compact caption independently of the bars. Entering chat bypasses the fade.
+		const float Alpha = FMath::FInterpConstantTo(Dialogue->GetRenderOpacity(),
+			bCaptionRequested ? 1.f : 0.f, DeltaSeconds, bCaptionRequested ? 7.f : 5.f);
+		Dialogue->SetRenderOpacity(Alpha);
+		if (!bCaptionRequested && Alpha <= 0.f) Dialogue->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	// Fade only the HUD content so this widget keeps ticking through chat and combat handoff.
+	if (UWidget* Content = GetRootWidget())
+	{
+		const float Target = PC && PC->IsCompanionChatOpen() ? 0.f : 1.f;
+		if (Content->GetRenderOpacity() != Target)
+			Content->SetRenderOpacity(FMath::FInterpConstantTo(Content->GetRenderOpacity(), Target, DeltaSeconds, 6.f));
+	}
 	if (auto Guide = SkillGuide.Pin(); Guide && HealthValueText)
 	{
-		auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
 		const auto Phase = FlowDirector.IsValid() ? FlowDirector->GetFlowState() : EAesirLevelFlowState::Exploration;
 		const bool bGameplay = (Phase == EAesirLevelFlowState::Exploration || Phase == EAesirLevelFlowState::BossCombat)
 			&& LastHealth > 0.f && PC && PC->GetPawn() && !PC->IsPaused() && !PC->IsCompanionChatOpen();
@@ -908,12 +874,10 @@ void UAesirCombatHUDWidget::NativeTick(const FGeometry& MyGeometry, float DeltaS
 	}
 	if (MessageStrip.IsValid())
 	{
-		// Use the scaled Slate geometry rather than physical pixels. Keep long
-		// companion lines and multi-line combat callouts clear of the corners.
 		const float Width = FMath::Clamp(float(MyGeometry.GetLocalSize().X) * .62f - 76.f, 240.f, 820.f);
-		for (UTextBlock* Label : {DiscoveryText.Get(), CombatCalloutText.Get()})
+		if (UTextBlock* Label = CombatCalloutText.Get())
 		{
-			if (Label && !FMath::IsNearlyEqual(Label->GetWrapTextAt(), Width)) Label->SetWrapTextAt(Width);
+			if (!FMath::IsNearlyEqual(Label->GetWrapTextAt(), Width)) Label->SetWrapTextAt(Width);
 		}
 	}
 	if (PlayerHealthBar && PlayerHealthTrail && HealthTrailRatio != PlayerHealthBar->GetPercent())
@@ -939,152 +903,113 @@ void UAesirCombatHUDWidget::NativeTick(const FGeometry& MyGeometry, float DeltaS
 	}
 }
 
-void UAesirCombatHUDWidget::HandleBossTelegraphStarted(
-	EAesirAttackType AttackType, EAesirGuardInteraction GuardInteraction)
+void UAesirCombatHUDWidget::HandleBossTelegraphStarted(EAesirAttackType, EAesirGuardInteraction GuardInteraction)
 {
-	bBossTelegraphActive = true;
-	const auto* Pawn = Cast<APawn>(DisplayedBoss.Get());
-	const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
-	const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
-	const bool bFollow = Actions && Actions->IsStartingFollowThrough();
-	FText Instruction;
-	FLinearColor Color;
-	switch (GuardInteraction)
-	{
-	case EAesirGuardInteraction::Unblockable:
-		Instruction = LOCTEXT("UnblockableTelegraph", "不可格挡 · 闪避");
-		Color = AesirHUD::Danger;
-		break;
-	case EAesirGuardInteraction::PerfectGuardRequired:
-		Instruction = AttackType == EAesirAttackType::GapCloser
-			? LOCTEXT("GapCloserTelegraph", "突进 · 精准格挡或闪避")
-			: bFollow ? LOCTEXT("CleaveTelegraph", "劈斩 · 精准格挡或闪避")
-			: LOCTEXT("HeavyTelegraph", "强攻 · 精准格挡或闪避");
-		Color = AesirHUD::Amber;
-		break;
-	default:
-		Instruction = bFollow ? LOCTEXT("ReversalTelegraph", "回斩 · 可格挡") : LOCTEXT("BlockableTelegraph", "可格挡");
-		Color = AesirHUD::Steel;
-		break;
-	}
-	SetBossPrompt(Instruction, Color);
-}
-
-void UAesirCombatHUDWidget::SetBossPrompt(const FText& Text, FLinearColor Color)
-{
-	UTextBlock* Telegraph = BossTelegraphText.Get();
-	if (!Telegraph) return;
-	if (!Telegraph->GetText().EqualTo(Text)) Telegraph->SetText(Text);
-	if (Telegraph->GetColorAndOpacity() != FSlateColor(Color)) Telegraph->SetColorAndOpacity(FSlateColor(Color));
-	Telegraph->SetVisibility(ESlateVisibility::HitTestInvisible);
-	if (UBorder* Panel = BossTelegraphPanel.Get()) Panel->SetVisibility(ESlateVisibility::HitTestInvisible);
+	Telegraph = GuardInteraction;
+	RefreshBossCue();
 }
 
 void UAesirCombatHUDWidget::HandleBossTelegraphEnded()
 {
-	bBossTelegraphActive = false;
-	HideBossPrompt();
+	Telegraph.Reset();
+	RefreshBossCue();
 }
 
-void UAesirCombatHUDWidget::HideBossPrompt()
+void UAesirCombatHUDWidget::RefreshBurstIndicator()
 {
-	if (UTextBlock* Telegraph = BossTelegraphText.Get(); IsValid(Telegraph))
-	{
-		Telegraph->SetVisibility(ESlateVisibility::Collapsed);
-	}
-	if (UBorder* Panel = BossTelegraphPanel.Get()) Panel->SetVisibility(ESlateVisibility::Collapsed);
+	auto* Icon = BurstIndicator.Get();
+	if (!Icon) return;
+	auto* GI = GetGameInstance();
+	const auto* Companion = GI ? GI->GetSubsystem<UCompanionCombatSubsystem>() : nullptr;
+	const bool bPending = DisplayedBoss.IsValid() && Companion && Companion->IsPoiseBurstPending();
+	Icon->SetVisibility(bPending ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
 }
 
-void UAesirCombatHUDWidget::RefreshAliceStatus()
+void UAesirCombatHUDWidget::HandleLateReply(const FCompanionChatReply& Reply)
 {
-	UBorder* Panel = AlicePanel.Get();
-	UTextBlock* Burst = AliceBurstText.Get();
-	UTextBlock* Resource = AliceResourceText.Get();
-	UProgressBar* Bar = AliceResourceBar.Get();
-	if (!Panel || !Burst || !Resource || !Bar) return;
+	// Chat has its own scrollback. A late reply must fit in a small gameplay caption.
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
+	if (Reply.CompanionId != TEXT("companion.alice") || Reply.ReplyText.IsEmpty() ||
+		(PC && PC->IsCompanionChatOpen())) return;
+	RemainingReply = Reply.ReplyText.Replace(TEXT("\r"), TEXT(" ")).Replace(TEXT("\n"), TEXT(" ")).TrimStartAndEnd();
+	if (RemainingReply.IsEmpty()) return;
+	ShowReplyPage();
+	RefreshDialogue();
+}
 
-	const UWorld* World = GetWorld();
-	const UGameInstance* Instance = World ? World->GetGameInstance() : nullptr;
-	const UCompanionCombatSubsystem* Companion = Instance ? Instance->GetSubsystem<UCompanionCombatSubsystem>() : nullptr;
-	const UAesirCompanionCombatComponent* Executor = Companion ? Companion->GetActiveCombatComponent() : nullptr;
-	const FAesirExplosionHUDStatus Status = Executor ? Executor->GetExplosionHUDStatus() : FAesirExplosionHUDStatus{};
-	const bool bShowAbility = Status.State != EAesirExplosionHUDState::Unavailable;
-	const AAesirCombatPrototypePlayerController* Controller = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
-	UTextBlock* PoiseBurst = AlicePoiseBurstText.Get();
-	const bool bShowPoiseBurst = PoiseBurst && Companion && Controller &&
-		Controller->GetCompanionPoiseBurstKey().IsValid() && Companion->CanShowPoiseBurst();
-	const ESlateVisibility PanelVisibility = (bShowAbility || bShowPoiseBurst)
-		? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-	if (Panel->GetVisibility() != PanelVisibility) Panel->SetVisibility(PanelVisibility);
-	if (PoiseBurst)
+void UAesirCombatHUDWidget::ShowReplyPage()
+{
+	constexpr int32 Limit = 40;
+	int32 End = FMath::Min(RemainingReply.Len(), Limit);
+	if (End < RemainingReply.Len())
 	{
-		const ESlateVisibility PoiseBurstVisibility = bShowPoiseBurst ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-		if (PoiseBurst->GetVisibility() != PoiseBurstVisibility) PoiseBurst->SetVisibility(PoiseBurstVisibility);
-		if (bShowPoiseBurst)
+		// Prefer a natural pause; keep a UTF-16 pair together even on a hard wrap.
+		int32 Pause = 0;
+		for (int32 I = End - 1; I >= Limit / 2; --I)
 		{
-			const FText State = Companion->GetPoiseBurstStatus();
-			const FText Label = FText::Format(LOCTEXT("AlicePoiseBurstKey", "[{0}] {1}"),
-				Controller->GetCompanionPoiseBurstKey().GetDisplayName(),
-				State.IsEmpty() ? LOCTEXT("AlicePoiseBurstReady", "预备破韧爆破") : State);
-			if (!PoiseBurst->GetText().EqualTo(Label)) PoiseBurst->SetText(Label);
-			const FSlateColor Color(State.IsEmpty() ? AesirHUD::Steel : AesirHUD::Amber);
-			if (PoiseBurst->GetColorAndOpacity() != Color) PoiseBurst->SetColorAndOpacity(Color);
+			if (FCString::Strchr(TEXT("。！？.!?"), RemainingReply[I]))
+			{
+				Pause = I + 1;
+				break;
+			}
+			if (!Pause && FCString::Strchr(TEXT("；，、,; "), RemainingReply[I])) Pause = I + 1;
 		}
+		if (Pause) End = Pause;
+		if (StringConv::IsHighSurrogate(RemainingReply[End - 1])) --End;
 	}
-	const ESlateVisibility AbilityVisibility = bShowAbility ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed;
-	if (Burst->GetVisibility() != AbilityVisibility) Burst->SetVisibility(AbilityVisibility);
-	if (Resource->GetVisibility() != AbilityVisibility) Resource->SetVisibility(AbilityVisibility);
-	if (USizeBox* Track = Cast<USizeBox>(Bar->GetParent()))
-	{
-		if (Track->GetVisibility() != AbilityVisibility) Track->SetVisibility(AbilityVisibility);
-	}
-	if (!bShowAbility) return;
+	SpokenLine = FText::FromString(RemainingReply.Left(End).TrimEnd());
+	SpeechRemaining = FMath::Clamp(End * .15f, 2.8f, 6.f);
+	RemainingReply.RightChopInline(End);
+	RemainingReply.TrimStartInline();
+}
 
-	const float Ratio = SafeRatio(Status.Resource, Status.MaxResource);
-	if (Bar->GetPercent() != Ratio) Bar->SetPercent(Ratio);
-	const int32 CurrentResource = FMath::FloorToInt(Status.Resource);
-	const int32 MaxResource = FMath::FloorToInt(Status.MaxResource);
-	if (CurrentResource != DisplayedAliceResource || MaxResource != DisplayedAliceMaxResource)
-	{
-		DisplayedAliceResource = CurrentResource;
-		DisplayedAliceMaxResource = MaxResource;
-		Resource->SetText(FText::Format(LOCTEXT("AliceResource", "资源 · {0}"), AesirHUD::VitalsText(CurrentResource, MaxResource)));
-	}
+void UAesirCombatHUDWidget::HandleAliceSpeech(const FText& Line, float Duration)
+{
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
+	if (Line.IsEmpty() || !FMath::IsFinite(Duration) || Duration <= 0.f || (PC && PC->IsCompanionChatOpen())) return;
+	RemainingReply.Reset();
+	SpokenLine = Line;
+	SpeechRemaining = Duration;
+	RefreshDialogue();
+}
 
-	const int32 Cooldown = FMath::CeilToInt(Status.CooldownRemaining * 10.0f);
-	if (DisplayedAliceState.IsSet() && DisplayedAliceState.GetValue() == Status.State && DisplayedAliceCooldown == Cooldown) return;
-	DisplayedAliceState = Status.State;
-	DisplayedAliceCooldown = Cooldown;
-
-	FText StateText;
-	FLinearColor Color = AesirHUD::Ivory;
-	switch (Status.State)
+void UAesirCombatHUDWidget::RefreshDialogue()
+{
+	if (!Dialogue.IsValid() || !DialogueLine.IsValid() || !DialoguePrompt.IsValid()) return;
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetOwningPlayer());
+	if (PC && PC->IsCompanionChatOpen())
 	{
-	case EAesirExplosionHUDState::Ready:
-		StateText = LOCTEXT("AliceReady", "就绪");
-		Color = AesirHUD::Steel;
-		break;
-	case EAesirExplosionHUDState::Casting:
-		StateText = LOCTEXT("AliceCasting", "施放中");
-		break;
-	case EAesirExplosionHUDState::Cooldown:
+		SpeechRemaining = 0.f;
+		RemainingReply.Reset();
+		bCaptionRequested = false;
+		Dialogue->SetVisibility(ESlateVisibility::Collapsed);
+		return;
+	}
+	const auto* AI = RouteCompanion.IsValid() ? Cast<AAesirCompanionAIController>(RouteCompanion->GetController()) : nullptr;
+	const bool bExploring = AI && PC && !DisplayedBoss.IsValid() && (!RouteLesson.IsValid() || !RouteLesson->IsActive()) &&
+		FlowDirector.IsValid() && FlowDirector->GetFlowState() == EAesirLevelFlowState::Exploration;
+	FText Line = SpeechRemaining > 0.f ? SpokenLine : FText::GetEmpty();
+	FText Prompt;
+	if (bExploring)
 	{
-		FNumberFormattingOptions Format;
-		Format.SetMinimumFractionalDigits(1).SetMaximumFractionalDigits(1);
-		StateText = FText::Format(LOCTEXT("AliceCooldown", "冷却 {0} 秒"), FText::AsNumber(Cooldown * 0.1f, &Format));
-		Color = AesirHUD::Amber;
-		break;
+		if (Line.IsEmpty()) Line = AI->GetDiscoveryLine().IsEmpty() ? RouteSpeech : AI->GetDiscoveryLine();
+		Prompt = AI->GetDiscoveryPrompt();
+		if (Line.IsEmpty() && Prompt.IsEmpty() && AI->CanGreetAlice())
+			Prompt = LOCTEXT("AliceGreet", "H    和艾莉打招呼");
 	}
-	case EAesirExplosionHUDState::InsufficientResource:
-		StateText = LOCTEXT("AliceLowResource", "资源不足");
-		Color = AesirHUD::Danger;
-		break;
-	default:
-		StateText = LOCTEXT("AliceBlocked", "暂不可用");
-		break;
-	}
-	Burst->SetText(FText::Format(LOCTEXT("AliceExplosion", "Alice 爆炸 · {0}"), StateText));
-	Burst->SetColorAndOpacity(FSlateColor(Color));
+	bCaptionRequested = !Line.IsEmpty() || !Prompt.IsEmpty();
+	if (!bCaptionRequested) return;
+	if (!Dialogue->IsVisible()) Dialogue->SetRenderOpacity(0.f);
+	auto Show = [](UTextBlock* Label, const FText& Text)
+	{
+		if (!Label->GetText().EqualTo(Text)) Label->SetText(Text);
+		Label->SetVisibility(Text.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	};
+	Show(DialogueLine.Get(), Line);
+	Show(DialoguePrompt.Get(), Prompt);
+	const bool bAbilities = AbilityPanel && AbilityPanel->IsVisible();
+	Dialogue->SetClearance(bAbilities ? 120.f : 0.f);
+	Dialogue->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void UAesirCombatHUDWidget::HandleCombatCallout(const FText& CalloutText, FLinearColor Color, float Duration)
@@ -1095,13 +1020,9 @@ void UAesirCombatHUDWidget::HandleCombatCallout(const FText& CalloutText, FLinea
 		return;
 	}
 
-	// This notification is now persistent on the boss row. Keep the center
-	// clear for perfect guard/evade feedback, regardless of display language.
-	static const FTextId ReadyId{FTextKey(TEXT("AesirCombatFeedback")), FTextKey(TEXT("ExecutionReady"))};
-	if (DisplayedBoss.IsValid() && BossTelegraphText.IsValid() && FTextInspector::GetTextId(CalloutText) == ReadyId)
-		return;
+	// Route and tutorial messages must never obscure a boss fight.
+	if (DisplayedBoss.IsValid()) return;
 
-	if (DiscoveryText.IsValid()) DiscoveryText->SetVisibility(ESlateVisibility::Collapsed);
 	if (MessageStrip.IsValid())
 	{
 		MessageStrip->SetRenderOpacity(1.f);

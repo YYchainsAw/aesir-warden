@@ -125,6 +125,18 @@ void AAesirPlayerCharacter::KickBladeCamera(float Strength)
 	if (Scale > 0.f) PC->ClientStartCameraShake(UAesirHeavyHitCameraShake::StaticClass(), Strength * Scale);
 }
 
+void AAesirPlayerCharacter::ReactToBossShock(const FVector& Origin, float Power)
+{
+	const auto* PC = Cast<APlayerController>(GetController());
+	if (!PC || !PC->IsLocalController() || PC->GetViewTarget() != this || IsCameraGuideActive() || IsGASDead()) return;
+	const float Distance = FVector::Distance(Origin, GetActorLocation());
+	const float Pulse = Power * (1.f - FMath::SmoothStep(180.f, 1100.f, Distance));
+	if (Pulse <= 0.f) return;
+	// Share the short contact envelope. Never stack FOV impulses or change the lock target.
+	StrikePulse = FMath::Max(StrikePulse, Pulse);
+	KickBladeCamera(.62f * Pulse);
+}
+
 void AAesirPlayerCharacter::OnBladeContactWindow()
 {
 	if (bPowerWindowPlayed || !CombatComponent || CombatComponent->GetCurrentAttackType() != EAesirAttackType::Heavy) return;

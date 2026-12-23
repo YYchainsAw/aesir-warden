@@ -15,11 +15,13 @@ class AAesirCombatTutorial;
 class AAesirCompanionCharacter;
 class UAesirCombatComponent;
 class UBorder;
+class UImage;
+struct FCompanionChatReply;
+class UAesirDialoguePanel;
 class UHorizontalBox;
 class UProgressBar;
 class UTextBlock;
 class UTexture2D;
-enum class EAesirExplosionHUDState : uint8;
 class UWidgetTree;
 struct FOnAttributeChangeData;
 enum class EAesirAttackType : uint8;
@@ -114,11 +116,11 @@ private:
 	void RefreshPlayerVitals();
 	void RefreshBossVitals();
 	void RefreshBossPoise();
-	void RefreshBossOpportunity();
-	void SetBossPrompt(const FText& Text, FLinearColor Color);
-	void HideBossPrompt();
+	enum class EBossCue : uint8 { None, Parry, Dodge, Execute };
+	void RefreshBossCue();
+	void SetBossCue(EBossCue Cue);
 	void RefreshRouteHint();
-	void RefreshAliceStatus();
+	void RefreshBurstIndicator();
 	void RebuildAbilitySlots();
 	void RefreshAbilitySlots();
 	void HandlePlayerAttributeChanged(const FOnAttributeChangeData& Data);
@@ -138,7 +140,19 @@ private:
 	TWeakObjectPtr<AAesirCombatTutorial> RouteLesson;
 	TWeakPtr<class SAesirSkillGuide> SkillGuide;
 	TWeakObjectPtr<UBorder> MessageStrip;
-	TWeakObjectPtr<UTextBlock> DiscoveryText;
+	TWeakObjectPtr<UAesirDialoguePanel> Dialogue;
+	TWeakObjectPtr<UTextBlock> DialogueLine;
+	TWeakObjectPtr<UTextBlock> DialoguePrompt;
+	FText SpokenLine;
+	float SpeechRemaining = 0.f;
+	bool bCaptionRequested = false;
+	FString RemainingReply;
+	void ShowReplyPage();
+	FText RouteSpeech;
+	void HandleAliceSpeech(const FText& Line, float Duration);
+	void RefreshDialogue();
+	UFUNCTION()
+	void HandleLateReply(const FCompanionChatReply& Reply);
 	TWeakObjectPtr<UWidget> RoutePanel;
 	TWeakObjectPtr<UTextBlock> RouteText;
 	TWeakObjectPtr<AActor> CurrentMarker;
@@ -147,7 +161,9 @@ private:
 	double MarkerEnteredAt = 0.0;
 	FText PinnedBossName;
 	bool bBossPinned = false;
-	bool bBossTelegraphActive = false;
+	TOptional<EAesirGuardInteraction> Telegraph;
+	EBossCue ActiveCue = EBossCue::None;
+	TOptional<bool> LastPoiseBroken;
 	bool bHealthInitialized = false;
 	bool bAbilitySlotsBuilt = false;
 	float LastHealth = -1.0f;
@@ -177,7 +193,7 @@ private:
 	TObjectPtr<UTextBlock> HealthValueText;
 
 	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> GuardStateText;
+	TObjectPtr<UImage> GuardIcon;
 
 	UPROPERTY(Transient)
 	TObjectPtr<UWidget> CachedBossPanel;
@@ -201,17 +217,9 @@ private:
 
 	TWeakObjectPtr<UWidget> BossDivider;
 	TWeakObjectPtr<UProgressBar> BossPoiseBar;
-	TWeakObjectPtr<UTextBlock> BossPoiseText;
-	TWeakObjectPtr<UBorder> BossTelegraphPanel;
-	TWeakObjectPtr<UTextBlock> BossTelegraphText;
+	TWeakObjectPtr<UImage> ParryIcon;
+	TWeakObjectPtr<UImage> DodgeIcon;
+	TWeakObjectPtr<UImage> ExecutionIcon;
+	TWeakObjectPtr<UImage> BurstIndicator;
 	TWeakObjectPtr<UTextBlock> CombatCalloutText;
-	TWeakObjectPtr<UBorder> AlicePanel;
-	TWeakObjectPtr<UTextBlock> AliceBurstText;
-	TWeakObjectPtr<UTextBlock> AlicePoiseBurstText;
-	TWeakObjectPtr<UProgressBar> AliceResourceBar;
-	TWeakObjectPtr<UTextBlock> AliceResourceText;
-	TOptional<EAesirExplosionHUDState> DisplayedAliceState;
-	int32 DisplayedAliceCooldown = 0;
-	int32 DisplayedAliceResource = INDEX_NONE;
-	int32 DisplayedAliceMaxResource = INDEX_NONE;
 };

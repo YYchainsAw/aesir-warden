@@ -10,6 +10,9 @@
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
 #include "GameFramework/PlayerController.h"
+#include "Framework/AesirCombatPrototypePlayerController.h"
+#include "Services/Companion/CompanionCombatSubsystem.h"
+#include "Engine/GameInstance.h"
 
 #define LOCTEXT_NAMESPACE "AesirSkillGuide"
 
@@ -65,10 +68,22 @@ void SAesirSkillGuide::RefreshRows(const APlayerController& PC, const AAesirComb
 	Add(LOCTEXT("Heavy", "重击"), {Heavy});
 	Add(LOCTEXT("Combo", "混合连击"), {Light, Heavy, Heavy}, Focus == EFocus::Finish);
 	Add(LOCTEXT("Charge", "蓄力攻击"), {Heavy}, false, LOCTEXT("Hold", "长按"));
-	Add(LOCTEXT("Block", "格挡"), {Block}, Focus == EFocus::Defend);
-	Add(LOCTEXT("Evade", "闪避"), {Evade}, Focus == EFocus::Defend);
+	const bool bManual = Focus == EFocus::None;
+	Add(bManual ? LOCTEXT("ParryCue", "金盾 · 精准格挡") : LOCTEXT("Block", "格挡"), {Block}, Focus == EFocus::Defend);
+	Add(bManual ? LOCTEXT("DodgeCue", "红闪电 · 闪避") : LOCTEXT("Evade", "闪避"), {Evade}, Focus == EFocus::Defend);
 	Add(LOCTEXT("Roll", "翻滚"), {Evade, Evade});
 	Add(LOCTEXT("Jump", "跳跃"), {Jump});
+	if (bManual)
+	{
+		Add(LOCTEXT("Counter", "蓝条 · 趁势追击"), {Light});
+		Add(LOCTEXT("Finish", "金剑 · 处决"), {Heavy});
+		const auto* Controller = Cast<AAesirCombatPrototypePlayerController>(&PC);
+		const auto* GI = PC.GetGameInstance();
+		const auto* Companion = GI ? GI->GetSubsystem<UCompanionCombatSubsystem>() : nullptr;
+		if (Controller && Companion && Companion->CanShowPoiseBurst())
+			Add(Companion->IsPoiseBurstPending() ? LOCTEXT("Disarm", "取消待命") : LOCTEXT("Arm", "艾莉 · 破韧爆破"),
+				{Controller->GetCompanionPoiseBurstKey()});
+	}
 	if (Lesson && Focus != EFocus::None && Focus != EFocus::Incoming)
 	{
 		if (Focus != EFocus::Duel)

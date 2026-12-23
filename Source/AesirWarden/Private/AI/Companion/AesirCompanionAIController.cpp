@@ -894,11 +894,11 @@ void AAesirCompanionAIController::UpdateAttention(AAesirCompanionCharacter& Alic
 			bCheckedIn ? TEXT("gesture.nod") : TEXT("gesture.enthusiastic_nod");
 		if (Alice.PlayExplorationGesture(Gesture))
 		{
-			const FText Line = bWounded ? NSLOCTEXT("AliceTravel", "Wounds", "艾莉　你伤得不轻。先歇一会儿吧。") :
-				bCheckedIn ? NSLOCTEXT("AliceTravel", "Watch", "艾莉　你看前面，我盯着身后。") :
-				NSLOCTEXT("AliceTravel", "Bow", "艾莉　想看看我拿这把弓还能做什么吗？");
+			const FText Line = bWounded ? NSLOCTEXT("AliceTravel", "Wounds", "你伤得不轻。先歇一会儿吧。") :
+				bCheckedIn ? NSLOCTEXT("AliceTravel", "Watch", "你看前面，我盯着身后。") :
+				NSLOCTEXT("AliceTravel", "Bow", "想看看我拿这把弓还能做什么吗？");
 			if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
-				Feedback->OnCombatCallout.Broadcast(Line, FLinearColor(0.66f, 0.90f, 1.f), 2.6f);
+				Feedback->OnAliceSpeech.Broadcast(Line, 2.6f);
 			LastCheckIn = Player->GetActorLocation();
 			bCheckedIn = true;
 			NextCheckIn = Now + 45.0;
@@ -934,7 +934,7 @@ void AAesirCompanionAIController::ClearGestures()
 	if (CalloutHandle.IsValid())
 	{
 		if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
-			Feedback->OnCombatCallout.Remove(CalloutHandle);
+			Feedback->OnCombatReaction.Remove(CalloutHandle);
 		CalloutHandle.Reset();
 	}
 	if (CombatLesson.IsValid())
@@ -963,7 +963,7 @@ void AAesirCompanionAIController::RefreshGestureTimer()
 		NextWarningAt = CalloutUntil = 0.0;
 		if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
 		{
-			CalloutHandle = Feedback->OnCombatCallout.AddUObject(this, &ThisClass::ObserveCallout);
+			CalloutHandle = Feedback->OnCombatReaction.AddUObject(this, &ThisClass::ObserveCombatReaction);
 			GetWorldTimerManager().SetTimer(GestureTimer, this, &ThisClass::UpdateCombatSupport, 0.15f, true);
 		}
 		return;
@@ -984,7 +984,7 @@ void AAesirCompanionAIController::RefreshGestureTimer()
 	GetWorldTimerManager().SetTimer(GestureTimer, this, &ThisClass::UpdateGestures, 0.05f, true);
 }
 
-void AAesirCompanionAIController::ObserveCallout(const FText&, FLinearColor, float Duration)
+void AAesirCompanionAIController::ObserveCombatReaction(float Duration)
 {
 	CalloutUntil = FMath::Max(CalloutUntil, double(GetWorld()->GetTimeSeconds()) + Duration);
 }
@@ -1014,8 +1014,7 @@ void AAesirCompanionAIController::UpdateCombatSupport()
 	const float Maximum = Player->GetGASMaxHealth();
 	if (!TryWarnPlayer(Health, Maximum, GetWorld()->GetTimeSeconds(), PC->IsCompanionChatOpen())) return;
 	// No montage, directive, facing or ability change. Combat feedback can immediately supersede this line.
-	Feedback->OnCombatCallout.Broadcast(NSLOCTEXT("AliceSupport", "Wounded", "艾莉　你受伤了，先拉开距离！"),
-		FLinearColor(1.0f, 0.80f, 0.51f), 2.2f);
+	Feedback->OnAliceSpeech.Broadcast(NSLOCTEXT("AliceSupport", "Wounded", "你受伤了，先拉开距离！"), 2.2f);
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_LOW_HEALTH: health=%.1f max=%.1f"), Health, Maximum);
 }
 
@@ -1025,20 +1024,20 @@ FAesirVictoryExchange AAesirCompanionAIController::GetVictoryExchange() const
 	if (!Alice || Alice->GetCompanionId() != TEXT("companion.alice") ||
 		!CompanionHealth.IsValid() || CompanionHealth->IsDead()) return {};
 	if (bWarnedThisEncounter)
-		return { NSLOCTEXT("AliceSupport", "Relief", "艾莉　赢了。让我看看你的伤。"),
+		return { NSLOCTEXT("AliceSupport", "Relief", "赢了。让我看看你的伤。"),
 			NSLOCTEXT("AliceSupport", "ReliefReply", "我还能走。你呢？"),
-			NSLOCTEXT("AliceSupport", "ReliefAnswer", "艾莉　我没事。来，扶着我。") };
+			NSLOCTEXT("AliceSupport", "ReliefAnswer", "我没事。来，扶着我。") };
 	if (bHeardCampStory && Discovered.Num() == 2)
-		return { NSLOCTEXT("AliceSupport", "RavenFare", "艾莉　走吧，过桥的钱我带着呢。"),
+		return { NSLOCTEXT("AliceSupport", "RavenFare", "走吧，过桥的钱我带着呢。"),
 			NSLOCTEXT("AliceSupport", "RavenFareReply", "渡鸦给你的那两枚？"),
-			NSLOCTEXT("AliceSupport", "RavenFareAnswer", "艾莉　嗯。留了这么多年，正好一人一枚。") };
+			NSLOCTEXT("AliceSupport", "RavenFareAnswer", "嗯。留了这么多年，正好一人一枚。") };
 	if (Discovered.Num() == 2)
-		return { NSLOCTEXT("AliceSupport", "Coins", "艾莉　过桥的钱，这次我替你付。"),
+		return { NSLOCTEXT("AliceSupport", "Coins", "过桥的钱，这次我替你付。"),
 			NSLOCTEXT("AliceSupport", "CoinsReply", "那晚饭我请。"),
-			NSLOCTEXT("AliceSupport", "CoinsAnswer", "艾莉　说好了。我要两份。") };
-	return { NSLOCTEXT("AliceSupport", "Together", "艾莉　我们做到了。一起回去吧。"),
+			NSLOCTEXT("AliceSupport", "CoinsAnswer", "说好了。我要两份。") };
+	return { NSLOCTEXT("AliceSupport", "Together", "我们做到了。一起回去吧。"),
 		NSLOCTEXT("AliceSupport", "TogetherReply", "谢谢你一直守着我的背后。"),
-		NSLOCTEXT("AliceSupport", "TogetherAnswer", "艾莉　下次也一样。你只管往前。") };
+		NSLOCTEXT("AliceSupport", "TogetherAnswer", "下次也一样。你只管往前。") };
 }
 
 void AAesirCompanionAIController::HandleLessonCompleted()

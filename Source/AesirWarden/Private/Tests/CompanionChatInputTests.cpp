@@ -8,6 +8,8 @@
 #include "Components/Button.h"
 #include "Components/EditableTextBox.h"
 #include "Components/TextBlock.h"
+#include "Components/ScrollBox.h"
+#include "Components/VerticalBox.h"
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -23,6 +25,7 @@
 #include "Services/Companion/CompanionCombatSubsystem.h"
 #include "Slate/SceneViewport.h"
 #include "UI/AesirCompanionChatWidget.h"
+#include "UI/SAesirDialogueFrame.h"
 #include "Widgets/SViewport.h"
 
 namespace CompanionChatInputTests
@@ -106,7 +109,8 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FCompanionChatInputTest,
 
 void FCompanionChatInputTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
 {
-	for (const TCHAR* Name : {TEXT("AliceDisplayName"), TEXT("HandoffPreservesDraftAndHistory"), TEXT("RejectedButtonPreservesDraft"),
+	for (const TCHAR* Name : {TEXT("AliceDisplayName"), TEXT("DialogueDock"), TEXT("ReplyRows"),
+		TEXT("LocalLinkIsNotDialogue"), TEXT("FailedLinkKeepsDraft"), TEXT("HandoffPreservesDraftAndHistory"), TEXT("RejectedButtonPreservesDraft"),
 		TEXT("RejectedCombatCommandPreservesDraft"), TEXT("EnterUsesCommittedText"),
 		TEXT("AcceptedButtonQueuesOnce"), TEXT("InvalidatingSessionPreservesDraft"),
 		TEXT("BeginCombatHandoffPreservesDraft"), TEXT("ContextUnavailablePreservesDraft")})
@@ -189,6 +193,44 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("The reply uses the same name"), !Widget->TranscriptLines.IsEmpty() &&
 			Widget->TranscriptLines.Last().StartsWith(TEXT("艾莉")));
 	}
+	else if (Parameters == TEXT("DialogueDock"))
+	{
+		Chat->bCombatHandoff = false;
+		auto FrameSize = [](bool bCaption, float TextWidth, float TextHeight)
+		{
+			auto Frame = SNew(SAesirDialogueFrame).Caption(bCaption)
+				[SNew(SBox).WidthOverride(TextWidth).HeightOverride(TextHeight)];
+			Frame->SlatePrepass(1.f);
+			return FVector2D(Frame->GetDesiredSize());
+		};
+		const FVector2D Short = FrameSize(true, 110.f, 60.f);
+		const FVector2D Wrapped = FrameSize(true, 400.f, 132.f);
+		TestTrue(TEXT("Short speech takes less space than a wrapped reply"),
+			Short.X < Wrapped.X && Short.Y < Wrapped.Y && Short.Y <= 110. && Wrapped.X <= 545.);
+		TestTrue(TEXT("Entering chat reserves a stable width for input and buttons"),
+			FrameSize(false, 110.f, 60.f).X == FrameSize(false, 500.f, 230.f).X);
+		TestTrue(TEXT("Only the lower right dialogue remains"), Widget->GetWidgetFromName(TEXT("AliceDialogue")) &&
+			!Widget->GetWidgetFromName(TEXT("AskPlace")) && !Widget->GetWidgetFromName(TEXT("AskState")));
+		Widget->AppendLine(TEXT("艾莉"), TEXT("我在这里。"));
+		TestEqual(TEXT("Receiving a line preserves the draft"), Input->GetText().ToString(), Draft);
+		TestTrue(TEXT("Receiving a line never sends the draft"), Chat->PendingSteps.IsEmpty() && Combat->PendingSteps.IsEmpty());
+	}
+	else if (Parameters == TEXT("ReplyRows"))
+	{
+		if (!TestNotNull(TEXT("Conversation history"), Widget->TranscriptScroll.Get())) return false;
+		const FString Reply = TEXT("我就在你身边。");
+		Widget->AppendLine(TEXT("你"), TEXT("在吗？"));
+		Widget->AppendLine(TEXT("艾莉"), Reply);
+		TestEqual(TEXT("Two dialogue turns"), Widget->TranscriptScroll->GetChildrenCount(), 2);
+		auto* Row = Cast<UVerticalBox>(Widget->TranscriptScroll->GetChildAt(1));
+		auto* Speaker = Row ? Cast<UTextBlock>(Row->GetChildAt(0)) : nullptr;
+		auto* Body = Row ? Cast<UTextBlock>(Row->GetChildAt(1)) : nullptr;
+		TestTrue(TEXT("Visible speaker and reply"), Speaker && Body &&
+			Speaker->GetText().ToString() == TEXT("艾莉") && Body->GetText().ToString() == Reply);
+		TestFalse(TEXT("No recovery controls for idle chat"), Chat->HasPendingMessage() || Chat->HasUnconfirmedMessage());
+		Widget->ResetConversation();
+		TestEqual(TEXT("Clear displayed history"), Widget->TranscriptScroll->GetChildrenCount(), 0);
+	}
 	else if (Parameters == TEXT("HandoffPreservesDraftAndHistory"))
 	{
 		Widget->AppendLine(TEXT("你"), TEXT("上一条已经发送的消息"));
@@ -254,8 +296,36 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 			TestTrue(TEXT("Switching modes does not automatically submit the draft"), Combat->PendingSteps.IsEmpty());
 		}
 	}
+	else if (Parameters == TEXT("LocalLinkIsNotDialogue"))
+	{
+		const FText Invalid = FText::FromString(TEXT("/绑定 invalid"));
+		Input->SetText(Invalid);
+		Input->OnTextCommitted.Broadcast(Invalid, ETextCommit::OnEnter);
+		TestTrue(TEXT("Bad link stays editable"), Input->GetText().EqualTo(Invalid));
+		Input->SetText(FText::FromString(TEXT("/绑定 ") + Chat->CurrentSaveId));
+		SendButton->OnClicked.Broadcast();
+		TestTrue(TEXT("Setup never enters combat or exploration chat"), Combat->PendingSteps.IsEmpty() && Chat->PendingSteps.IsEmpty());
+		TestFalse(TEXT("Never echo save IDs into chat"), Widget->TranscriptLines.ContainsByPredicate(
+			[Chat](const FString& Line) { return Line.Contains(Chat->CurrentSaveId); }));
+	}
+	else if (Parameters == TEXT("FailedLinkKeepsDraft"))
+	{
+		Chat->bCombatHandoff = false;
+		Chat->bExplicitSave = false;
+		const FString Original = Chat->CurrentSaveId;
+		Chat->PendingLocalSave = FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower);
+		Chat->bConnecting = true;
+		Chat->FailSession(TEXT("连接中断"));
+		TestEqual(TEXT("A failed link keeps the original save"), Chat->CurrentSaveId, Original);
+		TestTrue(TEXT("A failed link drops the pending save"), Chat->PendingLocalSave.IsEmpty());
+		TestTrue(TEXT("Next player message can reconnect"), Chat->bReconnectRequired && !Chat->bConnecting);
+		TestEqual(TEXT("A failed link retains the new draft"), Input->GetText().ToString(), Draft);
+		Chat->ResetConversation();
+		TestTrue(TEXT("Explicit reset clears the draft"), Input->GetText().IsEmpty());
+	}
 	else if (Parameters == TEXT("RejectedButtonPreservesDraft"))
 	{
+		Chat->bExplicitSave = false;
 		Chat->CurrentSaveId.Empty();
 		SendButton->OnClicked.Broadcast();
 		TestEqual(TEXT("A locally rejected button send keeps the exact draft"), Input->GetText().ToString(), Draft);
@@ -268,6 +338,7 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 		auto Uncertain = MakeShared<UCompanionCombatSubsystem::FStep>();
 		Uncertain->RequestId = TEXT("11111111-1111-4111-8111-111111111111");
 		Combat->UncertainStep = Uncertain;
+		TestTrue(TEXT("Unconfirmed combat chat offers retry and cancel"), Chat->HasUnconfirmedMessage() && Chat->HasPendingMessage());
 		SendButton->OnClicked.Broadcast();
 		TestEqual(TEXT("An uncertain prior combat request does not consume the new draft"), Input->GetText().ToString(), Draft);
 		TestTrue(TEXT("A rejected replacement preserves the original uncertain operation"), Combat->UncertainStep == Uncertain);
@@ -311,6 +382,7 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 			const TSharedPtr<UCompanionCombatSubsystem::FStep> Step = Combat->PendingSteps[0];
 			TestEqual(TEXT("The exact committed player command survives UI routing"), Step->Text, Command);
 			TestTrue(TEXT("The command is marked as player input rather than a heartbeat"), Step->bPlayerCommand);
+			TestTrue(TEXT("Pending chat offers cancel only"), Chat->HasPendingMessage() && !Chat->HasUnconfirmedMessage());
 			FGuid RequestGuid;
 			TestTrue(TEXT("The accepted command receives a stable logical request UUID"), FGuid::Parse(Step->RequestId, RequestGuid));
 			TestTrue(TEXT("No snapshot is captured before the encounter is ready"), Step->SnapshotId.IsEmpty() && !Step->WorldContext.IsValid());

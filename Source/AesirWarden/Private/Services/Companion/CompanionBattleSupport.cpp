@@ -15,10 +15,7 @@
 #include "Combat/AesirPoiseComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
-#include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Kismet/GameplayStatics.h"
-
-#define LOCTEXT_NAMESPACE "AliceBattleSupport"
 
 namespace
 {
@@ -28,13 +25,6 @@ constexpr float MarkSeconds = 6.25f;
 constexpr float ArrowFirstSeconds = 0.9f;
 constexpr float TeamPoiseDamage = 18.f;
 
-void AliceBattleLine(UWorld* World, const FText& Line, float Duration)
-{
-	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(World, 0));
-	if (!PC || PC->IsCompanionChatOpen()) return;
-	if (auto* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>())
-		Feedback->OnCombatCallout.Broadcast(Line, FLinearColor(0.44f, 0.94f, 1.f), Duration);
-}
 }
 
 void UCompanionCombatSubsystem::BindBattleSupport(AActor* Boss)
@@ -63,7 +53,6 @@ void UCompanionCombatSubsystem::UnbindBattleSupport()
 	TeamDirectiveId.Reset();
 	PlayerPressureUntil = -1.;
 	ExecutionHoldUntil = RecentArrowUntil = -1.;
-	NextTacticalLineAt = 0.;
 }
 
 bool UCompanionCombatSubsystem::HasPlayerOrder() const
@@ -91,7 +80,6 @@ bool UCompanionCombatSubsystem::YieldToPlayerExecution(AActor* Target)
 		FollowShotUntil = 0.;
 		TeamStrikeUntil = -1.;
 		ClearTeamMark();
-		AliceBattleLine(PoiseBurstWorld.Get(), LOCTEXT("Finish", "艾莉　交给你了，重击处决！"), 2.f);
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_EXECUTION_HOLD: seconds=5"));
 	}
 	return Now < ExecutionHoldUntil;
@@ -115,13 +103,11 @@ void UCompanionCombatSubsystem::ObserveArrowHit(const FString& Id, AActor* Targe
 	if (!HP || HP->IsDead() || !Poise || Poise->IsBroken() || UAesirCombatComponent::IsExecutionTarget(Target)) return;
 	const float Duration = PrimeTeamMark(Id, Now);
 	if (Duration <= 0.f) return;
-	// Same chest rune, different lifetime. An unsolicited arrow offers a silent
-	// opening; only a deliberate response to the sword warrants a spoken cue.
+	// The chest rune signals either opening without interrupting dialogue.
 	if (auto* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
 		VFX->ShowTeamMark(Target, Duration);
 	if (MarkUntil > Now)
 	{
-		AliceBattleLine(World, LOCTEXT("Marked", "艾莉　瞄准蓝色印记！"), 1.5f);
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_MARK: seconds=%.2f"), Duration);
 	}
 	else
@@ -176,13 +162,8 @@ void UCompanionCombatSubsystem::ResolveTeamHit(bool bArrowFirst)
 			FX->SpawnGuardImpact(Boss->GetActorLocation() + FVector(0,0,43), Boss->GetActorForwardVector(), true);
 		if (!UAesirCombatComponent::IsExecutionTarget(Boss))
 		{
-			const FText Lead = bArrowFirst
-				? LOCTEXT("ArrowLead", "艾莉先手 · 合击削韧")
-				: LOCTEXT("SwordLead", "击破印记 · 合击削韧");
-			if (Bonus > 0.f)
-				AliceBattleLine(World, FText::Format(LOCTEXT("CoinStrike", "{0} · 银币 +{1}"), Lead, FText::AsNumber(Bonus)), 1.5f);
-			else
-				AliceBattleLine(World, Lead, 1.f);
+			if (auto* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+				Feedback->OnCombatReaction.Broadcast(Bonus > 0.f ? 1.5f : 1.f);
 		}
 	}
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_TEAM_HIT: poise=%.0f break=%d lead=%s"),
@@ -238,7 +219,6 @@ void UCompanionCombatSubsystem::RespondToTell()
 		return;
 	}
 
-	const double Now = World->GetTimeSeconds();
 	AActor* Boss = EncounterWeapon->GetOwner();
 	if (CanRescue(Player->GetGASHealth(), Player->GetGASMaxHealth()) && !HasPlayerOrder() &&
 		(!Executor->HasPendingCombatDirective() || Executor->HasPendingAutonomousBasicAttack()))
@@ -275,16 +255,7 @@ void UCompanionCombatSubsystem::RespondToTell()
 			}
 		}
 	}
-	if (Now < NextTacticalLineAt || Now < MarkUntil || HasPlayerOrder()) return;
-	FText Line;
-	if (Type == EAesirAttackType::UnblockableArea) Line = LOCTEXT("Area", "艾莉　离开红圈！");
-	else if (Type == EAesirAttackType::GapCloser) Line = LOCTEXT("Rush", "艾莉　他冲过来了，往侧面躲！");
-	else if (Guard == EAesirGuardInteraction::Unblockable) Line = LOCTEXT("Dodge", "艾莉　这招挡不住，快躲！");
-	else if (Type == EAesirAttackType::Heavy) Line = LOCTEXT("Heavy", "艾莉　小心重斩！");
-	if (Line.IsEmpty()) return;
-	NextTacticalLineAt = Now + 8.;
-	AliceBattleLine(World, Line, 1.2f);
-	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_BOSS_TELL: type=%d"), int32(Type));
+
 }
 
 void UCompanionCombatSubsystem::EndRescueShot(bool bReleased)
@@ -341,8 +312,5 @@ void UCompanionCombatSubsystem::OnRescueRelease(FName Name, const FBranchingPoin
 		PoiseBurstExecutor->TryInterruptForRescue(EncounterWeapon->GetOwner()) && CanShowPoiseBurst())
 	{
 		bRescueSpent = true;
-		NextTacticalLineAt = PoiseBurstWorld->GetTimeSeconds() + 3.;
 	}
 }
-
-#undef LOCTEXT_NAMESPACE

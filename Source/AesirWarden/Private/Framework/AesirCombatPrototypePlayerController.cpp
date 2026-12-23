@@ -221,7 +221,7 @@ void AAesirCombatPrototypePlayerController::UpdateConversationCamera()
 		CloseCompanionChat();
 		return;
 	}
-	// Leave space on the left for the existing text panel.
+	// Keep Alice to the left of the lower-right conversation panel.
 	const FVector Face = Alice->GetActorLocation() + FVector(0,0,56);
 	const FVector Toward = (GetPawn()->GetActorLocation() - Alice->GetActorLocation()).GetSafeNormal2D();
 	const FVector Side = FVector::CrossProduct(FVector::UpVector, Toward);
@@ -242,7 +242,7 @@ void AAesirCombatPrototypePlayerController::UpdateConversationCamera()
 	if (ConversationTimer.IsValid())
 		Eye = FMath::VInterpTo(Camera->GetActorLocation(), Eye, 1.f/60.f, 8.f);
 	FRotator Aim = (Face - Eye).Rotation();
-	Aim.Yaw -= 6.f;
+	Aim.Yaw += 6.f;
 	Aim.Pitch -= 2.f;
 	Camera->SetActorLocationAndRotation(Eye, Aim);
 }

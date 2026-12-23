@@ -118,6 +118,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Companion Chat")
 	bool SendChatMessage(const FString& Text);
 
+	/** Local setup only. The identifier is never submitted as dialogue. */
+	bool LinkLocalSave(const FString& SaveId);
+	FString GetChatStatus() const;
+	bool HasPendingMessage() const;
+	bool HasUnconfirmedMessage() const;
+	bool IsConnectionReset() const { return bConnectionReset; }
+
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion Chat")
 	FString GetSelectedCompanionId() const { return SelectedCompanionId; }
 
@@ -191,6 +198,7 @@ private:
 	void PumpQueue();
 	void DiscoverContext();
 	void BindRun(const CompanionScoped::FBinding& Discovered);
+	void FinishBinding(const CompanionScoped::FBinding& Bound);
 	void SendAgentStep(TSharedPtr<FPendingStep> Step);
 	void CompleteStep(TSharedPtr<FPendingStep> Step);
 	bool RefreshLocalContext();
@@ -208,7 +216,7 @@ private:
 	bool BuildWorldContext(
 		TSharedRef<FJsonObject>& OutContext,
 		FString& OutCompanionId,
-		FString& OutSnapshotId) const;
+		FString& OutSnapshotId, bool bPlayerMessage = false) const;
 	void HandleAgentStepResponse(
 		FHttpRequestPtr Request,
 		FHttpResponsePtr Response,
@@ -219,6 +227,9 @@ private:
 	FString ServiceBaseUrl = TEXT("http://127.0.0.1:8011");
 	FString ExpectedGameId = TEXT("aesir");
 	FString CurrentSaveId;
+	FString PendingLocalSave;
+	bool bExplicitSave = false;
+	bool bProfileWriteFailed = false;
 	FString SelectedCompanionId = TEXT("companion.alice");
 	FString BearerToken;
 	FString DesiredRunId;
@@ -239,6 +250,7 @@ private:
 	bool bBindingReady = false;
 	bool bConnecting = false;
 	bool bReconnectRequired = false;
+	bool bConnectionReset = false;
 	bool bRequireBearer = false;
 	bool bInvalidating = false;
 	bool bHeartbeatFailureLogged = false;

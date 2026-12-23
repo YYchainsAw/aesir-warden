@@ -1,6 +1,7 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved.
 
 #include "UI/AesirCombatResultWidget.h"
+#include "UI/AesirDialoguePanel.h"
 
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "AesirWarden.h"
@@ -71,26 +72,20 @@ TSharedRef<SWidget> UAesirCombatResultWidget::RebuildWidget()
 	}
 	if (!IsDesignTime() && WidgetTree && BTN_Restart && !WidgetTree->FindWidget(TEXT("TXT_AliceVictory")))
 	{
-		if (auto* Actions = Cast<UVerticalBox>(BTN_Restart->GetParent()))
+		UWidget* Parent = BTN_Restart->GetParent();
+		while (Parent && !Parent->IsA<UCanvasPanel>()) Parent = Parent->GetParent();
+		if (auto* Root = Cast<UCanvasPanel>(Parent))
 		{
-			auto* Caption = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TXT_AliceVictory"));
-			FSlateFontInfo Font = Caption->GetFont();
-			Font.Size = 18;
-			Caption->SetFont(Font);
-			Caption->SetColorAndOpacity(FSlateColor(FLinearColor(0.98f, 0.85f, 0.62f)));
-			Caption->SetShadowOffset(FVector2D(0, 2));
-			Caption->SetShadowColorAndOpacity(FLinearColor::Black);
-			Caption->SetJustification(ETextJustify::Center);
-			Caption->SetVisibility(ESlateVisibility::Collapsed);
-			Actions->AddChildToVerticalBox(Caption)->SetPadding(FMargin(0.f, 14.f, 0.f, 0.f));
-
+			auto* Panel = UAesirDialoguePanel::AddCaption(*WidgetTree, *Root, TEXT("TXT_AliceVictory"));
+			auto Font = CastChecked<UTextBlock>(Panel->GetChildAt(1))->GetFont();
+			Font.Size = 19;
 			auto* Reply = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("BTN_AliceReply"));
 			auto* Label = WidgetTree->ConstructWidget<UTextBlock>();
 			Label->SetFont(Font);
 			Label->SetJustification(ETextJustify::Center);
 			Reply->SetContent(Label);
 			Reply->SetVisibility(ESlateVisibility::Collapsed);
-			Actions->AddChildToVerticalBox(Reply)->SetPadding(FMargin(12.f, 8.f));
+			Panel->AddChildToVerticalBox(Reply)->SetPadding(FMargin(0.f, 8.f, 0.f, 0.f));
 			AliceReplyButton = Reply;
 		}
 	}
@@ -260,6 +255,8 @@ void UAesirCombatResultWidget::RefreshResult()
 			}
 		}
 	}
+	if (auto* Dialogue = GetWidgetFromName(TEXT("AliceDialogue")))
+		Dialogue->SetVisibility(bShowAlice ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 	if (BTN_Restart)
 	{
 		if (auto* Actions = Cast<UVerticalBox>(BTN_Restart->GetParent()))
@@ -271,7 +268,7 @@ void UAesirCombatResultWidget::RefreshResult()
 				Panel->SetAlignment(FVector2D(0.5, 0.5));
 				Panel->SetPosition(FVector2D(0.0, -30.0));
 				const double Height = (bRetryBoss || bRetryTutorial || bRetryBridge) ? 454.0 : 364.0;
-				Panel->SetSize(FVector2D(480.0, Height + (bShowAlice ? 106.0 : 0.0)));
+				Panel->SetSize(FVector2D(480.0, Height));
 			}
 		}
 		BTN_Restart->SetIsEnabled(bTerminal);

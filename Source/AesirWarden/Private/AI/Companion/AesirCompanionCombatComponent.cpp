@@ -800,8 +800,7 @@ bool UAesirCompanionCombatComponent::TryInterruptForRescue(AActor* Target)
 	if (ExplosionImpactSound)
 		UGameplayStatics::PlaySoundAtLocation(this, ExplosionImpactSound, Target->GetActorLocation(), 0.75f);
 	if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
-		Feedback->OnCombatCallout.Broadcast(NSLOCTEXT("AliceSupport", "Rescue", "艾莉　我拦住他了，快退！"),
-			FLinearColor(0.57f, 0.86f, 1.0f), 1.8f);
+		Feedback->OnAliceSpeech.Broadcast(NSLOCTEXT("AliceSupport", "Rescue", "我拦住他了，快退！"), 1.8f);
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RESCUE: interrupted=%s recoil=1.15"), *GetNameSafe(Target));
 	return true;
 }

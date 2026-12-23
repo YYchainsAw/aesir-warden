@@ -139,8 +139,15 @@ public:
 	void TriggerExecutionContact(AActor* Player, AActor* Target, const FVector& Location);
 	void TriggerPoiseBreakFeedback(AActor* BrokenActor, AActor* Instigator);
 	void ClearActorHitStop(AActor* Actor);
+	void TriggerStormFlash(const FVector& Location, float Strength);
 
+	// Only authored navigation / tutorial messages use the text strip.
 	FAesirCombatCalloutSignature OnCombatCallout;
+	// Reserve a quiet interval for an impact without also creating a HUD notification.
+	DECLARE_MULTICAST_DELEGATE_OneParam(FCombatReaction, float);
+	FCombatReaction OnCombatReaction;
+	DECLARE_MULTICAST_DELEGATE_TwoParams(FAliceSpeech, const FText&, float);
+	FAliceSpeech OnAliceSpeech;
 
 private:
 	void ApplyActorHitStop(AActor* Actor, float TimeDilation, float RealDurationSeconds);
@@ -149,7 +156,6 @@ private:
 	void SpawnImpactFlash(
 		const FVector& Location, const FLinearColor& Color, float Intensity, float Radius, float Duration);
 	void ReleaseFlashLight(TWeakObjectPtr<UPointLightComponent> WeakLight);
-	void BroadcastRelevantCallout(const FAesirCombatImpactEvent& Event);
 	bool IsPlayerActor(const AActor* Actor) const;
 
 	TMap<TWeakObjectPtr<AActor>, FTimerHandle> ActiveHitStopTimers;

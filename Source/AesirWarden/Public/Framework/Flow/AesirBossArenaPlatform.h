@@ -26,7 +26,12 @@ private:
 	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Flags;
 	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Columns;
 	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Arches;
-	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Inlay;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Cliffs;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Crags;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Buttresses;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Trim;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Chains;
+	UPROPERTY() TObjectPtr<UInstancedStaticMeshComponent> Pavement;
 	UPROPERTY() TArray<TObjectPtr<UNiagaraComponent>> Hearths;
 	UPROPERTY() TObjectPtr<UMaterialInterface> FlameMaterial;
 	UPROPERTY() TSoftObjectPtr<UNiagaraSystem> HearthSystem;

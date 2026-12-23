@@ -162,6 +162,7 @@ void UAesirCombatComponent::TickComponent(float DeltaTime, enum ELevelTick TickT
 				1.5f);
 		}
 	}
+	if (bBossImpactPending) SampleBossImpact(CurrentTraceEnd, false);
 	PerformAttackTrace(CurrentTraceStart, CurrentTraceEnd);
 	
 	PreviousTraceStart = CurrentTraceStart;
@@ -1436,6 +1437,7 @@ void UAesirCombatComponent::HandleMontageEnded(
 void UAesirCombatComponent::ResetCombo()
 {
 	const bool bWasAttacking = IsAttacking();
+	bBossImpactPending = false;
 
 	EndAttackTelegraph();
 	EndAttackTrace();
@@ -1511,7 +1513,17 @@ void UAesirCombatComponent::BeginAttackTelegraph(EAesirAttackType AttackType)
 	}
 
 	bTelegraphActive = true;
-	OnAttackTelegraphStarted.Broadcast(AttackType, GetGuardInteractionForAttack(AttackType));
+	const auto Guard = GetGuardInteractionForAttack(AttackType);
+	auto* World = GetWorld();
+	const auto* Mode = World ? World->GetAuthGameMode<AAesirCombatPrototypeGameMode>() : nullptr;
+	if (Mode && Mode->GetMatchBoss() == GetOwner() && Mode->GetMatchResult() == EAesirMatchResult::None &&
+		(AttackType == EAesirAttackType::Heavy || Guard != EAesirGuardInteraction::Blockable))
+	{
+		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+			FX->StartBossWarning(GetOwner(), WeaponMesh, TraceStartSocketName, TraceEndSocketName,
+				AttackType == EAesirAttackType::UnblockableArea, Guard == EAesirGuardInteraction::Unblockable);
+	}
+	OnAttackTelegraphStarted.Broadcast(AttackType, Guard);
 }
 
 void UAesirCombatComponent::EndAttackTelegraph()
@@ -1522,6 +1534,8 @@ void UAesirCombatComponent::EndAttackTelegraph()
 	}
 
 	bTelegraphActive = false;
+	if (auto* World = GetWorld())
+		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>()) FX->StopBossWarning(GetOwner());
 	OnAttackTelegraphEnded.Broadcast();
 }
 
@@ -1679,17 +1693,36 @@ void UAesirCombatComponent::BeginAttackTrace()
 		Actions && Actions->IsPhaseTwo());
 	if (!bArea && CurrentAttackType != EAesirAttackType::Heavy) return;
 
-	// This is the authored strike window. The floor effect also plays on a missed swing.
-	const FVector Footprint = bArea ? Owner->GetActorLocation()
-		: Owner->GetActorLocation() + Owner->GetActorForwardVector() * 145.0;
+	// A damage window opens while the blade is still descending.
+	bBossImpactPending = true;
+	SampleBossImpact(PreviousTraceEnd, false);
+}
+
+void UAesirCombatComponent::SampleBossImpact(const FVector& BladeTip, bool bLastSample)
+{
+	auto* World = GetWorld();
+	auto* Owner = GetOwner();
+	if (!World || !Owner) return;
+	const FVector Center = Owner->GetActorLocation();
+	const bool bArea = CurrentAttackType == EAesirAttackType::UnblockableArea;
+	// Only a committed ground strike gets a fallback on a low-frame-rate final
+	// sample. A horizontal heavy swing must not raise debris under an airborne tip.
+	if (BladeTip.Z > Center.Z - 35. && !(bArea && bLastSample)) return;
+	const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	if (!Mode || Mode->GetMatchBoss() != Owner || Mode->GetMatchResult() != EAesirMatchResult::None) return;
 	FHitResult Floor;
 	const FCollisionQueryParams Query(SCENE_QUERY_STAT(AesirBossImpactFloor), false, Owner);
-	const FCollisionObjectQueryParams FloorObjects(ECC_WorldStatic);
-	if (World->LineTraceSingleByObjectType(Floor, Footprint + FVector(0, 0, 70),
-		Footprint - FVector(0, 0, 480), FloorObjects, Query))
+	const FVector At(BladeTip.X, BladeTip.Y, Center.Z);
+	if (!World->LineTraceSingleByObjectType(Floor, At, At - FVector(0,0,255),
+		FCollisionObjectQueryParams(ECC_WorldStatic), Query) || Floor.ImpactNormal.Z < .65)
 	{
-		VFX->SpawnBossAttackImpact(Owner, CurrentAttackType, Floor.ImpactPoint + FVector(0, 0, 4));
+		if (!bArea || !bLastSample || !World->LineTraceSingleByObjectType(Floor, Center,
+			Center - FVector(0,0,255), FCollisionObjectQueryParams(ECC_WorldStatic), Query)) return;
 	}
+	if (BladeTip.Z - Floor.ImpactPoint.Z > 55. && !(bArea && bLastSample)) return;
+	bBossImpactPending = false;
+	if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
+		FX->SpawnBossAttackImpact(Owner, CurrentAttackType, Floor.ImpactPoint + FVector(0,0,4));
 }
 
 void UAesirCombatComponent::EndAttackTrace()
@@ -1709,11 +1742,13 @@ void UAesirCombatComponent::EndAttackTrace()
 			WeaponMesh->GetSocketLocation(TraceStartSocketName);
 		const FVector CurrentTraceEnd =
 			WeaponMesh->GetSocketLocation(TraceEndSocketName);
+		if (bBossImpactPending) SampleBossImpact(CurrentTraceEnd, true);
 		PerformAttackTrace(CurrentTraceStart, CurrentTraceEnd);
 		PreviousTraceStart = CurrentTraceStart;
 		PreviousTraceEnd = CurrentTraceEnd;
 	}
 
+	bBossImpactPending = false;
 	bAttackTraceActive = false;
 	if (auto* VFX = GetWorld() ? GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>() : nullptr)
 		VFX->StopWeaponSwing(GetOwner());

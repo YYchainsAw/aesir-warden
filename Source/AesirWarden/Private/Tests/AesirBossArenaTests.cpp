@@ -3,6 +3,7 @@
 #include "Framework/Flow/AesirBossArenaPlatform.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/BoxComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -14,7 +15,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossArenaTest, "Aesir.Boss.Arena.Decorati
 
 bool FAesirBossArenaTest::RunTest(const FString&)
 {
-	const auto Init = UWorld::InitializationValues().InitializeScenes(false).AllowAudioPlayback(false)
+	// The volume asks the physics scene for the distance to its query-only sphere.
+	const auto Init = UWorld::InitializationValues().InitializeScenes(true).AllowAudioPlayback(false)
 		.CreateNavigation(false).CreateAISystem(false).ShouldSimulatePhysics(false).SetTransactional(false);
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false,
 		MakeUniqueObjectName(GetTransientPackage(), UWorld::StaticClass(), TEXT("AesirArenaTest")),
@@ -26,9 +28,17 @@ bool FAesirBossArenaTest::RunTest(const FString&)
 	if (!TestNotNull(TEXT("Arena"), Platform)) return false;
 
 	TInlineComponentArray<UInstancedStaticMeshComponent*> Groups(Platform);
-	TestEqual(TEXT("Six stone and metal batches"), Groups.Num(), 6);
+	TestEqual(TEXT("Stonework, cliffs and suspended chains"), Groups.Num(), 11);
 	TInlineComponentArray<UNiagaraComponent*> Hearths(Platform);
-	TestEqual(TEXT("Four corner fires"), Hearths.Num(), 4);
+	TestEqual(TEXT("Four arch fires"), Hearths.Num(), 4);
+	auto* Grade = Platform->FindComponentByClass<UPostProcessComponent>();
+	if (!TestNotNull(TEXT("Local arena grade"), Grade)) return false;
+	float Distance = 0.f;
+	TestTrue(TEXT("Arena camera receives a darker grade"), Grade->bEnabled && !Grade->bUnbound &&
+		Grade->Settings.bOverride_SceneColorTint && Grade->Settings.SceneColorTint.B < 1.f);
+	TestTrue(TEXT("Camera inside arena volume"), Grade->EncompassesPoint(Platform->GetActorLocation() + FVector(680, 770, 340), 0.f, &Distance));
+	TestFalse(TEXT("Approach is outside the grade"),
+		Grade->EncompassesPoint(Platform->GetActorLocation() - FVector(0, 0, 3000), Grade->BlendRadius, &Distance));
 	for (const auto* Fire : Hearths)
 		TestTrue(TEXT("Each fire has a sampling disk and waits for arena entry"),
 			!Fire->GetAsset() && Cast<UStaticMeshComponent>(Fire->GetAttachParent()) && !Fire->IsActive());

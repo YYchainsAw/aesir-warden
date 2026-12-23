@@ -31,7 +31,9 @@ class AESIRWARDEN_API AAesirCompanionAIController : public AAIController
 	GENERATED_BODY()
 	
 public:
-	const FText& GetDiscoveryHint() const { return DiscoveryHint; }
+	const FText& GetDiscoveryHint() const { return DiscoveryPrompt.IsEmpty() ? DiscoveryHint : DiscoveryPrompt; }
+	const FText& GetDiscoveryLine() const { return DiscoveryHint; }
+	const FText& GetDiscoveryPrompt() const { return DiscoveryPrompt; }
 	bool CanInspectDiscovery() const;
 	bool IsGuidingToClue() const { return Discovery == EDiscovery::Guiding; }
 	bool CanGreetAlice() const;
@@ -84,7 +86,7 @@ private:
 	void RefreshGestureTimer();
 	void UpdateGestures();
 	void ClearGestures();
-	void ObserveCallout(const FText& Text, FLinearColor Color, float Duration);
+	void ObserveCombatReaction(float Duration);
 	void UpdateCombatSupport();
 	bool TryWarnPlayer(float Health, float Maximum, double Now, bool bListening);
 	void UpdateLessonReaction(AAesirCompanionCharacter& Alice, double Now);
@@ -130,6 +132,12 @@ private:
 	double DiscoverySince = 0.0;
 	double NextDiscoveryAt = 0.0;
 	FText DiscoveryHint;
+	FText DiscoveryPrompt;
+	void SetDiscoveryCue(const FText& Line = FText::GetEmpty(), const FText& Prompt = FText::GetEmpty())
+	{
+		DiscoveryHint = Line;
+		DiscoveryPrompt = Prompt;
+	}
 	void ResetAttention();
 
 	FAIRequestID ApproachId;

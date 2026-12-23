@@ -4,6 +4,8 @@
 
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/BoxComponent.h"
+#include "Components/SphereComponent.h"
+#include "Components/PostProcessComponent.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -41,6 +43,34 @@ AAesirBossArenaPlatform::AAesirBossArenaPlatform()
 	USceneComponent* PlatformRoot = CreateDefaultSubobject<USceneComponent>(TEXT("PlatformRoot"));
 	PlatformRoot->SetMobility(EComponentMobility::Static);
 	SetRootComponent(PlatformRoot);
+
+	// Bound the grade to the deck, including the introduction and finish cameras.
+	auto* Bounds = CreateDefaultSubobject<USphereComponent>(TEXT("VaultBounds"));
+	Bounds->SetupAttachment(PlatformRoot);
+	Bounds->InitSphereRadius(1510.f);
+	// The post-process volume queries its parent shape in the physics scene.
+	// Supply a query shape without ever blocking traces, pawns or the camera.
+	Bounds->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Bounds->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Bounds->SetGenerateOverlapEvents(false);
+	Bounds->SetCanEverAffectNavigation(false);
+	auto* Grade = CreateDefaultSubobject<UPostProcessComponent>(TEXT("VaultGrade"));
+	Grade->SetupAttachment(Bounds);
+	Grade->bUnbound = false;
+	Grade->BlendRadius = 200.f;
+	Grade->Priority = 1000.f;
+	auto& Look = Grade->Settings;
+	Look.bOverride_ColorGain = true;
+	Look.ColorGain = FVector4(.98, 1., .975, 1.);
+	Look.bOverride_SceneColorTint = true;
+	Look.SceneColorTint = FLinearColor(.46f, .535f, .545f);
+	Look.bOverride_ColorContrast = true;
+	Look.ColorContrast = FVector4(1.015, 1.015, 1.015, 1.);
+	Look.bOverride_VignetteIntensity = true;
+	Look.VignetteIntensity = .46f;
+	Look.bOverride_BloomIntensity = true;
+	Look.BloomIntensity = .54f;
+
 
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Cube(TEXT("/Engine/BasicShapes/Cube.Cube"));
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> Paving(TEXT(
@@ -123,18 +153,19 @@ AAesirBossArenaPlatform::AAesirBossArenaPlatform()
 		UPointLightComponent* Light = CreateDefaultSubobject<UPointLightComponent>(*FString::Printf(TEXT("CornerLight_%d"), Corner));
 		Light->SetupAttachment(PlatformRoot);
 		Light->SetMobility(EComponentMobility::Movable);
-		Light->SetRelativeLocation(Position + FVector(0, 0, 164));
+		const FVector Brazier(Corner < 2 ? -495. : 495., Corner % 2 == 0 ? -EndY : EndY, 208.);
+		Light->SetRelativeLocation(Brazier + FVector(0, Corner%2 ? -95 : 95, 58));
 		Light->SetLightColor(FLinearColor(1.f, 0.37f, 0.095f));
 		Light->SetIntensityUnits(ELightUnits::Candelas);
-		Light->SetIntensity(3400.f);
-		Light->SetAttenuationRadius(615.f);
+		Light->SetIntensity(31500.f);
+		Light->SetAttenuationRadius(570.f);
 		Light->SetCastShadows(false);
 
 		auto* Surface = CreateDefaultSubobject<UStaticMeshComponent>(*FString::Printf(TEXT("Embers_%d"), Corner));
 		Surface->SetupAttachment(PlatformRoot);
 		Surface->SetMobility(EComponentMobility::Static);
 		Surface->SetStaticMesh(Disk.Object);
-		Surface->SetRelativeLocation(Position + FVector(0, 0, 131));
+		Surface->SetRelativeLocation(Brazier);
 		Surface->SetRelativeScale3D(FVector(.72, .72, 1.));
 		Surface->SetCastShadow(false);
 		Surface->SetVisibility(false);
@@ -146,6 +177,17 @@ AAesirBossArenaPlatform::AAesirBossArenaPlatform()
 		Fire->SetAutoActivate(false);
 		Hearths.Add(Fire);
 	}
+
+	// Cool rim behind the staging mark separates the raised greatsword from the arch.
+	auto* Rim = CreateDefaultSubobject<UPointLightComponent>(TEXT("SanctuaryRim"));
+	Rim->SetupAttachment(PlatformRoot);
+	Rim->SetMobility(EComponentMobility::Movable);
+	Rim->SetRelativeLocation(FVector(-85, EndY - 65, 402));
+	Rim->SetLightColor(FLinearColor(.23f, .58f, .85f));
+	Rim->SetIntensityUnits(ELightUnits::Candelas);
+	Rim->SetIntensity(10800.f);
+	Rim->SetAttenuationRadius(675.f);
+	Rim->SetCastShadows(false);
 
 	auto Batch = [this, PlatformRoot](FName Name, UStaticMesh* Mesh)
 	{
@@ -172,13 +214,27 @@ AAesirBossArenaPlatform::AAesirBossArenaPlatform()
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> RubbleMesh(TEXT(
 		"/Game/MS/3D/Limestone_Rubble_ubxbejwda/SM_Limestone_Rubble_N1.SM_Limestone_Rubble_N1"));
 	Rubble = Batch(TEXT("ArenaRubble"), RubbleMesh.Object);
-	static ConstructorHelpers::FObjectFinder<UMaterialInterface> Brass(TEXT(
-		"/Game/Aesir/Maps/PreviewMaterials/MI_StageBrass.MI_StageBrass"));
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CliffsMesh(TEXT(
+		"/Game/MS/3D/Quarry_Cliff_ubhvccfda/SM_Quarry_Cliff_ubhvccfda_00_N1.SM_Quarry_Cliff_ubhvccfda_00_N1"));
+	Cliffs = Batch(TEXT("VaultCliffs"), CliffsMesh.Object);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> CragsMesh(TEXT(
+		"/Game/MS/3D/Limestone_Rocks_ubordbyda/SM_Limestone_Rocks_N1.SM_Limestone_Rocks_N1"));
+	Crags = Batch(TEXT("VaultCrags"), CragsMesh.Object);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> ButtressesMesh(TEXT(
+		"/Game/MS/3D/Medieval_Church_Ruin_Column_01_xjsofces/SM_Medieval_Church_Ruin_External_Column_01_xjsofces_N1.SM_Medieval_Church_Ruin_External_Column_01_xjsofces_N1"));
+	Buttresses = Batch(TEXT("VaultButtresses"), ButtressesMesh.Object);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> TrimMesh(TEXT(
+		"/Game/MS/3D/Medieval_ChurchRuin_Stone_02_xjuofeg/SM_Medieval__Decoration_Stone_02_xjuofeg_N1.SM_Medieval__Decoration_Stone_02_xjuofeg_N1"));
+	Trim = Batch(TEXT("VaultTrim"), TrimMesh.Object);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> ChainsMesh(TEXT(
+		"/Game/MS/3D/Rusty_Hanging_Chain_wcwsfgudw/SM_Rusty_Hanging_Chain_wcwsfgudw_00_N1.SM_Rusty_Hanging_Chain_wcwsfgudw_00_N1"));
+	Chains = Batch(TEXT("VaultChains"), ChainsMesh.Object);
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> PavementMesh(TEXT(
+		"/Game/MS/3D/Medieval_Churchruin_Slab_Stone_Fine_09_xjvrcij/SM_Medieval_Slab_Stone_Fine_09_xjvrcij_N1.SM_Medieval_Slab_Stone_Fine_09_xjvrcij_N1"));
+	Pavement = Batch(TEXT("VaultPavement"), PavementMesh.Object);
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> Fire(TEXT(
 		"/Game/CustomAssets/Campfire/MI_MenuCampfireFlames.MI_MenuCampfireFlames"));
-	Inlay = Batch(TEXT("ArenaInlay"), Cube.Object);
-	Inlay->SetMaterial(0, Brass.Object);
-	Inlay->SetCastShadow(false);
+	Pavement->SetCastShadow(false);
 	FlameMaterial = Fire.Object;
 	Flags->SetCastShadow(false);
 }
@@ -189,6 +245,7 @@ void AAesirBossArenaPlatform::PreRegisterAllComponents()
 	// Main streams this placed actor. Populate once before registration, including
 	// cooked loads that skip construction scripts. Keep the original collision hulls.
 	if (!Stonework || Stonework->GetInstanceCount() || !Stonework->GetStaticMesh()) return;
+	FRandomStream Wear(4081);
 	for (int32 Side = 0; Side < 4; ++Side)
 	{
 		const double Yaw = Side * 90.;
@@ -199,69 +256,107 @@ void AAesirBossArenaPlatform::PreRegisterAllComponents()
 		{
 			return Turn.RotateVector(FVector(Along, Radius + Out, Height));
 		};
+		// A staggered low parapet leaves sightlines through to the quarry.
 		for (int32 Course = 0; Course < 4; ++Course)
 		{
-			// Staggered joints with half blocks at the ends of alternating courses.
-			const double Step = Span / 6.;
-			const double Start = -.5 * Span;
-			const double End = .5 * Span;
-			for (double Left = Start; Left < End - 1.;)
+			const double Step = Span / 8.;
+			for (double Left = -.5 * Span; Left < .5 * Span - 1.;)
 			{
-				const double Right = FMath::Min(End, Left + (Left == Start && Course % 2 ? .5 : 1.) * Step);
-				Place(Stonework, At((Left + Right) * .5, 0., 20. + Course * 40.),
-					FVector(Right - Left + 2., 86., 43.), Yaw + (Course % 2) * 180.);
+				const double Right = FMath::Min(.5 * Span, Left + (Left == -.5 * Span && Course % 2 ? .5 : 1.) * Step);
+				Place(Stonework, At((Left + Right) * .5, Wear.FRandRange(-3,2), 19. + Course * 40.),
+					FVector(Right - Left + 2., 88., 44.), Yaw + (Course % 2) * 180.);
 				Left = Right;
 			}
 		}
-		for (int32 I = 0; I < 7; ++I)
-			Place(Stonework, At((I - 3) * Span / 7., 0., 166.), FVector(Span / 7., 95., 21.), Yaw);
+		for (int32 I = -4; I <= 4; ++I)
+		{
+			Place(Stonework, At(I * Span / 9., 0., 163. + Wear.FRandRange(-2,2)),
+				FVector(Span / 9., 99., 21.), Yaw + Wear.FRandRange(-1,1));
+			if (I % 3 == 0)
+				Place(Trim, At(I * Span / 9., -44., 91.), FVector(72., 17., 101.), Yaw);
+			if (I && Wear.FRand() < .8f)
+				Place(Rubble, At(I * Span / 9., -53., 2.), FVector(Wear.FRandRange(95,190), Wear.FRandRange(48,95), Wear.FRandRange(8,22)), Yaw + Wear.FRandRange(-14,14));
+		}
 
-		// The north arch frames Recall. Leave gaps between the side ruins for the distant cliffs.
-		const double Opening = Side % 2 ? 333. : 425.;
-		const double Top = Side % 2 ? 508. : 644.;
+		// One intact sanctuary axis. The two flanks have collapsed to different heights.
+		const bool bIntact = Side % 2 == 0;
+		const double Opening = Side == 0 ? 393. : 332.;
+		const double Top = Side == 0 ? 596. : 504.;
 		for (double S : {-1., 1.})
 		{
-			Place(Columns, At(S * Opening, 112., (Top + 110.) * .5),
-				FVector(177., 177., Top - 74.), Yaw);
-			for (double Z : {Top - 24., Top + 8.})
-				Place(Stonework, At(S * Opening, 112., Z), FVector(178., 166., 34.), Yaw);
-			Place(Rubble, At(S * Span * .31, -59., 2.), FVector(235., 81., 14.), Yaw + S * 6.);
+			const double Height = bIntact ? Top : (S > 0 ? 376. : 239.) + Side * 38.;
+			const double X = S * Opening;
+			Place(Columns, At(X, 128., Height * .5), FVector(165.,165.,Height), Yaw);
+			Place(Buttresses, At(X + S * 101., 140., Height * .29), FVector(116.,135.,Height*.61), Yaw+180.);
+			for (int32 Tier = 0; Tier < 3; ++Tier)
+				Place(Stonework, At(X,128.,Height-40.+Tier*25.), FVector(176.+Tier*16.,182.+Tier*12.,28.), Yaw);
+			if (bIntact)
+				Place(Chains, At(X-S*46., 38., Height-132.), FVector(10.,10.,294.), Yaw);
+			else
+				Place(Crags, At(X,238.,160.), FVector(517.,306.,384.), Yaw+S*8.);
 		}
-		Place(Arches, At(0., 112., Top + Opening * .52 - 14.),
-			FVector(Opening * 2. + 138., 156., Opening * 1.04), Yaw);
-		const FVector Corner = At(Span * .5, 0., 0.);
-		for (int32 I = 0; I < 5; ++I)
-			Place(Stonework, Corner + FVector(0, 0, 22 + I * 44), FVector(160., 158., 46.), Yaw + I * 90.);
-		Place(Stonework, Corner + FVector(0, 0, 227.), FVector(171., 171., 22.), Yaw);
+		if (bIntact)
+		{
+			for (double S : {-1.,1.})
+			{
+				Place(Stonework,At(S*495.,0.,182.),FVector(118.,114.,31.),Yaw);
+				Place(Rubble,At(S*495.,0.,205.),FVector(105.,104.,21.),Yaw);
+			}
+			Place(Arches, At(0.,128.,Top+Opening*.52-14.), FVector(Opening*2.+143.,163.,Opening*1.04),Yaw);
+			Place(Trim, At(0.,45.,Top+Opening*.89), FVector(98.,38.,147.),Yaw);
+			for (double S : {-1.,1.})
+				Place(Stonework, At(S*Opening*.52,127.,Top+Opening*1.03), FVector(Opening*1.2,177.,44.),Yaw);
+		}
+		// Overlapping cliff faces obscure the bright horizon without closing the skylight.
+		for (int32 I = -1; I <= 1; ++I)
+		{
+			const double H = Wear.FRandRange(1260,2240);
+			Place(Cliffs, At(I*1040.+Wear.FRandRange(-100,100), I ? 767. : 1050., H*.5-358.),
+				FVector(1550.,832.,H),Yaw+Wear.FRandRange(-14,14)+(Side%2)*180.);
+		}
+		for (double S : {-1.,1.})
+		{
+			Place(Crags,At(Span*.40*S,290.,255.),FVector(555.,414.,Wear.FRandRange(414,590)),Yaw+S*21.);
+			Place(Cliffs,At(Span*.52*S,624.,226.),FVector(1050.,812.,Wear.FRandRange(865,1150)),Yaw+S*23.);
+			if (bIntact)
+			{
+				// Return the arch into the rock with stepped blocks and a broken pilaster.
+				const double Shoulder = S * (Opening + 226.);
+				const int32 Courses = S < 0. ? 8 : 6;
+				for (int32 Tier = 0; Tier < Courses; ++Tier)
+					Place(Stonework, At(Shoulder, 167., 90. + Tier*62.),
+						FVector(278.-Tier*9., 176., 66.), Yaw+180.*(Tier%2));
+				Place(Columns, At(Shoulder+S*79., 139., Courses*29.+39.),
+					FVector(135., 147., Courses*58.+85.), Yaw+180.);
+				Place(Stonework, At(Shoulder+S*79., 139., Courses*58.+90.),
+					FVector(153., 165., 32.), Yaw);
+			}
+			Place(Crags,At(Span*.42*S,302.,166.),FVector(492.,394.,S>0 ? 421. : 489.),Yaw-S*43.);
+			Place(Crags,At(Span*.39*S,112.,159.),FVector(265.,215.,Wear.FRandRange(260,417)),Yaw-S*9.);
+		}
+		const FVector Corner = At(Span*.5,0.,0.);
+		for (int32 I=0; I<5; ++I)
+			Place(Stonework, Corner+FVector(0,0,22+I*44),FVector(160.,158.,46.),Yaw+I*90.);
+		Place(Stonework, Corner+FVector(0,0,227.),FVector(171.,171.,22.),Yaw);
+		Place(Trim, Corner-Turn.RotateVector(FVector(61,61,-135)),FVector(94.,28.,135.),Yaw-45.);
 	}
 
-	// Set the worn flags just above the old paving. No physics seams underfoot.
-	for (int32 Row = 0; Row < 9; ++Row)
-		for (int32 Col = 0; Col < 8; ++Col)
-			Place(Flags, FVector((Col - 3.5) * 190., (Row - 4.) * 186., -.65),
-				FVector(190., 186., 5.), ((Row + Col) % 2) * 180.);
-
-	// A broken compass rose gives the player a fixed center reference during lock-on.
-	constexpr int32 Segments = 64;
-	constexpr double Arc = 360. / Segments;
-	for (int32 I = 0; I < Segments; ++I)
+	// The uninterrupted collision deck stays flat. Alternate chipped paving and narrow
+	// borders with a recessed-looking central course of finer cut slabs.
+	for (int32 Row = 0; Row < 12; ++Row)
 	{
-		const double Angle = Arc * I;
-		const FVector Radial = FRotator(0., Angle, 0.).Vector();
-		auto Mark = [&](double Radius, double Length, double Thickness, double Rotation)
+		const double Y = (Row - 5.5) * 139.;
+		for (double Left = -760.; Left < 759.;)
 		{
-			Place(Inlay, Radial * Radius + FVector(0., 0., 2.35), FVector(Length, Thickness, .65), Angle + Rotation);
-		};
-		Mark(364., 35.65, 5., 90.);
-		if (I % 8 != 0) Mark(340., 32.9, 2.5, 90.);
-		if (I % 8 == 0)
-		{
-			Mark(340., 24., 24., 45.);
-			Mark(295., 51., 4., 0.);
-			Mark(386., 29., 8., 0.);
+			const double Right = FMath::Min(760.,Left+(Left == -760. && Row%2 ? 95. : 190.));
+			const double X = (Left+Right)*.5;
+			const bool bBorder = Row == 1 || Row == 10 || FMath::Abs(X)>590.;
+			Place(bBorder ? Pavement.Get() : Flags.Get(), FVector(X,Y,-1.2+Wear.FRandRange(-.28,.28)),
+				FVector(Right-Left-1.,138.,7.), 180.*Wear.RandRange(0,1));
+			Left=Right;
 		}
-		else Mark(353., I % 4 ? 8. : 14., 2.7, 0.);
 	}
+
 }
 
 void AAesirBossArenaPlatform::Tick(float DeltaSeconds)
@@ -277,8 +372,9 @@ void AAesirBossArenaPlatform::Tick(float DeltaSeconds)
 	{
 		if (!Fire) continue;
 		Fire->SetAsset(System);
+
 		Fire->SetVariableMaterial(TEXT("User.Flame Material"), FlameMaterial);
-		Fire->SetVariableFloat(TEXT("User.Flame Scale"), 1.05f);
+		Fire->SetVariableFloat(TEXT("User.Flame Scale"), 1.9f);
 		Fire->SetVariableFloat(TEXT("User.Lifetime Scale"), .92f);
 		Fire->SetVariableFloat(TEXT("User.Spawn Rate"), 130.f);
 		Fire->SetVariableFloat(TEXT("User.Smoke Spawn Scale"), .03f);

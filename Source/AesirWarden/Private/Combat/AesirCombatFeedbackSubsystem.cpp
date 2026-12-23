@@ -18,7 +18,6 @@
 #include "Misc/App.h"
 #include "Tags/AesirGameplayTags.h"
 
-#define LOCTEXT_NAMESPACE "AesirCombatFeedback"
 
 namespace
 {
@@ -217,12 +216,6 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		VFX->SpawnPlayerWeaponHit(FlashLocation, Event.ImpactNormal, bHeavyHit);
 	}
 
-	if (Event.Damage > 0.0f && UAesirCombatComponent::IsExecutionTarget(Target))
-	{
-		OnCombatCallout.Broadcast(LOCTEXT("ExecutionReady", "重击命中 · 处决首领"),
-			FLinearColor(1.0f, 0.65f, 0.30f), 2.20f);
-	}
-
 	switch (Event.ImpactType)
 	{
 	case EAesirCombatImpactType::PerfectEvade:
@@ -310,7 +303,26 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 	}
 
 	PlayPlayerImpactShake(Event);
-	BroadcastRelevantCallout(Event);
+	// Preserve the companion's speech pacing while VFX and the bars carry combat feedback.
+	float QuietTime = 0.f;
+	switch (Event.ImpactType)
+	{
+	case EAesirCombatImpactType::PerfectEvade: QuietTime = bPlayerDefended ? 1.25f : 0.f; break;
+	case EAesirCombatImpactType::Execution: QuietTime = 1.f; break;
+	case EAesirCombatImpactType::PerfectGuard:
+		if (bPlayerDefended || bPlayerAttacked)
+		{
+			const auto* Player = Cast<AAesirPlayerCharacter>(Target);
+			QuietTime = Player && Player->HasGuardCounterWindow() ? 1.f : .85f;
+		}
+		break;
+	case EAesirCombatImpactType::GuardBroken: QuietTime = bPlayerDefended ? 1.1f : 0.f; break;
+	case EAesirCombatImpactType::PoiseBroken: QuietTime = 1.2f; break;
+	case EAesirCombatImpactType::Blocked: QuietTime = bPlayerDefended ? .55f : 0.f; break;
+	default: break;
+	}
+	if (Event.Damage > 0.f && UAesirCombatComponent::IsExecutionTarget(Target)) QuietTime = 2.2f;
+	if (QuietTime > 0.f) OnCombatReaction.Broadcast(QuietTime);
 }
 
 void UAesirCombatFeedbackSubsystem::TriggerExecutionContact(AActor* Player, AActor* Target, const FVector& Location)
@@ -494,6 +506,13 @@ void UAesirCombatFeedbackSubsystem::PlayPlayerImpactShake(const FAesirCombatImpa
 	}
 }
 
+void UAesirCombatFeedbackSubsystem::TriggerStormFlash(const FVector& Location, float Strength)
+{
+	SpawnImpactFlash(Location + FVector(0, 0, 95), FLinearColor(.18f, .57f, 1.f),
+		16500.f * Strength * ULocalLightComponent::GetUnitsConversionFactor(ELightUnits::Candelas, ELightUnits::Unitless),
+		480.f * Strength, .16f);
+}
+
 void UAesirCombatFeedbackSubsystem::SpawnImpactFlash(
 	const FVector& Location, const FLinearColor& Color, float Intensity, float Radius, float Duration)
 {
@@ -574,71 +593,9 @@ void UAesirCombatFeedbackSubsystem::ReleaseFlashLight(TWeakObjectPtr<UPointLight
 	}
 }
 
-void UAesirCombatFeedbackSubsystem::BroadcastRelevantCallout(const FAesirCombatImpactEvent& Event)
-{
-	switch (Event.ImpactType)
-	{
-	case EAesirCombatImpactType::PerfectEvade:
-		if (IsPlayerActor(Event.Target.Get()))
-		{
-			OnCombatCallout.Broadcast(LOCTEXT("EvadeCounter", "完美闪避 · 轻击反击"),
-				FLinearColor(0.40f, 0.86f, 1.0f), 1.25f);
-		}
-		break;
-
-	case EAesirCombatImpactType::Execution:
-		OnCombatCallout.Broadcast(LOCTEXT("Execution", "处决"), FLinearColor(1.0f, 0.65f, 0.30f), 1.0f);
-		break;
-
-	case EAesirCombatImpactType::PerfectGuard:
-		if (IsPlayerActor(Event.Target.Get()) || IsPlayerActor(Event.Attacker.Get()))
-		{
-			const AAesirPlayerCharacter* Player = Cast<AAesirPlayerCharacter>(Event.Target.Get());
-			const bool bCanCounter = Player && Player->HasGuardCounterWindow();
-			OnCombatCallout.Broadcast(
-				bCanCounter ? LOCTEXT("GuardCounterHint", "精准格挡 · 轻击反击") : LOCTEXT("PerfectGuardCallout", "精准格挡"),
-				FLinearColor(1.0f, 0.84f, 0.28f, 1.0f),
-				bCanCounter ? 1.f : 0.85f);
-		}
-		break;
-
-	case EAesirCombatImpactType::GuardBroken:
-		if (IsPlayerActor(Event.Target.Get()))
-		{
-			OnCombatCallout.Broadcast(
-				LOCTEXT("GuardBrokenCallout", "破防！"),
-				FLinearColor(1.0f, 0.22f, 0.16f, 1.0f),
-				1.10f);
-		}
-		break;
-
-	case EAesirCombatImpactType::PoiseBroken:
-		OnCombatCallout.Broadcast(
-			LOCTEXT("PoiseBrokenCallout", "破韧 · 趁机追击"),
-			FLinearColor(1.0f, 0.80f, 0.22f, 1.0f),
-			1.20f);
-		break;
-
-	case EAesirCombatImpactType::Blocked:
-		if (IsPlayerActor(Event.Target.Get()))
-		{
-			OnCombatCallout.Broadcast(
-				LOCTEXT("BlockedCallout", "格挡"),
-				FLinearColor(0.76f, 0.88f, 1.0f, 1.0f),
-				0.55f);
-		}
-		break;
-
-	default:
-		break;
-	}
-}
-
 bool UAesirCombatFeedbackSubsystem::IsPlayerActor(const AActor* Actor) const
 {
 	const UWorld* World = GetWorld();
 	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
 	return IsValid(Actor) && PC && Actor == PC->GetPawn();
 }
-
-#undef LOCTEXT_NAMESPACE

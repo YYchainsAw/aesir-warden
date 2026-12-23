@@ -36,6 +36,8 @@ public:
 	int32 GetPendingReceiptCount() const { return Outbox.GetItems().Num(); }
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion Recovery")
 	FString GetStatusMessage() const;
+	// A server without offline history can still carry live chat and commands.
+	bool HasStatusForChat() const { return !bUnavailable || bStorageFailure || bCaptureFailure || GetPendingReceiptCount() > 0; }
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion Recovery")
 	FString GetLastErrorCode() const { return LastErrorCode; }
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Companion Recovery")
