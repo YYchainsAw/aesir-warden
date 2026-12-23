@@ -1,0 +1,75 @@
+<mxfile host="app.diagrams.net">
+  <diagram name="D20" id="D20">
+    <mxGraphModel page="0" grid="1" pageWidth="1800" pageHeight="970">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="ue_frame" value="" style="rounded=1;whiteSpace=wrap;html=1;arcSize=2;fillColor=none;strokeColor=#7693A6;strokeWidth=2;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="30" y="30" width="1240" height="800" as="geometry" />
+        </mxCell>
+        <mxCell id="ue_label" value="«artifact»  AesirWarden UE 客户端（单一模块内逻辑分包）" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=21;fontStyle=1;fontColor=#142F49;" vertex="1" parent="1">
+          <mxGeometry x="45" y="38" width="1100" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="ui" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«package» UI 表现层&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;AesirMainMenuWidget · AesirCombatHUDWidget&lt;br&gt;AesirCombatResultWidget · AesirCompanionChatWidget&lt;br&gt;AesirDialoguePanel · SAesirSkillGuide&lt;br&gt;（交互/显示；不判定胜负或执行世界动作）&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#F4FAFE;strokeColor=#365974;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="60" y="90" width="500" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="flow" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«package» Framework / Flow 流程与战局&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;AesirCombatPrototypeGameMode · AesirCombatPrototypePlayerController&lt;br&gt;AesirLevelFlowDirector · AesirBossEntrance&lt;br&gt;AesirBossArenaPlatform · AesirEncounterReset&lt;br&gt;（阶段交接、终局、重试入口与恢复/检查点协调）&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#F4FAFE;strokeColor=#365974;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="640" y="90" width="600" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="chars" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«package» Characters&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;AesirPlayerCharacter · AesirEnemyCharacter&lt;br&gt;AesirCompanionCharacter&lt;br&gt;（角色、输入、动画，持有战斗组件）&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#F4FAFE;strokeColor=#365974;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="60" y="330" width="270" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="combat" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«package» Combat 战斗&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;AesirCombatComponent&lt;br&gt;AesirHealthComponent&lt;br&gt;AesirCombatStateComponent&lt;br&gt;AesirPoiseComponent&lt;br&gt;AesirTargetingComponent&lt;br&gt;AesirFeedback/VFXSubsystem&lt;br&gt;AesirExecutionCamera&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#F4FAFE;strokeColor=#365974;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="350" y="330" width="270" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="aiboss" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«package» AI/Boss&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;AesirBossAIController&lt;br&gt;AesirBossPolicyClientComponent&lt;br&gt;AesirBossObservationComponent&lt;br&gt;AesirBossActionComponent&lt;br&gt;AesirBossTelemetryComponent&lt;br&gt;BT 任务与回退&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#F4FAFE;strokeColor=#365974;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="650" y="330" width="300" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="abilities" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«package» Abilities / GAS&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;GameplayAbility / GameplayEffect&lt;br&gt;AesirAbilitySystemComponent&lt;br&gt;（动作合法性、冷却、命中/伤害）&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#F4FAFE;strokeColor=#365974;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="60" y="600" width="320" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="aicomp" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«package» AI/Companion&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;AesirCompanionAIController&lt;br&gt;AesirCompanionCombatComponent&lt;br&gt;TacticalOrderComponent&lt;br&gt;探索 follow/wait 与战斗指令执行&lt;br&gt;AppliedDirectiveIds 去重&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#F4FAFE;strokeColor=#365974;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="410" y="600" width="390" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="services" value="&lt;div style=&quot;line-height:1.18&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«package» Services/Companion&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;CompanionChatSubsystem · CompanionCombatSubsystem&lt;br&gt;CompanionRecoverySubsystem · CommandServiceSubsystem&lt;br&gt;CompanionScopedProtocol · CompanionReceiptOutbox&lt;br&gt;CompanionLocalProfile（验证存档链接）· CompanionBattleSupport&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#F1FBF8;strokeColor=#087873;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="880" y="600" width="360" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="boss_ext" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«process» 本机 Boss 策略推理&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;127.0.0.1:8012&lt;br&gt;/v1/boss/policy/decide&lt;br&gt;协议 1.0 · Schema 4&lt;br&gt;Observation v4（26 维）· 动作 0–8&lt;br&gt;冻结 PPO / CPU；BT 回退在 UE 内执行&lt;br&gt;只输出高层动作建议&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#FFF9E8;strokeColor=#B08A2E;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1320" y="330" width="450" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="npc_ext" value="&lt;div style=&quot;line-height:1.35&quot;&gt;&lt;span style=&quot;font-size:19px;font-weight:bold&quot;&gt;«executionEnvironment» NPC 服务&lt;/span&gt;&lt;br&gt;&lt;span style=&quot;font-size:15px&quot;&gt;默认端口 8011（当前本机联调）&lt;br&gt;目标部署为远程 HTTPS&lt;br&gt;作用域入口 /v1/scoped/*（0.4）&lt;br&gt;人格 · 对话 · 记忆 · 关系 · 指令/回执&lt;br&gt;外部 LLM / ASR（DEC-05 待定）&lt;br&gt;只输出文本或结构化建议&lt;/span&gt;&lt;/div&gt;" style="rounded=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;arcSize=6;fillColor=#FFF9E8;strokeColor=#B08A2E;strokeWidth=2;fontColor=#142F49;fontFamily=Microsoft YaHei;" vertex="1" parent="1">
+          <mxGeometry x="1320" y="570" width="450" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="bottom_note" value="权威边界：UE 是输入、世界状态、目标、冷却、GAS、命中/伤害、胜负与重试的权威；外部 Boss/NPC 只提出建议，返回后仍由 UE 复核执行。&lt;br&gt;图示为逻辑包/组件视图：UE 为单一 AesirWarden 模块内目录分包，Python 服务为独立仓库；设备与网络位置见 A11 部署图。虚线箭头：依赖/调用；实线箭头：组件引用/持有。" style="rounded=1;whiteSpace=wrap;html=1;arcSize=8;fillColor=#FFF8E1;strokeColor=#C8A85A;strokeWidth=1.5;fontFamily=Microsoft YaHei;fontSize=16;fontColor=#142F49;align=left;verticalAlign=top;spacing=10;" vertex="1" parent="1">
+          <mxGeometry x="30" y="850" width="1740" height="96" as="geometry" />
+        </mxCell>
+        <mxCell id="d1" value="事件 / 状态" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;startArrow=open;endSize=10;dashed=1;dashPattern=6 5;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="ui" target="flow">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="d3" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;dashed=1;dashPattern=6 5;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;exitX=0.12;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="flow" target="chars">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="712" y="292"/><mxPoint x="195" y="292"/></Array></mxGeometry></mxCell>
+        <mxCell id="d4" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;dashed=1;dashPattern=6 5;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;exitX=0.24;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="flow" target="combat">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="784" y="312"/><mxPoint x="485" y="312"/></Array></mxGeometry></mxCell>
+        <mxCell id="d5" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;dashed=1;dashPattern=6 5;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;exitX=0.46;exitY=1;entryX=0.55;entryY=0;" edge="1" parent="1" source="flow" target="aiboss">
+          <mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="d6" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;dashed=1;dashPattern=6 5;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;exitX=0.97;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="flow" target="aicomp">
+          <mxGeometry relative="1" as="geometry"><Array as="points"><mxPoint x="1222" y="574"/><mxPoint x="605" y="574"/></Array></mxGeometry></mxCell>
+        <mxCell id="d7" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="chars" target="combat">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="d8" value="GAS" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;dashed=1;dashPattern=6 5;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="combat" target="abilities">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="d9" value="回环 HTTP 8012" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;dashed=1;dashPattern=6 5;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="aiboss" target="boss_ext">
+          <mxGeometry relative="1" as="geometry" x="-0.32"/>
+        </mxCell>
+        <mxCell id="d10" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;fontSize=12;" edge="1" parent="1" source="aicomp" target="services">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="d11" value="" style="edgeStyle=none;rounded=0;html=1;strokeColor=#31536F;strokeWidth=2;endArrow=open;endSize=10;dashed=1;dashPattern=6 5;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#142F49;labelBackgroundColor=#FFFFFF;fontSize=12;" edge="1" parent="1" source="services" target="npc_ext">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

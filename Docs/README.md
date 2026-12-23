@@ -20,7 +20,7 @@
 | 复测 Boss 策略连续错误、合法恢复与 BT 接管 | [Boss 回退验证](05_Development_Guide/16_BossPolicyFallbackVerification.md)，UE #2 的回调与回环 HTTP 测试 |
 | 设置 Main 的目标 Boss、验证胜败与结果页 | [第一关目标 Boss 与结果页](05_Development_Guide/17_MatchResultSetup.md) |
 | 构建 Windows BT 包、验证包内胜败流程 | [Windows BT 基线构建与验证](05_Development_Guide/18_WindowsBTBaseline.md) |
-| 查看课程 Word、说明对象职责或检查需求与 UML | [Word需求文档修订稿](09_Course_Analysis/Word/AesirWarden需求分析文档.docx) · [课程分析与基线](09_Course_Analysis/README.md) · [重试对象分析](09_Course_Analysis/01_RetryObjectAnalysis.md) · [需求追踪](09_Course_Analysis/02_Traceability.md) |
+| 查看课程 Word、说明对象职责或检查需求与 UML | [Word需求文档修订稿](09_Course_Analysis/Word/AesirWarden需求分析文档_v1.3.docx) · [课程分析与基线](09_Course_Analysis/README.md) · [重试对象分析](09_Course_Analysis/01_RetryObjectAnalysis.md) · [需求追踪](09_Course_Analysis/02_Traceability.md) |
 
 ## 配套资料
 
@@ -30,7 +30,7 @@
 - [素材与贡献来源](01_Project_Overview/05_CreditsAndProvenance.md)：素材归属和展示署名。
 - [本轮建模证据](09_Course_Analysis/03_AIModelingEvidence.md)：真实输入、AI预审与修订，人工审查和运行验收分别登记。
 
-Word位于Docs内的修订副本沿用COURSE-20261018-R1，已按2026-10-21的DEP/EVO扩展更新为版本1.2，共80页；外部原件保留。NPC原图与新增部署/语音图已由MCP保存、Desktop导出，Word回填范围及实际分页检查见[建模记录](09_Course_Analysis/03_AIModelingEvidence.md)。成员最终语义接受及UE/服务/实验运行验收仍需分别记录。
+Word位于Docs内的修订副本沿用COURSE-20261018-R1，当前为版本1.3（2026-12-23 增补 §7.5.8 A13 活动图，图册21页）；旧 v1.2 归档于 `09_Course_Analysis/Word/Archive/`，外部原件保留。分析图源已同步至 `Docs/UML/src` 与 `Docs/UML/png`（A01～A13），设计图 D13～D20 同步更新，回填与检查记录见[建模记录](09_Course_Analysis/03_AIModelingEvidence.md)与[UML索引](UML/README.md)。成员最终语义接受及UE/服务/实验运行验收仍需分别记录。
 
 ## 怎么维护
 

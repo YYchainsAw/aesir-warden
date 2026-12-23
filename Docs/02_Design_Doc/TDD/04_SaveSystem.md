@@ -8,8 +8,9 @@ G-UC-06 的详规、CRC、不变量与 BCE 在[课程局部对象分析](../../0
 
 ## 当前 UE 重载入口
 
-- `AAesirCombatPrototypeGameMode` 在 G-UC-05 发布胜负后开放重试、返回菜单和退出。三个入口共用 `bTravelRequested` 守卫，已受理的切换屏蔽后续重复操作。
-- 重试与返回菜单均用 `OpenLevel` 重载当前地图。重试带 `AesirRetry=1`，`AAesirLevelFlowDirector` 在营火起点读取该标记，等待流送就绪后发起开始请求并调用 `SkipOpeningCinematic`。返回菜单使用默认初始化路径，在营火主菜单停下。
+- 失败页的 HandleRetry 经玩家控制器调用 RequestRetryMatch，可带教学、桥头或首领检查点。有检查点时另有“从头开始”，由 HandleRestartFromBeginning 直接调用 RequestRestartFromBeginning。胜负均可返回菜单或退出。GameMode 的 bTravelRequested 拦截重复切换。
+- 两种重试均带 `AesirRetry=1`。OpenLevel 重载后，LevelFlowDirector 准备检查点、锁定输入并调用 TryCompleteRetry。常规路径直接尝试 EnterExploration，再按阶段参数恢复。返回菜单不携带重试标记。
+- 切图失败时 HandleMatchTravelFailure 释放标志并解绑。检查点未就绪可退回营火起点，进入探索持续超时则提示并尝试进入菜单。A13 中每次主动再试更换恢复标识、隔离迟到回调的方案仍待完整实现和故障注入。
 - GameMode 按已登记的玩家与指定 Boss 的死亡通知判定胜负。Main 自动登记唯一带 `Aesir.MatchBoss` 标签的目标，动态 Boss 可通过 `RegisterMatchBoss` 或开战入口登记。重载恢复到探索起点与登记目标是不同边界。只在后续入场交接后建立本轮业务遭遇和策略记录。 [目标 Boss 与结果页](../../05_Development_Guide/17_MatchResultSetup.md)
 
 2026-11-16 的 Main 胜负验证覆盖唯一结果页、重试按钮焦点及终局后追加 GAS 伤害。连续重试、返回菜单循环、故障恢复与旧回包隔离继续按 `C-08` 系列分别验收。 [验证矩阵](../../06_Test_Doc/01_VerificationMatrix.md)
