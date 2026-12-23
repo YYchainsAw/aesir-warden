@@ -388,43 +388,24 @@ bool UAesirCombatComponent::IsExecutionTarget(const AActor* Target)
 	return Stats && IsInExecutionRange(Stats->GetHealth(), Stats->GetMaxHealth());
 }
 
-UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution(int32& OutVariant)
+UAnimMontage* UAesirCombatComponent::PlayConfirmedExecution()
 {
-	OutVariant = 0;
-	if (ConfirmedExecution == 0)
-		return nullptr;
-	const int32 Preferred = ConfirmedExecution;
-	ConfirmedExecution = 0;
-	UAnimInstance* Anim = GetOwnerAnimInstance();
+	auto* Anim = GetOwnerAnimInstance();
 	const auto* Character = Cast<ACharacter>(GetOwner());
-	const USkeletalMesh* Mesh = Character && Character->GetMesh() ? Character->GetMesh()->GetSkeletalMeshAsset() : nullptr;
-	if (!Anim || !Mesh)
-		return nullptr;
+	const auto* Mesh = Character && Character->GetMesh() ? Character->GetMesh()->GetSkeletalMeshAsset() : nullptr;
+	if (!Anim || !Mesh) return nullptr;
 
-	for (const int32 Variant : {Preferred, 3 - Preferred})
-	{
-		const FString Asset = FString::Printf(TEXT("AS_SSH_Execution_%02d"), Variant);
-		const FString Package = TEXT("/Game/Aesir/Animations/Player/Combat/Attack/") + Asset;
-		if (!FPackageName::DoesPackageExist(Package))
-			continue;
-		UAnimSequence* Sequence = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset));
-		if (!Sequence || !Sequence->GetSkeleton() || Sequence->GetSkeleton() != Mesh->GetSkeleton() ||
-			Sequence->GetPlayLength() <= 0.f)
-			continue;
+	const FString Asset = TEXT("AS_SSH_Execution_01");
+	const FString Package = TEXT("/Game/Aesir/Animations/Player/Combat/Attack/") + Asset;
+	auto* Sequence = FPackageName::DoesPackageExist(Package)
+		? LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset)) : nullptr;
+	if (!Sequence || !Sequence->GetSkeleton() || Sequence->GetSkeleton() != Mesh->GetSkeleton() ||
+		Sequence->GetPlayLength() <= 0.f) return nullptr;
 
-		// Use the same full-body slot as AM_Player_Attack_A/B. Only a real,
-		// lethal weapon trace can get here, so the sequence requires no damage notify.
-		if (UAnimMontage* Montage = Anim->PlaySlotAnimationAsDynamicMontage(
-			Sequence, TEXT("DefaultSlot"), 0.10f, 0.16f))
-		{
-			OutVariant = Variant;
-			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_ANIM sequence=%s duration=%.3f"),
-				*Asset, Montage->GetPlayLength());
-			return Montage;
-		}
-	}
-	UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_FALLBACK reason=no_compatible_sequence"));
-	return nullptr;
+	auto* Montage = Anim->PlaySlotAnimationAsDynamicMontage(Sequence, TEXT("DefaultSlot"), .12f, .04f, .5f);
+	if (Montage)
+		UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_ANIM sequence=%s duration=%.3f"), *Asset, Montage->GetPlayLength());
+	return Montage;
 }
 
 bool UAesirCombatComponent::TryApplyGameplayDamage(
@@ -729,11 +710,6 @@ bool UAesirCombatComponent::TryApplyGameplayDamage(
 		}
 		else if (bExecution && HealthAfter <= 0.0f)
 		{
-			// Select both sides of the short take before the player montage starts.
-			const auto* Victim = Cast<ACharacter>(TargetActor);
-			const bool bLongFall = HealthBefore > CoreAttributes->GetMaxHealth() * 0.125f &&
-				Victim && AAesirEnemyCharacter::HasExecutionSpace(*GetOwner(), *Victim, 1);
-			ConfirmedExecution = bLongFall ? 1 : 2;
 			EmitCombatImpactFeedback(EAesirCombatImpactType::Execution,
 				TargetActor, ImpactLocation, ImpactNormal, HealthBefore);
 			UE_LOG(LogTemp, Display, TEXT("PLAYER_EXECUTION_HIT target=%s health=%.1f->0"),

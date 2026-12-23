@@ -280,7 +280,6 @@ void UAesirCombatHUDWidget::EnsureCombatReadouts()
 		const FVector2D Cue = HealthSlot->GetPosition() + FVector2D(-49., HealthSlot->GetSize().Y * .5 - 19.);
 		ParryIcon = Icon(BossCanvas, TEXT("Img_Parry"), TEXT("/Game/Aesir/UI/Art/Emberhold/T_EH_shield.T_EH_shield"), Cue, 38., AesirHUD::Amber);
 		DodgeIcon = Icon(BossCanvas, TEXT("Img_Dodge"), TEXT("/Game/Aesir/UI/Art/Emberhold/T_EH_lightning.T_EH_lightning"), Cue, 38., FLinearColor(1.f,.13f,.055f));
-		ExecutionIcon = Icon(BossCanvas, TEXT("Img_Execute"), TEXT("/Game/Aesir/UI/Art/Emberhold/T_EH_sword.T_EH_sword"), Cue, 38., AesirHUD::Amber);
 	}
 	if (auto* PlayerCanvas = Cast<UCanvasPanel>(GetWidgetFromName(TEXT("PlayerVitals"))))
 	{
@@ -770,7 +769,6 @@ void UAesirCombatHUDWidget::SetBossCue(EBossCue Cue)
 	};
 	Show(ParryIcon.Get(), EBossCue::Parry);
 	Show(DodgeIcon.Get(), EBossCue::Dodge);
-	Show(ExecutionIcon.Get(), EBossCue::Execute);
 }
 
 void UAesirCombatHUDWidget::RefreshBossCue()
@@ -790,7 +788,6 @@ void UAesirCombatHUDWidget::RefreshBossCue()
 		if (*Telegraph == EAesirGuardInteraction::Unblockable) Cue = EBossCue::Dodge;
 		else if (*Telegraph == EAesirGuardInteraction::PerfectGuardRequired) Cue = EBossCue::Parry;
 	}
-	else if (bOpening && UAesirCombatComponent::IsExecutionTarget(Boss)) Cue = EBossCue::Execute;
 	SetBossCue(Cue);
 
 	if (auto* Bar = BossPoiseBar.Get())

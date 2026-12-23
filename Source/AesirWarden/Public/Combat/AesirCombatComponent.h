@@ -69,10 +69,10 @@ public:
 	void SetDuelTarget(AActor* Target) { DuelTarget = Target; }
 	bool CanTraceDuelTarget(const AActor* Target) const { return DuelTarget.IsExplicitlyNull() || DuelTarget.Get() == Target; }
 
-	/** Shared by the heavy contact and the low-health HUD hint. */
+	/** Heavy contact can defeat a weakened boss. The prompt waits for the kneel. */
 	static bool IsExecutionTarget(const AActor* Target);
-	/** Consumed by the match after same-frame deaths and attack cancellation. */
-	UAnimMontage* PlayConfirmedExecution(int32& OutVariant);
+	/** Only called after the player confirms the finisher. */
+	UAnimMontage* PlayConfirmedExecution();
 	void TryLightAttack();
 	void TryHeavyAttack();
 	UAnimMontage* GetPlayerMove(FName Name) const;
@@ -359,7 +359,6 @@ private:
 	TWeakObjectPtr<AActor> DuelTarget;
 	TWeakObjectPtr<AActor> PendingCounterTarget;
 	bool bPendingEvadeCounter = false;
-	int32 ConfirmedExecution = 0;
 
 	FVector PreviousTraceStart = FVector::ZeroVector;
 	FVector PreviousTraceEnd = FVector::ZeroVector;

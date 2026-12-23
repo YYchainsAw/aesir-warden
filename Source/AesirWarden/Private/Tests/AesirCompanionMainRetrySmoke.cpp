@@ -367,6 +367,19 @@ private:
 
 	bool AwaitResult(AAesirCombatPrototypeGameMode& Mode, AAesirCombatPrototypePlayerController& Controller)
 	{
+		if (Mode.IsAwaitingExecution())
+		{
+			if (Mode.IsExecutionReady())
+			{
+				if (!Mode.ConfirmExecution()) return Finish(TEXT("The execution prompt rejected confirmation."));
+			}
+			else if (APawn* Player = Controller.GetPawn(); Player && Mode.GetMatchBoss())
+			{
+				const FVector ToBoss = Mode.GetMatchBoss()->GetActorLocation() - Player->GetActorLocation();
+				if (ToBoss.Size2D() > 155.f) Player->AddMovementInput(ToBoss.GetSafeNormal2D(), 1.f, true);
+			}
+			return true;
+		}
 		if (Mode.GetMatchResult() == EAesirMatchResult::None || Mode.IsPresentingVictory()) { return true; }
 		auto* Widget = Controller.GetCombatResultWidget();
 		if (Mode.GetMatchResult() != EAesirMatchResult::Victory || Director->GetFlowState() != EAesirLevelFlowState::Results ||
@@ -376,7 +389,8 @@ private:
 			return Finish(TEXT("Boss death did not produce the local Victory results screen with chat closed."));
 		}
 		const bool bRetry = Round < 2;
-		auto* Button = Cast<UButton>(Widget->GetWidgetFromName(bRetry ? TEXT("BTN_Restart") : TEXT("BTN_ReturnToMenu")));
+		auto* Button = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_ReturnToMenu")));
+		if (Button && Button->GetRenderOpacity() < .999f) return true;
 		if (!Button || !Button->GetIsEnabled() || !Button->IsVisible())
 		{
 			return Finish(TEXT("The Victory screen did not expose its travel action."));
@@ -385,7 +399,12 @@ private:
 		SetStage(EStage::Travel);
 		UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_RETRY_SMOKE_TRAVEL: round=%d action=%s"),
 			Round, bRetry ? TEXT("retry") : TEXT("return_to_menu"));
-		Button->OnClicked.Broadcast();
+		// Victory no longer offers retries. Start the next fixture directly for rounds one and two.
+		if (bRetry)
+		{
+			if (!Mode.RequestRetryMatch()) return Finish(TEXT("Could not start the next companion fixture."));
+		}
+		else { Button->OnClicked.Broadcast(); }
 		return true;
 	}
 
@@ -423,7 +442,8 @@ private:
 
 	bool Tick(float)
 	{
-		const double StageLimit = Stage == EStage::Menu || Stage == EStage::Exploration || Stage == EStage::Travel ? 45.0 : 18.0;
+		const double StageLimit = Stage == EStage::Menu || Stage == EStage::Exploration ||
+			Stage == EStage::Result || Stage == EStage::Travel ? 45.0 : 18.0;
 		if (FPlatformTime::Seconds() - StartedAt > 180.0 || StageElapsed() > StageLimit)
 		{
 			return Finish(TEXT("Timed out waiting for the current flow, command, encounter, or receipt to settle."));

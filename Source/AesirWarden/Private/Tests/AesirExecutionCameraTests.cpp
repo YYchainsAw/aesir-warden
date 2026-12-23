@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Combat/AesirExecutionCamera.h"
+#include "Camera/CameraComponent.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/BoxComponent.h"
@@ -66,6 +67,35 @@ bool FAesirExecutionCameraTest::RunTest(const FString&)
 	FAesirExecutionCamera::End(Player);
 	TestTrue(TEXT("End restores the original view once"), PC->GetViewTarget() == Previous);
 
+	FAesirExecutionCamera::Begin(Player, Boss, 8.f);
+	FAesirExecutionCamera::Update(Player, 0.f);
+	Shot = Cast<AAesirExecutionShot>(PC->GetViewTarget());
+	if (!TestNotNull(TEXT("Paired execution takes the view"), Shot)) return false;
+	const float InitialLens = Shot->GetCameraComponent()->FieldOfView;
+	const FVector Opening = Shot->GetActorLocation();
+	FAesirExecutionCamera::Update(Player, 7.f / 60);
+	const FVector Contact = Shot->GetActorLocation();
+	TestTrue(TEXT("Thrust pushes in and tightens the lens"),
+		Contact.Y < Opening.Y && Shot->GetCameraComponent()->FieldOfView < InitialLens);
+	Shot->Tick(2.f);
+	TestTrue(TEXT("Hit timing follows the montage, not elapsed seconds"), Shot->GetActorLocation().Equals(Contact));
+	FAesirExecutionCamera::Update(Player, 35.f / 60);
+	const FVector Lift = Shot->GetActorLocation();
+	TestTrue(TEXT("Lift arcs around the pair to a low angle"),
+		Lift.X > Contact.X && Lift.Z < Contact.Z && Shot->GetActorForwardVector().Z > .1);
+	FAesirExecutionCamera::Update(Player, 48.f / 60);
+	TestTrue(TEXT("Landing widens and tilts down without crossing the line"),
+		Shot->GetActorLocation().Y > Lift.Y && Shot->GetActorForwardVector().Z < 0.);
+	FAesirExecutionCamera::Update(Player, 57.f / 60);
+	const FTransform FinalPose = Shot->GetActorTransform();
+	FAesirExecutionCamera::Update(Player, 1.f);
+	FAesirExecutionCamera::Update(Player, 0.f);
+	Shot->Tick(2.f);
+	TestTrue(TEXT("End of montage holds the view through the fade"),
+		PC->GetViewTarget() == Shot && Shot->GetActorTransform().Equals(FinalPose));
+	FAesirExecutionCamera::End(Player);
+	TestTrue(TEXT("Paired camera releases the view after black"), PC->GetViewTarget() == Previous);
+
 	auto BlockSpace = [World](const FVector& Location, const FVector& Extent)
 	{
 		auto* Wall = World->SpawnActor<AActor>();
@@ -77,15 +107,20 @@ bool FAesirExecutionCameraTest::RunTest(const FString&)
 		Box->SetCollisionResponseToAllChannels(ECR_Block);
 		Box->RegisterComponent();
 	};
-	BlockSpace(FVector(0, 150, 0), FVector(600, 30, 500));
+	// Only the low angle at the lift is obstructed. Mirror the whole take up front.
+	BlockSpace(Lift, FVector(18, 18, 18));
 	FAesirExecutionCamera::Begin(Player, Boss, 2.f);
+	FAesirExecutionCamera::Update(Player, 0.f);
 	Shot = Cast<AAesirExecutionShot>(PC->GetViewTarget());
 	if (!TestNotNull(TEXT("A blocked angle falls back to the opposite side"), Shot)) return false;
-	TestTrue(TEXT("The camera mirrored the angle"), Shot->GetActorLocation().Y < 0.0);
+	TestTrue(TEXT("The camera mirrors before reaching the obstruction"), Shot->GetActorLocation().Y < 0.0);
+	FAesirExecutionCamera::Update(Player, 35.f / 60);
+	TestTrue(TEXT("The mirrored lift keeps both fighters in view"), PC->GetViewTarget() == Shot && Shot->GetActorLocation().Y < 0.);
 	PC->SetViewTarget(Player);
 	FAesirExecutionCamera::End(Player);
 	TestTrue(TEXT("A newer view owner takes priority"), PC->GetViewTarget() == Player);
 
+	BlockSpace(FVector(0, 150, 0), FVector(600, 30, 500));
 	FAesirExecutionCamera::Begin(Player, Boss, 0.1f);
 	Shot = Cast<AAesirExecutionShot>(PC->GetViewTarget());
 	if (!TestNotNull(TEXT("A second shot can begin"), Shot)) return false;

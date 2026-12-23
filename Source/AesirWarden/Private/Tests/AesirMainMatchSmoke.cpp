@@ -3,6 +3,7 @@
 #if !UE_BUILD_SHIPPING && WITH_DEV_AUTOMATION_TESTS
 
 #include "AesirWarden.h"
+#include "InputKeyEventArgs.h"
 #include "Abilities/AesirAttributeSet.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
@@ -192,7 +193,7 @@ private:
 		else
 		{
 			UE_LOG(LogAesirWarden, Display,
-				TEXT("MATCH_MAIN_SMOKE_PASS: case=%s boss=%s episode=%s viewport_count=1 result_events=%d retry_focused=true screenshot=%s"),
+				TEXT("MATCH_MAIN_SMOKE_PASS: case=%s boss=%s episode=%s viewport_count=1 result_events=%d default_focused=true screenshot=%s"),
 				CaseName(), *BossName, *EpisodeId, ResultEvents, *Screenshot);
 		}
 		FPlatformMisc::RequestExitWithStatus(false, Error ? 1 : 0);
@@ -616,12 +617,13 @@ private:
 			auto* BossASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(GameMode->GetMatchBoss());
 			auto* Combat = Boss->FindComponentByClass<UAesirCombatComponent>();
 			if (!BossASC || !Combat) return Finish(TEXT("Missing execution target components."));
-			Combat->ApplyCounterStagger(1.2f);
+			// Let the first streamed frames settle before the weapon sweep.
+			Combat->ApplyCounterStagger(3.f);
 			BossASC->SetNumericAttributeBase(UAesirAttributeSet::GetHealthAttribute(), InitialBossHealth * ExecutionFraction);
 			ExecutionReadyAt = World->GetTimeSeconds();
 			UE_LOG(LogAesirWarden, Display, TEXT("EXECUTION_PROBE_READY: hp=%.1f"), BossHealth->GetCurrentHealth());
 		}
-		if (bProbeExecution && !bExecutionPressed && ExecutionReadyAt >= 0.0 && World->GetTimeSeconds() - ExecutionReadyAt >= 0.25)
+		if (bProbeExecution && !bExecutionPressed && ExecutionReadyAt >= 0.0 && World->GetTimeSeconds() - ExecutionReadyAt >= 1.35)
 		{
 			if (!FMath::IsNearlyEqual(BossHealth->GetCurrentHealth(), InitialBossHealth * ExecutionFraction))
 				return Finish(TEXT("Boss took damage before execution input."));
@@ -779,13 +781,26 @@ private:
 			if (GameMode->GetMatchResult() != EAesirMatchResult::Victory || ResultEvents ||
 				Controller->GetCombatResultWidget())
 				return Finish(TEXT("Victory shot overlapped a result page or a non-victory state."));
-			if (GameMode->IsPresentingAlice() && bProbeVictory)
+			if (GameMode->IsAwaitingExecution())
 			{
-				if (AliceShotAt < 0.) AliceShotAt = World->GetTimeSeconds();
-				if (!bCapturedPortrait && World->GetTimeSeconds() - AliceShotAt >= .6)
+				APawn* Pawn = Controller->GetPawn();
+				if (!GameMode->IsExecutionReady())
 				{
-					FScreenshotRequest::RequestScreenshot(TEXT("VictoryPortrait"), false, false);
-					bCapturedPortrait = true;
+					if (GameMode->ConfirmExecution()) return Finish(TEXT("Finisher accepted before the prompt."));
+					const FVector Delta = GameMode->GetMatchBoss()->GetActorLocation() - Pawn->GetActorLocation();
+					if (Delta.Size2D() > 165.) Pawn->AddMovementInput(Delta.GetSafeNormal2D(), 1.f, true);
+				}
+				else if (PromptAt < 0.)
+				{
+					PromptAt = World->GetTimeSeconds();
+					if (bProbeExecution || bProbeVictory)
+						FScreenshotRequest::RequestScreenshot(TEXT("ExecutionReady"), true, false);
+				}
+				else if (!bPressedOne && World->GetTimeSeconds() - PromptAt >= (bWaitForKneel ? 5.5 : .55))
+				{
+					bPressedOne = true;
+					UE_LOG(LogAesirWarden, Display, TEXT("EXECUTION_PROBE_CONFIRM key=1"));
+					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::One, IE_Pressed, 1.f));
 				}
 			}
 			return true;
@@ -793,8 +808,18 @@ private:
 		if (GameMode->IsPresentingExecution())
 		{
 			if (ResultEvents != 0) return Finish(TEXT("Results appeared before the execution ended."));
-			if (ExecutionStartedAt < 0.0) ExecutionStartedAt = World->GetTimeSeconds();
-			if (bProbeExecution && !bCapturedFall && World->GetTimeSeconds() - ExecutionStartedAt >= 1.50)
+			if (ExecutionStartedAt < 0.0)
+			{
+				if (!bPressedOne || GameMode->ConfirmExecution()) return Finish(TEXT("Expected exactly one confirmed execution."));
+				Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::One, IE_Released, 0.f));
+				ExecutionStartedAt = World->GetTimeSeconds();
+			}
+			if (bProbeExecution && !bCapturedLift && World->GetTimeSeconds() - ExecutionStartedAt >= 2.5)
+			{
+				FScreenshotRequest::RequestScreenshot(TEXT("ExecutionLift"), true, false);
+				bCapturedLift = true;
+			}
+			if (bProbeExecution && !bCapturedFall && World->GetTimeSeconds() - ExecutionStartedAt >= 3.56)
 			{
 				FScreenshotRequest::RequestScreenshot(TEXT("ExecutionFall"), true, false);
 				bCapturedFall = true;
@@ -808,7 +833,9 @@ private:
 		}
 		if (bProbeExecution && !bCapturedExecution) return Finish(TEXT("Missing execution presentation."));
 		if (GameMode->GetMatchResult() == EAesirMatchResult::None) { return true; }
-		if (bProbeVictory && !bCapturedPortrait) return Finish(TEXT("Victory probe did not see the Alice reaction."));
+		if ((bProbeVictory || bProbeExecution) && (!bPressedOne || ExecutionStartedAt < 0. ||
+			World->GetTimeSeconds() - ExecutionStartedAt < 4.2))
+			return Finish(TEXT("Missing kneel, confirmed finisher or slow ending."));
 		SparringPlayer.ReleaseGuard();
 		if (IsSparRun() && Expected == EAesirMatchResult::None)
 		{
@@ -842,53 +869,30 @@ private:
 		const UButton* Return = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_ReturnToMenu")));
 		UButton* Quit = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_Quit")));
 		const UTextBlock* Label = Cast<UTextBlock>(Widget->GetWidgetFromName(TEXT("TXT_Result")));
-		const FText ExpectedLabel = Expected == EAesirMatchResult::Victory
-			? NSLOCTEXT("AesirResult", "Victory", "VICTORY") : NSLOCTEXT("AesirResult", "Defeat", "DEFEAT");
-		if (!Retry || !Retry->IsVisible() || !Retry->GetIsEnabled() ||
-			!Return || !Return->IsVisible() || !Return->GetIsEnabled() || Return->GetParent() != Retry->GetParent() ||
-			!Quit || !Quit->IsVisible() || !Quit->GetIsEnabled() || Quit->GetParent() != Retry->GetParent() || !Label ||
-			!Label->IsVisible() || !Label->GetText().EqualTo(ExpectedLabel))
+		if (!Retry || !Label || !Return || !Return->IsVisible() || !Quit || !Quit->IsVisible() ||
+			Return->GetParent() != Retry->GetParent() || Quit->GetParent() != Retry->GetParent())
 		{
-			return Finish(TEXT("The result treatment or default action is unavailable."));
+			return Finish(TEXT("The result page is missing a control or its action group."));
 		}
-
-		if (Stage == EStage::Result && FParse::Param(FCommandLine::Get(), TEXT("AesirAliceReplyProbe")))
+		const bool bVictoryPage = Expected == EAesirMatchResult::Victory;
+		if (bVictoryPage)
 		{
-			UButton* Reply = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_AliceReply")));
-			const auto* Line = Cast<UTextBlock>(Widget->GetWidgetFromName(TEXT("TXT_AliceVictory")));
-			if (Expected != EAesirMatchResult::Victory)
-			{
-				if (Reply && Reply->IsVisible()) return Finish(TEXT("Defeat exposed the victory reply."));
-			}
-			else
-			{
-				if (!Reply || !Reply->IsVisible() || !Line || !Line->IsVisible() || Line->GetText().IsEmpty())
-					return Finish(TEXT("Alice's victory conversation is missing."));
-				const double Now = FPlatformTime::Seconds();
-				if (ReplyPageAt < 0.0) ReplyPageAt = Now;
-				if (Now - ReplyPageAt < 0.9) return true;
-				if (!bCapturedAliceLine)
-				{
-					FScreenshotRequest::RequestScreenshot(TEXT("AliceBeforeReply"), true, false);
-					bCapturedAliceLine = true;
-					return true;
-				}
-				if (Now - ReplyPageAt < 2.0) return true;
-				if (RepliedAt < 0.0)
-				{
-					if (!Reply->GetIsEnabled()) return Finish(TEXT("Alice reply was already disabled."));
-					const FText Before = Line->GetText();
-					Reply->OnClicked.Broadcast();
-					if (Reply->GetIsEnabled() || Line->GetText().IsEmpty() || Before.EqualTo(Line->GetText()))
-						return Finish(TEXT("Alice reply did not update the caption and lock the choice."));
-					RepliedAt = Now;
-					UE_LOG(LogAesirWarden, Display, TEXT("ALICE_REPLY_PROBE_ACCEPTED"));
-					return true;
-				}
-				if (Reply->GetIsEnabled()) return Finish(TEXT("Alice reply was offered twice."));
-				if (Now - RepliedAt < 2.0) return true;
-			}
+			const UWidget* Logo = Widget->GetWidgetFromName(TEXT("VictoryLogo"));
+			const UWidget* Restart = Widget->GetWidgetFromName(TEXT("BTN_RestartFromBeginning"));
+			if (!Logo || !Logo->IsVisible() || !Widget->GetWidgetFromName(TEXT("Img_VictoryLogo")) ||
+				Label->IsVisible() || Retry->IsVisible() || Retry->GetIsEnabled() || (Restart && Restart->IsVisible()) ||
+				Widget->GetWidgetFromName(TEXT("BTN_AliceReply")) || Widget->GetWidgetFromName(TEXT("TXT_AliceVictory")))
+				return Finish(TEXT("Victory must show the game logo and only the menu and quit actions."));
+			if (Logo->GetRenderOpacity() < .999f || Return->GetRenderOpacity() < .999f || Quit->GetRenderOpacity() < .999f)
+				return true;
 		}
+		else if (!Retry->IsVisible() || !Retry->GetIsEnabled() || !Label->IsVisible() ||
+			!Label->GetText().EqualTo(NSLOCTEXT("AesirResult", "Defeat", "DEFEAT")))
+		{
+			return Finish(TEXT("Defeat must show the title and the retry action."));
+		}
+		if (!Return->GetIsEnabled() || !Quit->GetIsEnabled())
+			return Finish(TEXT("Menu and quit must unlock as the buttons fade in."));
 
 		const AAesirBossAIController* BossAI = BossController.Get();
 		if (!BossAI) { return Finish(TEXT("The designated Boss controller disappeared before its result was verified.")); }
@@ -915,8 +919,8 @@ private:
 		}
 
 		// Let Slate consume the focus request after the result page is attached.
-		if (!Retry->HasUserFocus(Controller)) { return true; }
-		// Let the result fade-in finish before capturing the buttons and companion line.
+		if (!(bVictoryPage ? Return : Retry)->HasUserFocus(Controller)) { return true; }
+		// Optional extra hold for manual captures of the final layout.
 		if (Stage == EStage::Result && FParse::Param(FCommandLine::Get(), TEXT("AesirResultCapture")))
 		{
 			if (FocusedAt < 0.0) FocusedAt = FPlatformTime::Seconds();
@@ -1157,8 +1161,10 @@ private:
 	bool bCounterPressed = false;
 	bool bProbeEvade = false;
 	const bool bProbeVictory = FParse::Param(FCommandLine::Get(), TEXT("AesirVictoryProbe"));
-	bool bCapturedPortrait = false;
-	double AliceShotAt = -1.;
+	const bool bWaitForKneel = FParse::Param(FCommandLine::Get(), TEXT("AesirWaitForKneel"));
+	bool bPressedOne = false;
+	bool bCapturedLift = false;
+	double PromptAt = -1.;
 	bool bProbeExecution = false;
 	bool bExecutionPressed = false;
 	float ExecutionFraction = 0.20f;
@@ -1170,9 +1176,6 @@ private:
 	float CounterStartHP = 0.f;
 	double CounterStartTime = 0.0;
 	bool bDamageSourceFailed = false;
-	double ReplyPageAt = -1.0;
-	double RepliedAt = -1.0;
-	bool bCapturedAliceLine = false;
 	bool bObservedFallback = false;
 	FString Screenshot;
 	FString BossName;

@@ -224,7 +224,7 @@ def parse_setup(line: str, profiles: tuple[str, ...], seed: int) -> tuple[int, d
     distance, player_hp, boss_hp = map(float, (fields["distance"], fields["player_hp"], fields["boss_hp"]))
     if (fields["profile"] != profiles[index] or int(fields["seed"]) != seed + index
             or not (0 < distance < math.inf and 0 < actual_distance < math.inf)
-            or (player_hp, boss_hp) != (150.0, 500.0)):
+            or (player_hp, boss_hp) != (150.0, 1000.0)):
         raise ValueError("spar setup did not match the planned profile, seed, combat placement, and fresh health")
     return index, {"profile": fields["profile"], "seed": int(fields["seed"]), "distance": distance,
                    "player_hp": player_hp, "boss_hp": boss_hp, "player": player, "boss": boss,

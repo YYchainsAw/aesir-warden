@@ -76,7 +76,7 @@ void SAesirSkillGuide::RefreshRows(const APlayerController& PC, const AAesirComb
 	if (bManual)
 	{
 		Add(LOCTEXT("Counter", "蓝条 · 趁势追击"), {Light});
-		Add(LOCTEXT("Finish", "金剑 · 处决"), {Heavy});
+		Add(LOCTEXT("KneelExecute", "跪地后 · 处决"), {EKeys::One});
 		const auto* Controller = Cast<AAesirCombatPrototypePlayerController>(&PC);
 		const auto* GI = PC.GetGameInstance();
 		const auto* Companion = GI ? GI->GetSubsystem<UCompanionCombatSubsystem>() : nullptr;

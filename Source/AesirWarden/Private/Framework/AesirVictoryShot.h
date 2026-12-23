@@ -5,24 +5,23 @@
 namespace AesirVictory
 {
 	constexpr float FallTime = 1.45f;
-	constexpr float ReactionTime = 1.25f;
-	constexpr float FOV = 51.f;
+	constexpr float FadeDuration = .44f;
+	constexpr float FadeAt = .89f;
+	constexpr float SlowAt = .86f;
+	constexpr float ExecutionReach = 175.f;
+	constexpr float ShotTimeout = 8.f;
+
+	// Normalized time in the 2.4 s sword lift. Contact is at 7/60 and the
+	// blade pulls free between 42/60 and 46/60. The camera uses this same clock.
+	inline float PlayRate(float Position)
+	{
+		if (Position >= SlowAt) return .1f;
+		if ((Position >= .075f && Position < .18f) || (Position >= .685f && Position < .775f)) return 1.f;
+		return .5f;
+	}
 
 	inline bool InArena(const FVector& A, const FVector& B)
 	{
 		return FMath::Abs(A.Z - B.Z) < 280. && FVector::DistSquared2D(A, B) < FMath::Square(3000.);
-	}
-
-	inline FVector Eye(const FVector& Focus, const FVector& Forward, double Angle)
-	{
-		return Focus + Forward.RotateAngleAxis(Angle, FVector::UpVector) * 244. + FVector(0, 0, 16);
-	}
-
-	inline FRotator Aim(const FVector& Focus, const FVector& Eye, double Angle)
-	{
-		// Leave the middle of the frame clear for the victory dialogue.
-		FRotator Rotation = (Focus - Eye).Rotation();
-		Rotation.Yaw += Angle < 0. ? -15. : 15.;
-		return Rotation;
 	}
 }

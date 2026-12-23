@@ -66,7 +66,7 @@ struct FMatchWorld
 		Instance->RemoveFromRoot();
 	}
 
-	AAesirEnemyCharacter* SpawnEnemy() const
+	AAesirEnemyCharacter* SpawnEnemy(bool bMatchBoss = false) const
 	{
 		FActorSpawnParameters Spawn;
 		Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -75,6 +75,7 @@ struct FMatchWorld
 		if (Enemy)
 		{
 			Enemy->AutoPossessAI = EAutoPossessAI::Disabled;
+			if (bMatchBoss) Enemy->Tags.Emplace(TEXT("Aesir.MatchBoss"));
 			Enemy->FinishSpawning(Enemy->GetActorTransform());
 			Enemy->DispatchBeginPlay();
 		}
@@ -129,6 +130,29 @@ private:
 	EAesirMatchResult Expected;
 	uint64 DeathFrame;
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirMatchBossHealthTest, "Aesir.Match.BossHealth",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirMatchBossHealthTest::RunTest(const FString&)
+{
+	AesirMatchTests::FMatchWorld Fixture;
+	if (!TestTrue(TEXT("Match fixture ready"), Fixture.Mode && Fixture.Boss && Fixture.PlayerHealth)) return false;
+	auto* Objective = Fixture.SpawnEnemy(true);
+	if (!TestNotNull(TEXT("Tagged boss spawned"), Objective)) return false;
+	const auto* Health = Objective->FindComponentByClass<UAesirHealthComponent>();
+	if (!TestNotNull(TEXT("Boss health component"), Health)) return false;
+	const float Expected = Fixture.Boss->GetGASMaxHealth() * 2.0f;
+	TestEqual(TEXT("Tagged boss has twice the normal maximum"), Objective->GetGASMaxHealth(), Expected);
+	TestEqual(TEXT("Boss spawns at full health"), Objective->GetGASHealth(), Expected);
+	TestEqual(TEXT("Health component mirrors GAS maximum"), Health->GetMaxHealth(), Expected);
+	TestEqual(TEXT("Health component mirrors GAS current"), Health->GetCurrentHealth(), Expected);
+	TestTrue(TEXT("Can register the boss"), Fixture.Mode->RegisterMatchBoss(Objective));
+	TestTrue(TEXT("Can register again"), Fixture.Mode->RegisterMatchBoss(Objective));
+	TestEqual(TEXT("Registration never stacks the multiplier"), Objective->GetGASMaxHealth(), Expected);
+	TestEqual(TEXT("Player health remains unchanged"), Fixture.PlayerHealth->GetMaxHealth(), 100.0f);
+	return true;
 }
 
 IMPLEMENT_COMPLEX_AUTOMATION_TEST(FAesirMatchResultRulesTest, "Aesir.Match.Rules",

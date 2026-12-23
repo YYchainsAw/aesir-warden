@@ -7,8 +7,8 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "AesirCombatResultWidget.generated.h"
 
-class AAesirCompanionAIController;
 class UButton;
+class USizeBox;
 class UTextBlock;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FAesirResultActionRequested);
@@ -60,11 +60,10 @@ private:
 	// Owned by the runtime widget tree. Keep the serialized Blueprint layout unchanged.
 	TWeakObjectPtr<UButton> BTN_RestartFromBeginning;
 	TWeakObjectPtr<UButton> LastFocusedAction;
-	TWeakObjectPtr<UButton> AliceReplyButton;
-	TWeakObjectPtr<AAesirCompanionAIController> VictorySpeaker;
-	bool bReplied = false;
-	UFUNCTION()
-	void HandleAliceReply();
+	TWeakObjectPtr<USizeBox> VictoryLogo;
+	float VictoryElapsed = 0.f;
+	void ShowVictory();
+	void AdvanceVictory(float DeltaSeconds);
 	void StyleActions(UButton* FocusedButton);
 	void RefreshResult();
 	UFUNCTION()

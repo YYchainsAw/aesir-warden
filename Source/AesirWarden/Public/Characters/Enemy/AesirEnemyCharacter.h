@@ -57,6 +57,9 @@ public:
 	bool IsStunned() const;
 
 	/** Cosmetic reaction for the already defeated objective. Never applies damage. */
+	bool BeginExecutionKneel();
+	bool UpdateExecutionKneel(bool& bInLoop);
+	bool SyncExecutionReaction(float NormalizedPosition, float PlayerRate);
 	bool BeginExecutionReaction(ACharacter* Player, int32 Variant, float PlayerDuration);
 	void FinishExecutionReaction();
 	bool BeginUnpairedFall(float Duration);
@@ -106,6 +109,11 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimSequence> ExecutionDeath;
+	UPROPERTY(Transient)
+	TObjectPtr<UAnimSequence> KneelLoop;
+	TWeakObjectPtr<UAnimMontage> KneelMontage;
+	bool bKneelLooping = false;
+	bool bKneelSettled = false;
 	TWeakObjectPtr<UAnimMontage> ExecutionFall;
 	FTimerHandle ExecutionFallTimer;
 	float ExecutionFallTime = 0.f;

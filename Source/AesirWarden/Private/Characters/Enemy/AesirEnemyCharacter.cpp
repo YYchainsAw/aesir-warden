@@ -175,7 +175,8 @@ void AAesirEnemyCharacter::HandleGASHealthChanged(
 void AAesirEnemyCharacter::BeginPlay()
 {
 	// Install before the combat component binds its montage delegates in BeginPlay.
-	if (ActorHasTag(TEXT("Aesir.MatchBoss")) && GetMesh())
+	const bool bMatchBoss = ActorHasTag(TEXT("Aesir.MatchBoss"));
+	if (bMatchBoss && GetMesh())
 		UAesirBossAnimInstance::Install(*GetMesh());
 
 	Super::BeginPlay();
@@ -196,6 +197,14 @@ void AAesirEnemyCharacter::BeginPlay()
 	{
 		AbilitySystemComponent->InitAbilityActorInfo(this, this);
 		InitializeDefaultAttributes();
+
+		// Scale the authored objective once, before health observers bind or the fight is retried.
+		if (bMatchBoss && CoreAttributeSet)
+		{
+			constexpr float BossHealthMultiplier = 2.0f;
+			CoreAttributeSet->SetMaxHealth(CoreAttributeSet->GetMaxHealth() * BossHealthMultiplier);
+			CoreAttributeSet->SetHealth(CoreAttributeSet->GetHealth() * BossHealthMultiplier);
+		}
 
 		if (HealthComponent && CoreAttributeSet)
 		{
@@ -386,6 +395,50 @@ bool AAesirEnemyCharacter::HasExecutionSpace(const AActor& Player, const ACharac
 	return true;
 }
 
+// The scaled Kwang mesh extends well beyond the root track when his head
+// lands. Reframe both capsules together on the cut from kneel to sword lift.
+static void MakeRoomForFall(ACharacter& Player, ACharacter& Boss, const FVector& Axis,
+	const FCollisionQueryParams& Query)
+{
+	const auto* Body = Boss.GetCapsuleComponent();
+	const auto* Attacker = Player.GetCapsuleComponent();
+	UWorld* World = Boss.GetWorld();
+	const FVector Start = Player.GetActorLocation();
+	const FVector Target = Boss.GetActorLocation();
+	const FVector Level = Target + FVector::UpVector * (58.f - Body->GetScaledCapsuleHalfHeight());
+	FHitResult Wall;
+	constexpr float Clearance = 312.f;
+	if (!World->SweepSingleByChannel(Wall, Level, Level + Axis * Clearance, FQuat::Identity,
+		ECC_WorldStatic, FCollisionShape::MakeSphere(26.f), Query) || Wall.bStartPenetrating) return;
+
+	const FVector Offset = -Axis * (Clearance - Wall.Distance);
+	auto CanMoveBack = [&](const UCapsuleComponent* Capsule, const FVector& From)
+	{
+		if (World->SweepTestByChannel(From, From + Offset, FQuat::Identity,
+			ECC_Pawn, Capsule->GetCollisionShape(), Query)) return false;
+		const FVector Feet = From - FVector::UpVector * Capsule->GetScaledCapsuleHalfHeight();
+		for (float Fraction : {.33f, .67f, 1.f})
+		{
+			const FVector Sample = Feet + Offset * Fraction;
+			FHitResult Floor;
+			if (!World->LineTraceSingleByChannel(Floor, Sample + FVector::UpVector * 10.f,
+				Sample - FVector::UpVector * 10.f, ECC_Pawn, Query) || Floor.ImpactNormal.Z < .96) return false;
+		}
+		return true;
+	};
+	if (!CanMoveBack(Attacker, Start) || !CanMoveBack(Body, Target)) return;
+	Player.SetActorLocation(Start + Offset, true);
+	if (Player.GetActorLocation().Equals(Start + Offset, 1.))
+		Boss.SetActorLocation(Target + Offset, true);
+	if (!Boss.GetActorLocation().Equals(Target + Offset, 1.))
+	{
+		Boss.SetActorLocation(Target, true);
+		Player.SetActorLocation(Start, true);
+		return;
+	}
+	UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_CLEARANCE shift=%.1f"), Offset.Size());
+}
+
 void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVariant)
 {
 	const UCapsuleComponent* Body = GetCapsuleComponent();
@@ -408,8 +461,7 @@ void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVar
 		return;
 
 	const float Step = ExecutionApproach(Gap, Body->GetScaledCapsuleRadius() + Attacker->GetScaledCapsuleRadius());
-	// Fixed-height alignment is allowed on continuous level ground only. Keep the
-	// defeated capsule at the hit point, and never bypass the player's sweep.
+	// Fixed-height alignment is allowed on continuous level ground only. Never bypass the player's sweep.
 	if (Step > 1.f && Attacker->IsQueryCollisionEnabled())
 	{
 		const FVector End = Start + Direction * Step;
@@ -430,6 +482,7 @@ void AAesirEnemyCharacter::AlignForExecution(ACharacter& Player, int32 PairedVar
 	if (PairedVariant == 0)
 		return;
 
+	if (PairedVariant == 1) MakeRoomForFall(Player, *this, Direction, Query);
 	if (!HasExecutionSpace(Player, *this, PairedVariant))
 		return;
 	auto* HeroAnim = Player.GetMesh() ? Player.GetMesh()->GetAnimInstance() : nullptr;
@@ -453,6 +506,58 @@ static UAnimSequence* LoadBossReaction(const USkeletalMeshComponent* Mesh, const
 		return nullptr;
 	auto* Clip = LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Name));
 	return Clip && Clip->GetSkeleton() == ReactionMesh->GetSkeleton() && Clip->GetPlayLength() > 0.f ? Clip : nullptr;
+}
+
+bool AAesirEnemyCharacter::BeginExecutionKneel()
+{
+	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	if (!Anim || !IsDead() || ExecutionDeath || KneelMontage.IsValid()) return false;
+	auto* Start = LoadBossReaction(GetMesh(), TEXT("AS_Boss_Kneel_Start"));
+	KneelLoop = LoadBossReaction(GetMesh(), TEXT("AS_Boss_Kneel_Loop"));
+	if (!Start || !KneelLoop) return false;
+
+	auto* Montage = UAnimMontage::CreateSlotAnimationAsDynamicMontage(Start, TEXT("DefaultSlot"), .18f, 0.f);
+	if (!Montage) return false;
+	Montage->bEnableAutoBlendOut = false;
+	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+	if (Anim->Montage_Play(Montage) <= 0.f) return false;
+	KneelMontage = Montage;
+	UE_LOG(LogTemp, Display, TEXT("BOSS_KNEEL_START length=%.3f"), Montage->GetPlayLength());
+	return true;
+}
+
+bool AAesirEnemyCharacter::UpdateExecutionKneel(bool& bInLoop)
+{
+	bInLoop = false;
+	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	auto* Montage = KneelMontage.Get();
+	if (!Anim || !Montage || !Anim->Montage_IsActive(Montage)) return false;
+	const float Position = Anim->Montage_GetPosition(Montage);
+	if (!bKneelLooping)
+	{
+		if (Position + KINDA_SMALL_NUMBER < Montage->GetPlayLength()) return Anim->Montage_IsPlaying(Montage);
+		// Match the final pose directly to frame zero without returning to locomotion.
+		KneelMontage = Anim->PlaySlotAnimationAsDynamicMontage(KneelLoop, TEXT("DefaultSlot"), .06f, .12f, 1.f, 10000);
+		bKneelLooping = KneelMontage.IsValid();
+		UE_LOG(LogTemp, Display, TEXT("BOSS_KNEEL_LOOP start_end=%.3f"), Position);
+		return bKneelLooping;
+	}
+	bInLoop = Position >= .18f || bKneelSettled;
+	bKneelSettled = bInLoop;
+	return Anim->Montage_IsPlaying(Montage);
+}
+
+bool AAesirEnemyCharacter::SyncExecutionReaction(float NormalizedPosition, float PlayerRate)
+{
+	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	auto* Fall = ExecutionFall.Get();
+	if (!Anim || !Fall || !Anim->Montage_IsActive(Fall)) return false;
+	const float Target = NormalizedPosition * Fall->GetPlayLength();
+	// Both slots tick normally. Correct drift only if a frame was skipped.
+	if (FMath::Abs(Anim->Montage_GetPosition(Fall) - Target) > .025f)
+		Anim->Montage_SetPosition(Fall, Target);
+	Anim->Montage_SetPlayRate(Fall, PlayerRate * Fall->GetPlayLength() / ExecutionFallTime);
+	return true;
 }
 
 bool AAesirEnemyCharacter::BeginUnpairedFall(float Duration)
@@ -565,7 +670,7 @@ void AAesirEnemyCharacter::PlayExecutionFall()
 	if (UAnimInstance* Anim = GetMesh()->GetAnimInstance())
 	{
 		if (auto* Fall = UAnimMontage::CreateSlotAnimationAsDynamicMontage(
-			ExecutionDeath, TEXT("DefaultSlot"), 0.10f, 0.f))
+			ExecutionDeath, TEXT("DefaultSlot"), bKneelLooping ? .40f : .10f, 0.f))
 		{
 			Fall->bEnableAutoBlendOut = false;
 			const float PlayRate = Fall->GetPlayLength() / ExecutionFallTime;

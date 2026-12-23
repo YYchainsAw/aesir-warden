@@ -412,11 +412,11 @@ bool FExerciseHUD::Update()
 		auto* PoiseBar = Widget<UProgressBar>(HUD, TEXT("PB_BossPoise"));
 		auto* Parry = Widget<UImage>(HUD, TEXT("Img_Parry"));
 		auto* Dodge = Widget<UImage>(HUD, TEXT("Img_Dodge"));
-		auto* Finish = Widget<UImage>(HUD, TEXT("Img_Execute"));
+		Test->TestNull(TEXT("No premature execute cue"), HUD->GetWidgetFromName(TEXT("Img_Execute")));
 		auto* Order = Widget<UImage>(HUD, TEXT("Img_AliceOrder"));
 		if (!Test->TestTrue(TEXT("Poise track and action icons have real brushes"), PoiseBar &&
 			Parry && Parry->GetBrush().GetResourceObject() && Dodge && Dodge->GetBrush().GetResourceObject() &&
-			Finish && Finish->GetBrush().GetResourceObject() && Order && Order->GetBrush().GetResourceObject())) return true;
+			Order && Order->GetBrush().GetResourceObject())) return true;
 		for (const TCHAR* Name : {TEXT("Txt_BossPoiseState"), TEXT("Txt_BossTelegraph"), TEXT("BossTelegraphPanel"),
 			TEXT("AliceCombatPanel"), TEXT("Txt_AliceBurstState"), TEXT("Txt_AlicePoiseBurst"), TEXT("Txt_AliceResource")})
 		{
@@ -471,13 +471,13 @@ bool FExerciseHUD::Update()
 				FMath::IsNearlyEqual(PoiseBar->GetPercent(), 1.0f) &&
 				PoiseBar->GetWidgetStyle().BackgroundImage.TintColor == NormalTrack);
 			Test->TestFalse(TEXT("Idle boss shows no cue or standby prompt"),
-				Parry->IsVisible() || Dodge->IsVisible() || Finish->IsVisible() || Order->IsVisible());
+				Parry->IsVisible() || Dodge->IsVisible() || Order->IsVisible());
 			for (auto Type : {EAesirAttackType::Light, EAesirAttackType::Heavy, EAesirAttackType::UnblockableArea})
 			{
 				Combat->OnAttackTelegraphStarted.Broadcast(Type, Combat->GetGuardInteractionForAttack(Type));
 				Test->TestTrue(TEXT("Only special attacks get a single actionable icon"),
 					Parry->IsVisible() == (Type == EAesirAttackType::Heavy) &&
-					Dodge->IsVisible() == (Type == EAesirAttackType::UnblockableArea) && !Finish->IsVisible());
+					Dodge->IsVisible() == (Type == EAesirAttackType::UnblockableArea));
 				Combat->OnAttackTelegraphEnded.Broadcast();
 				Test->TestFalse(TEXT("End clears the icon"), Parry->IsVisible() || Dodge->IsVisible());
 			}

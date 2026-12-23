@@ -116,7 +116,7 @@ private:
 	void RefreshPlayerVitals();
 	void RefreshBossVitals();
 	void RefreshBossPoise();
-	enum class EBossCue : uint8 { None, Parry, Dodge, Execute };
+	enum class EBossCue : uint8 { None, Parry, Dodge };
 	void RefreshBossCue();
 	void SetBossCue(EBossCue Cue);
 	void RefreshRouteHint();
@@ -219,7 +219,6 @@ private:
 	TWeakObjectPtr<UProgressBar> BossPoiseBar;
 	TWeakObjectPtr<UImage> ParryIcon;
 	TWeakObjectPtr<UImage> DodgeIcon;
-	TWeakObjectPtr<UImage> ExecutionIcon;
 	TWeakObjectPtr<UImage> BurstIndicator;
 	TWeakObjectPtr<UTextBlock> CombatCalloutText;
 };

@@ -1176,7 +1176,7 @@ private:
 			auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 			auto* PC = Cast<AAesirCombatPrototypePlayerController>(World->GetFirstPlayerController());
 			const double Age = World->GetTimeSeconds() - FallStarted;
-			if (!Mode || !PC || Age > (bVaultProbe ? 15. : 9.)) return Finish(TEXT("Lost unpaired victory sequence."));
+			if (!Mode || !PC || Age > (bVaultProbe ? 24. : 18.)) return Finish(TEXT("Lost unpaired victory sequence."));
 			if (!bQueuedDeath)
 			{
 				if (Age < (bVaultProbe ? 6. : 2.))
@@ -1322,22 +1322,22 @@ private:
 				return true;
 			}
 			const auto* Widget = PC->GetCombatResultWidget();
-			if (Mode->IsPresentingExecution()) return Finish(TEXT("Unexpected paired execution."));
 			if (Mode->IsPresentingVictory())
 			{
 				if (Widget && Widget->IsInViewport()) return Finish(TEXT("Result obscured victory shot."));
-				if (Mode->IsPresentingAlice()) bSawPortrait = true;
-				else if (Age >= (bVaultProbe ? 6.95 : 2.95) && !bSawFall)
+				if (Mode->IsAwaitingExecution())
 				{
-					bSawFall = true;
-					FScreenshotRequest::RequestScreenshot(TEXT("UnpairedFall"), false, false);
+					const FVector Delta = Boss->GetActorLocation() - Player->GetActorLocation();
+					if (Delta.Size2D() > 165.) Player->AddMovementInput(Delta.GetSafeNormal2D(), 1.f, true);
+					if (Mode->IsExecutionReady()) bSawPrompt = Mode->ConfirmExecution();
 				}
+				if (Mode->IsPresentingExecution()) bSawFall = true;
 				return true;
 			}
 			if (!Widget || !Widget->IsInViewport()) return true;
-			if (!bSawFall || !bSawPortrait || Widget->GetDisplayedResult() != EAesirMatchResult::Victory)
-				return Finish(TEXT("Missing fall, Alice reaction or victory result."));
-			UE_LOG(LogAesirWarden, Display, TEXT("UNPAIRED_VICTORY_PASS: fall=1 alice=1 victory=1"));
+			if (!bSawFall || !bSawPrompt || Widget->GetDisplayedResult() != EAesirMatchResult::Victory)
+				return Finish(TEXT("Missing prompt, paired execution or victory result."));
+			UE_LOG(LogAesirWarden, Display, TEXT("UNPAIRED_VICTORY_PASS: prompt=1 execution=1 victory=1"));
 			return Finish();
 		}
 		if (!Flow.IsValid())
@@ -2038,7 +2038,7 @@ private:
 	bool bDarkened = false;
 	int32 IntroTicks = 0;
 	double FallStarted = -1.;
-	bool bSawFall = false, bSawPortrait = false, bQueuedDeath = false, bCapturedArena = false;
+	bool bSawFall = false, bSawPrompt = false, bQueuedDeath = false, bCapturedArena = false;
 	const bool bVaultProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirVaultProbe"));
 	bool bVaultFramed = false;
 	const bool bHUDProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirHUDProbe"));

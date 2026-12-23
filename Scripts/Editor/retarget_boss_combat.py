@@ -45,7 +45,17 @@ def retarget(mesh, entries, output):
         unreal.log(f"Saved {clip.get_path_name()}")
 
 
+def retarget_kneel():
+    # The matched sword take starts upright. Use the complete one-knee stagger
+    # and its matching breathing loop while waiting for the player's input.
+    source = "/Game/ParagonSparrow/Characters/Heroes/Sparrow"
+    retarget(source + "/Meshes/Sparrow",
+             [(source + "/Animations/Stunned_" + part, "AS_Boss_Kneel_" + part)
+              for part in ("Start", "Loop")], BOSS + "/Execution")
+
+
 def main():
+    retarget_kneel()
     entries = [(PLAYER + "/Actions/AS_SSH_" + name, "AS_Boss_" + name)
                for name in ("Target_01", "Target_02")]
     entries += [(PLAYER + "/Combat/Reactions/AS_SSH_" + name, "AS_Boss_" + name)

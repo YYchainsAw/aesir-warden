@@ -35,8 +35,10 @@ public:
 	UFUNCTION(BlueprintPure, Category="Aesir|Match")
 	EAesirMatchResult GetMatchResult() const { return MatchResult; }
 	bool IsPresentingExecution() const { return bPresentingExecution; }
-	bool IsPresentingVictory() const { return bPresentingExecution || bPresentingFall || bPresentingAlice; }
-	bool IsPresentingAlice() const { return bPresentingAlice; }
+	bool IsPresentingVictory() const { return bAwaitingExecution || bPresentingExecution || bPresentingFall || bFadingVictory; }
+	bool IsAwaitingExecution() const { return bAwaitingExecution; }
+	bool IsExecutionReady() const { return bExecutionReady; }
+	bool ConfirmExecution();
 
 	/** Explicitly select the single objective; ordinary enemy deaths are irrelevant. */
 	UFUNCTION(BlueprintCallable, Category="Aesir|Match")
@@ -88,10 +90,12 @@ private:
 	void QueueMatchResult(bool bPlayerDied);
 	void ResolvePendingMatchResult();
 	void StopMatchCombat();
-	void SampleExecution();
-	void HandleExecutionEnded(UAnimMontage* Montage, bool bInterrupted);
+	void AdvanceVictory();
+	void ShowExecutionPrompt(bool bInReach);
+	void RemoveExecutionPrompt();
+	void BeginFallbackFall();
+	void FadeVictory();
 	void FinishBossFall();
-	bool BeginAliceReaction();
 	void PresentMatchResult();
 	bool RequestReload(const FString& Options);
 	FName RetryGate;
@@ -107,11 +111,17 @@ private:
 	TWeakObjectPtr<APawn> MatchPlayer;
 	TWeakObjectPtr<UAesirHealthComponent> PlayerHealth;
 	FTimerHandle ResultResolutionTimer;
-	FTimerHandle ExecutionSampleTimer;
+	FTimerHandle VictoryTick;
+	TSharedPtr<class SWidget> ExecutionPrompt;
+	double StageStarted = 0.;
+	bool bAwaitingExecution = false;
+	bool bExecutionReady = false;
+	bool bFramedKneel = false;
+	bool bFadingVictory = false;
+	bool bSampledExecution = false;
 	TWeakObjectPtr<UAnimMontage> ExecutionMontage;
 	bool bPresentingExecution = false;
 	bool bPresentingFall = false;
-	bool bPresentingAlice = false;
 	FDelegateHandle TravelFailureHandle;
 	uint64 PendingResultFrame = 0;
 	bool bPendingPlayerDeath = false;
