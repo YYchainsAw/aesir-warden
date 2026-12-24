@@ -195,7 +195,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		 Event.ImpactType == EAesirCombatImpactType::HeavyHit ||
 		 Event.ImpactType == EAesirCombatImpactType::UnblockableHit))
 	{
-		Audio->PlayMelee(EAesirMeleeCue::ArmorHit, FlashLocation);
+		Audio->PlayCue(EAesirAudioCue::ArmorHit, FlashLocation);
 	}
 	const bool bPerfectGuard = Event.ImpactType == EAesirCombatImpactType::PerfectGuard;
 	if (VFX && (bPerfectGuard || Event.ImpactType == EAesirCombatImpactType::Blocked)
@@ -236,7 +236,7 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		break;
 
 	case EAesirCombatImpactType::PerfectEvade:
-		if (Audio && bPlayerDefended) Audio->PlayMelee(EAesirMeleeCue::EvadePerfect, FlashLocation);
+		if (Audio && bPlayerDefended) Audio->PlayCue(EAesirAudioCue::EvadePerfect, FlashLocation);
 		// Do not freeze the player mid-dodge or cancel the enemy's swing.
 		SpawnImpactFlash(FlashLocation, FLinearColor(0.28f, 0.83f, 1.0f), 6200.0f, 300.0f, 0.10f);
 		break;
@@ -352,7 +352,7 @@ void UAesirCombatFeedbackSubsystem::TriggerExecutionContact(AActor* Player, AAct
 	// The lethal hit is already resolved. Never apply hit stop to just one
 	// participant here, or repeat combat callouts during the paired animation.
 	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
-		Audio->PlayMelee(EAesirMeleeCue::FinisherThrust, Location);
+		Audio->PlayCue(EAesirAudioCue::FinisherThrust, Location);
 	if (auto* VFX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
 		VFX->SpawnPlayerWeaponHit(Location, (Player->GetActorLocation() - Location).GetSafeNormal(), true);
 	SpawnImpactFlash(Location, FLinearColor(1.f, 0.56f, 0.24f), 14000.f, 340.f, 0.09f);

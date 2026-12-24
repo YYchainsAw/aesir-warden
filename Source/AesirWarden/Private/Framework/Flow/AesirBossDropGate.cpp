@@ -742,11 +742,11 @@ void AAesirBossDropGate::UpdateReveal(float Progress)
 	}
 	if (Crossed(RevealProgress, Progress, Draw))
 		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-			Audio->PlayMelee(EAesirMeleeCue::BossSweep, Center);
+			Audio->PlayCue(EAesirAudioCue::BossSweep, Center);
 	if (Crossed(RevealProgress, Progress, Strike))
 	{
 		if (auto* FX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>()) FX->SpawnBossReveal(Boss, Tip);
-		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>()) Audio->PlayMelee(EAesirMeleeCue::BossSlam, Tip);
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>()) Audio->PlayCue(EAesirAudioCue::BossSlam, Tip);
 		UE_LOG(LogAesirWarden, Display, TEXT("BOSS_REVEAL_STRIKE: progress=%.3f tip=%s side=%.0f motion=%.2f"),
 			Progress, *(Tip - Center).ToCompactString(), RevealSide, RevealMotion);
 	}

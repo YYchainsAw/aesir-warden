@@ -1519,7 +1519,7 @@ void UAesirCombatComponent::BeginAttackTelegraph(EAesirAttackType AttackType)
 		{
 			if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
 			{
-				AttackWarningSound = Audio->PlayMelee(bArea ? EAesirMeleeCue::BossAreaTell : EAesirMeleeCue::BossWarning,
+				AttackWarningSound = Audio->PlayCue(bArea ? EAesirAudioCue::BossAreaTell : EAesirAudioCue::BossWarning,
 					GetOwner()->GetActorLocation());
 			}
 		}
@@ -1593,10 +1593,10 @@ void UAesirCombatComponent::EmitCombatImpactFeedback(
 	}
 	const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 	if (Audio && Attacker && Mode && Mode->GetMatchBoss() == Attacker)
-		Audio->PlayMelee(EAesirMeleeCue::BossHit, ImpactLocation);
+		Audio->PlayCue(EAesirAudioCue::BossHit, ImpactLocation);
 	else if (Audio && Cast<AAesirFengMaoGuard>(Attacker))
-		Audio->PlayMelee(CurrentAttackType == EAesirAttackType::Heavy ?
-			EAesirMeleeCue::HitHeavy : EAesirMeleeCue::HitLight, ImpactLocation);
+		Audio->PlayCue(CurrentAttackType == EAesirAttackType::Heavy ?
+			EAesirAudioCue::HitHeavy : EAesirAudioCue::HitLight, ImpactLocation);
 }
 
 void UAesirCombatComponent::CacheWeaponMesh()
@@ -1693,8 +1693,8 @@ void UAesirCombatComponent::BeginAttackTrace()
 	const FVector BladeCenter = (PreviousTraceStart + PreviousTraceEnd) * .5f;
 	if (Cast<AAesirFengMaoGuard>(Owner))
 	{
-		if (Audio) Audio->PlayMelee(CurrentAttackType == EAesirAttackType::Heavy ?
-			EAesirMeleeCue::PolearmHeavy : EAesirMeleeCue::Polearm, BladeCenter);
+		if (Audio) Audio->PlayCue(CurrentAttackType == EAesirAttackType::Heavy ?
+			EAesirAudioCue::PolearmHeavy : EAesirAudioCue::Polearm, BladeCenter);
 		return;
 	}
 	const AAesirCombatPrototypeGameMode* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
@@ -1704,8 +1704,8 @@ void UAesirCombatComponent::BeginAttackTrace()
 	}
 	if (Audio && !bArea)
 	{
-		Audio->PlayMelee(CurrentAttackType == EAesirAttackType::GapCloser ?
-			EAesirMeleeCue::BossLunge : EAesirMeleeCue::BossSweep, BladeCenter);
+		Audio->PlayCue(CurrentAttackType == EAesirAttackType::GapCloser ?
+			EAesirAudioCue::BossLunge : EAesirAudioCue::BossSweep, BladeCenter);
 	}
 	if (VFX)
 	{
@@ -1747,8 +1747,8 @@ void UAesirCombatComponent::SampleBossImpact(const FVector& BladeTip, bool bLast
 	bBossImpactPending = false;
 	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
 	{
-		Audio->PlayMelee(EAesirMeleeCue::BossSlam, Floor.ImpactPoint);
-		if (bArea) Audio->PlayMelee(EAesirMeleeCue::BossRubble, Floor.ImpactPoint);
+		Audio->PlayCue(EAesirAudioCue::BossSlam, Floor.ImpactPoint);
+		if (bArea) Audio->PlayCue(EAesirAudioCue::BossRubble, Floor.ImpactPoint);
 	}
 	if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
 		FX->SpawnBossAttackImpact(Owner, CurrentAttackType, Floor.ImpactPoint + FVector(0,0,4));

@@ -72,7 +72,7 @@ void AAesirPlayerCharacter::PlayAirPhase(FName Phase)
 	if (Phase != JumpLoopPhase && IsLocallyControlled())
 	{
 		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-			Audio->PlayMelee(Phase == JumpStartPhase ? EAesirMeleeCue::JumpStart : EAesirMeleeCue::JumpLand,
+			Audio->PlayCue(Phase == JumpStartPhase ? EAesirAudioCue::JumpStart : EAesirAudioCue::JumpLand,
 				GetActorLocation());
 	}
 	UE_LOG(LogTemp, Log, TEXT("PLAYER_AIR clip=%s vz=%.1f"), *Clip, GetVelocity().Z);
@@ -102,7 +102,7 @@ void AAesirPlayerCharacter::TickFootsteps(float DeltaSeconds)
 	const FString MeshName = Surface ? GetNameSafe(Surface->GetStaticMesh()) : FString();
 	const bool bWood = MeshName.Contains(TEXT("Wood")) || MeshName.Contains(TEXT("Plank"));
 	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-		Audio->PlayMelee(bWood ? EAesirMeleeCue::StepWood : EAesirMeleeCue::StepStone,
+		Audio->PlayCue(bWood ? EAesirAudioCue::StepWood : EAesirAudioCue::StepStone,
 			Floor.bBlockingHit ? FVector(Floor.ImpactPoint) : GetActorLocation());
 }
 

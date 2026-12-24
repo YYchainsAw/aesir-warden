@@ -14,7 +14,7 @@ class USoundBase;
 
 enum class EAesirMatchResult : uint8;
 
-enum class EAesirMeleeCue : uint8
+enum class EAesirAudioCue : uint8
 {
 	BladeLight,
 	BladeHeavy,
@@ -60,7 +60,7 @@ class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
 
 public:
 	void SetEncounterPhase(EAesirLevelFlowState Phase);
-	UAudioComponent* PlayMelee(EAesirMeleeCue Cue, const FVector& Location);
+	UAudioComponent* PlayCue(EAesirAudioCue Cue, const FVector& Location);
 	void PlayPlayerSwing(const FVector& Location, bool bHeavy);
 	void PlayPlayerHit(const FVector& Location, bool bHeavy);
 	void PlayGuardContact(const FVector& Location, bool bBroken);
@@ -99,7 +99,7 @@ private:
 	TOptional<FVector> CampAnchor;
 	FTimerHandle ExplorationBedTimer;
 	EBed CurrentBed = EBed::Silent;
-	TMap<EAesirMeleeCue, int32> NextVariant;
+	TMap<EAesirAudioCue, int32> NextVariant;
 	double LastPerfectGuardAt = -1.0;
 	double LastPoiseBreakAt = -1.0;
 	bool bPlayedResult = false;

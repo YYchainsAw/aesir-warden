@@ -29,11 +29,11 @@ constexpr float CueDebounceSeconds = 0.12f;
 const FName GuardCue(TEXT("S_Encounter_PerfectGuard"));
 const FName BreakCue(TEXT("S_Encounter_PoiseBreak"));
 
-struct FMeleeSound
+struct FEncounterSound
 {
-	FMeleeSound(const TCHAR* Stem, float InGain, int32 Count = 1) : Gain(InGain)
+	FEncounterSound(const TCHAR* Stem, float InGain, int32 Count = 1) : Gain(InGain)
 	{
-		const FString Base = FString(TEXT("Combat/Melee/S_")) + Stem;
+		const FString Base(Stem);
 		for (int32 i = 1; i <= Count; ++i)
 		{
 			const FString Name = Count == 1 ? Base : FString::Printf(TEXT("%s_%02d"), *Base, i);
@@ -45,43 +45,43 @@ struct FMeleeSound
 	TArray<FName> Variants;
 };
 
-const TMap<EAesirMeleeCue, FMeleeSound>& MeleeSounds()
+const TMap<EAesirAudioCue, FEncounterSound>& EncounterSounds()
 {
-	using ECue = EAesirMeleeCue;
-	static const TMap<ECue, FMeleeSound> Cues = {
-		{ECue::BladeLight, {TEXT("Blade_Light"), 0.35f, 3}},
-		{ECue::BladeHeavy, {TEXT("Blade_Heavy"), 0.46f, 2}},
-		{ECue::HitLight, {TEXT("Hit_Light"), 0.48f, 2}},
-		{ECue::HitHeavy, {TEXT("Hit_Heavy"), 0.60f, 2}},
-		{ECue::ShieldBlock, {TEXT("Shield_Block"), 0.48f, 2}},
-		{ECue::ShieldCrack, {TEXT("Shield_Crack"), 0.60f}},
-		{ECue::EvadeDash, {TEXT("Evade_Dash"), 0.32f, 2}},
-		{ECue::EvadeRoll, {TEXT("Evade_Roll"), 0.39f, 2}},
-		{ECue::EvadePerfect, {TEXT("Evade_Perfect"), 0.54f}},
-		{ECue::Polearm, {TEXT("Polearm"), 0.43f, 2}},
-		{ECue::BossSweep, {TEXT("Boss_Sweep"), 0.50f, 2}},
-		{ECue::BossLunge, {TEXT("Boss_Lunge"), 0.52f}},
-		{ECue::BossWarning, {TEXT("Boss_Warning"), 0.54f}},
-		{ECue::BossAreaTell, {TEXT("Boss_AreaTell"), 0.62f}},
-		{ECue::BossHit, {TEXT("Boss_Hit"), 0.56f}},
-		{ECue::BossSlam, {TEXT("Boss_Slam"), 0.62f}},
-		{ECue::BossRubble, {TEXT("Boss_Rubble"), 0.38f}},
-		{ECue::BossPhase, {TEXT("Boss_Phase"), 0.60f}},
-		{ECue::BladeDrop, {TEXT("Blade_Drop"), 0.52f}},
-		{ECue::FinisherKnee, {TEXT("Finisher_Knee"), 0.41f}},
-		{ECue::FinisherThrust, {TEXT("Finisher_Thrust"), 0.70f}},
-		{ECue::FinisherLift, {TEXT("Finisher_Lift"), 0.45f}},
-		{ECue::FinisherPull, {TEXT("Finisher_Pull"), 0.59f}},
-		{ECue::FinisherFall, {TEXT("Finisher_Fall"), 0.53f}},
-		{ECue::StepStone, {TEXT("Step_Stone"), 0.18f, 4}},
-		{ECue::StepWood, {TEXT("Step_Wood"), 0.18f, 4}},
-		{ECue::JumpStart, {TEXT("Jump_Start"), 0.29f}},
-		{ECue::JumpLand, {TEXT("Jump_Land"), 0.32f}},
-		{ECue::ChargeRise, {TEXT("Charge_Rise"), 0.35f}},
-		{ECue::ChargeReady, {TEXT("Charge_Ready"), 0.32f}},
-		{ECue::ChargeRelease, {TEXT("Charge_Release"), 0.38f}},
-		{ECue::ArmorHit, {TEXT("Armor_Hit"), 0.28f, 2}},
-		{ECue::PolearmHeavy, {TEXT("Polearm_Heavy"), 0.48f}},
+	using ECue = EAesirAudioCue;
+	static const TMap<ECue, FEncounterSound> Cues = {
+		{ECue::BladeLight, {TEXT("Combat/Melee/S_Blade_Light"), 0.35f, 3}},
+		{ECue::BladeHeavy, {TEXT("Combat/Melee/S_Blade_Heavy"), 0.46f, 2}},
+		{ECue::HitLight, {TEXT("Combat/Melee/S_Hit_Light"), 0.48f, 2}},
+		{ECue::HitHeavy, {TEXT("Combat/Melee/S_Hit_Heavy"), 0.60f, 2}},
+		{ECue::ShieldBlock, {TEXT("Combat/Melee/S_Shield_Block"), 0.48f, 2}},
+		{ECue::ShieldCrack, {TEXT("Combat/Melee/S_Shield_Crack"), 0.60f}},
+		{ECue::EvadeDash, {TEXT("Combat/Melee/S_Evade_Dash"), 0.32f, 2}},
+		{ECue::EvadeRoll, {TEXT("Combat/Melee/S_Evade_Roll"), 0.39f, 2}},
+		{ECue::EvadePerfect, {TEXT("Combat/Melee/S_Evade_Perfect"), 0.54f}},
+		{ECue::Polearm, {TEXT("Combat/Melee/S_Polearm"), 0.43f, 2}},
+		{ECue::BossSweep, {TEXT("Combat/Melee/S_Boss_Sweep"), 0.50f, 2}},
+		{ECue::BossLunge, {TEXT("Combat/Melee/S_Boss_Lunge"), 0.52f}},
+		{ECue::BossWarning, {TEXT("Combat/Melee/S_Boss_Warning"), 0.54f}},
+		{ECue::BossAreaTell, {TEXT("Combat/Melee/S_Boss_AreaTell"), 0.62f}},
+		{ECue::BossHit, {TEXT("Combat/Melee/S_Boss_Hit"), 0.56f}},
+		{ECue::BossSlam, {TEXT("Combat/Melee/S_Boss_Slam"), 0.62f}},
+		{ECue::BossRubble, {TEXT("Combat/Melee/S_Boss_Rubble"), 0.38f}},
+		{ECue::BossPhase, {TEXT("Combat/Melee/S_Boss_Phase"), 0.60f}},
+		{ECue::BladeDrop, {TEXT("Combat/Melee/S_Blade_Drop"), 0.52f}},
+		{ECue::FinisherKnee, {TEXT("Combat/Melee/S_Finisher_Knee"), 0.41f}},
+		{ECue::FinisherThrust, {TEXT("Combat/Melee/S_Finisher_Thrust"), 0.70f}},
+		{ECue::FinisherLift, {TEXT("Combat/Melee/S_Finisher_Lift"), 0.45f}},
+		{ECue::FinisherPull, {TEXT("Combat/Melee/S_Finisher_Pull"), 0.59f}},
+		{ECue::FinisherFall, {TEXT("Combat/Melee/S_Finisher_Fall"), 0.53f}},
+		{ECue::StepStone, {TEXT("Combat/Melee/S_Step_Stone"), 0.18f, 4}},
+		{ECue::StepWood, {TEXT("Combat/Melee/S_Step_Wood"), 0.18f, 4}},
+		{ECue::JumpStart, {TEXT("Combat/Melee/S_Jump_Start"), 0.29f}},
+		{ECue::JumpLand, {TEXT("Combat/Melee/S_Jump_Land"), 0.32f}},
+		{ECue::ChargeRise, {TEXT("Combat/Melee/S_Charge_Rise"), 0.35f}},
+		{ECue::ChargeReady, {TEXT("Combat/Melee/S_Charge_Ready"), 0.32f}},
+		{ECue::ChargeRelease, {TEXT("Combat/Melee/S_Charge_Release"), 0.38f}},
+		{ECue::ArmorHit, {TEXT("Combat/Melee/S_Armor_Hit"), 0.28f, 2}},
+		{ECue::PolearmHeavy, {TEXT("Combat/Melee/S_Polearm_Heavy"), 0.48f}},
 	};
 	return Cues;
 }
@@ -100,7 +100,7 @@ void UAesirEncounterAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 	if (CanPlayInWorld() && InWorld.AllowAudioPlayback())
 	{
 		// Keep synchronous asset loads out of the first contact frame.
-		for (const auto& Entry : MeleeSounds())
+		for (const auto& Entry : EncounterSounds())
 		{
 			for (FName Name : Entry.Value.Variants) { FindSound(Name); }
 		}
@@ -233,10 +233,10 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 	}
 }
 
-UAudioComponent* UAesirEncounterAudioSubsystem::PlayMelee(EAesirMeleeCue Cue, const FVector& Location)
+UAudioComponent* UAesirEncounterAudioSubsystem::PlayCue(EAesirAudioCue Cue, const FVector& Location)
 {
 	if (!CanPlayInWorld()) { return nullptr; }
-	const FMeleeSound* Sound = MeleeSounds().Find(Cue);
+	const FEncounterSound* Sound = EncounterSounds().Find(Cue);
 	if (!Sound || Sound->Variants.IsEmpty()) { return nullptr; }
 
 	// Independent rotation keeps combat and AI random streams untouched.
@@ -248,24 +248,24 @@ UAudioComponent* UAesirEncounterAudioSubsystem::PlayMelee(EAesirMeleeCue Cue, co
 
 void UAesirEncounterAudioSubsystem::PlayPlayerSwing(const FVector& Location, bool bHeavy)
 {
-	PlayMelee(bHeavy ? EAesirMeleeCue::BladeHeavy : EAesirMeleeCue::BladeLight, Location);
+	PlayCue(bHeavy ? EAesirAudioCue::BladeHeavy : EAesirAudioCue::BladeLight, Location);
 }
 
 void UAesirEncounterAudioSubsystem::PlayPlayerHit(const FVector& Location, bool bHeavy)
 {
-	PlayMelee(bHeavy ? EAesirMeleeCue::HitHeavy : EAesirMeleeCue::HitLight, Location);
+	PlayCue(bHeavy ? EAesirAudioCue::HitHeavy : EAesirAudioCue::HitLight, Location);
 }
 
 void UAesirEncounterAudioSubsystem::PlayGuardContact(const FVector& Location, bool bBroken)
 {
-	PlayMelee(bBroken ? EAesirMeleeCue::ShieldCrack : EAesirMeleeCue::ShieldBlock, Location);
+	PlayCue(bBroken ? EAesirAudioCue::ShieldCrack : EAesirAudioCue::ShieldBlock, Location);
 }
 
 void UAesirEncounterAudioSubsystem::PlayCounterHit(const FVector& Location)
 {
 	if (!CanPlayInWorld()) return;
 	// A low blade impact with a short, brighter metallic tail.
-	PlayMelee(EAesirMeleeCue::HitHeavy, Location);
+	PlayCue(EAesirAudioCue::HitHeavy, Location);
 	PlaySpatialCue(GuardCue, Location, 0.23f, 1.34f);
 }
 
@@ -337,16 +337,16 @@ USoundBase* UAesirEncounterAudioSubsystem::FindSound(FName Name)
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirMeleeAudioTest, "Aesir.Audio.Melee.Assets",
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirEncounterAudioTest, "Aesir.Audio.Encounter.Assets",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
-bool FAesirMeleeAudioTest::RunTest(const FString& Parameters)
+bool FAesirEncounterAudioTest::RunTest(const FString& Parameters)
 {
 	TSet<FName> Seen;
-	for (int32 Index = 0; Index < static_cast<int32>(EAesirMeleeCue::Count); ++Index)
+	for (int32 Index = 0; Index < static_cast<int32>(EAesirAudioCue::Count); ++Index)
 	{
-		const auto* Cue = MeleeSounds().Find(static_cast<EAesirMeleeCue>(Index));
-		if (!TestNotNull(TEXT("Melee event mapped"), Cue)) continue;
+		const auto* Cue = EncounterSounds().Find(static_cast<EAesirAudioCue>(Index));
+		if (!TestNotNull(TEXT("Audio event mapped"), Cue)) continue;
 		TestTrue(TEXT("Event has playable variants"), Cue->Gain > 0.f && !Cue->Variants.IsEmpty());
 		for (FName Name : Cue->Variants)
 		{

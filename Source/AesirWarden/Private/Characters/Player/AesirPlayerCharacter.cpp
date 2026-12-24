@@ -1277,7 +1277,7 @@ void AAesirPlayerCharacter::TickBladeWindup(float Seconds)
 		if (!bAir && IsLocallyControlled())
 		{
 			if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-				ChargeSound = Audio->PlayMelee(EAesirMeleeCue::ChargeRise, GetActorLocation());
+				ChargeSound = Audio->PlayCue(EAesirAudioCue::ChargeRise, GetActorLocation());
 		}
 		ConsumeMovementInputVector();
 	}
@@ -1303,7 +1303,7 @@ void AAesirPlayerCharacter::TickBladeWindup(float Seconds)
 		if (IsLocallyControlled())
 		{
 			if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-				ChargeSound = Audio->PlayMelee(EAesirMeleeCue::ChargeReady, GetActorLocation());
+				ChargeSound = Audio->PlayCue(EAesirAudioCue::ChargeReady, GetActorLocation());
 		}
 	}
 	if (HoldSeconds >= 2.5f) ReleaseHeavy();
@@ -1351,7 +1351,7 @@ void AAesirPlayerCharacter::CommitHeavy(UAnimMontage* Variant)
 		else if (IsLocallyControlled() && CombatComponent->IsPlayerMove(TEXT("Charge_Attack-To-Attack")))
 		{
 			if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-				Audio->PlayMelee(EAesirMeleeCue::ChargeRelease, GetActorLocation());
+				Audio->PlayCue(EAesirAudioCue::ChargeRelease, GetActorLocation());
 		}
 	}
 }
@@ -1970,8 +1970,8 @@ bool AAesirPlayerCharacter::TryPlayEvadeMontage(const TMap<EAesirEvadeDirection,
 	{
 		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
 		{
-			Audio->PlayMelee(NewState == EAesirEvadeState::Rolling ?
-				EAesirMeleeCue::EvadeRoll : EAesirMeleeCue::EvadeDash, GetActorLocation());
+			Audio->PlayCue(NewState == EAesirEvadeState::Rolling ?
+				EAesirAudioCue::EvadeRoll : EAesirAudioCue::EvadeDash, GetActorLocation());
 		}
 	}
 	if (AbilitySystemComponent)

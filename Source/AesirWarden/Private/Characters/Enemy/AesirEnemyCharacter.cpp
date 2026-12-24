@@ -592,7 +592,7 @@ void AAesirEnemyCharacter::UpdateKneelingSword(float Position)
 	{
 		bSwordLanded = true;
 		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-			Audio->PlayMelee(EAesirMeleeCue::BladeDrop, SwordLanding);
+			Audio->PlayCue(EAesirAudioCue::BladeDrop, SwordLanding);
 		UE_LOG(LogTemp, Display, TEXT("BOSS_SWORD_LANDED position=%.3f"), Position);
 	}
 }
@@ -609,7 +609,7 @@ bool AAesirEnemyCharacter::UpdateExecutionKneel(bool& bInLoop)
 		UpdateKneelingSword(Position);
 		if (Position + KINDA_SMALL_NUMBER < Montage->GetPlayLength()) return Anim->Montage_IsPlaying(Montage);
 		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-			Audio->PlayMelee(EAesirMeleeCue::FinisherKnee, GetActorLocation());
+			Audio->PlayCue(EAesirAudioCue::FinisherKnee, GetActorLocation());
 		// Match the final pose directly to frame zero without returning to locomotion.
 		KneelMontage = Anim->PlaySlotAnimationAsDynamicMontage(KneelLoop, TEXT("DefaultSlot"), .06f, .12f, 1.f, 10000);
 		bKneelLooping = KneelMontage.IsValid();
@@ -635,9 +635,9 @@ bool AAesirEnemyCharacter::SyncExecutionReaction(float NormalizedPosition, float
 			{
 				return ExecutionSoundPosition < At && NormalizedPosition >= At;
 			};
-			if (Crossed(.81f)) Audio->PlayMelee(EAesirMeleeCue::FinisherFall, GetActorLocation());
-			else if (Crossed(.69f)) Audio->PlayMelee(EAesirMeleeCue::FinisherPull, GetActorLocation());
-			else if (Crossed(.21f)) Audio->PlayMelee(EAesirMeleeCue::FinisherLift, GetActorLocation());
+			if (Crossed(.81f)) Audio->PlayCue(EAesirAudioCue::FinisherFall, GetActorLocation());
+			else if (Crossed(.69f)) Audio->PlayCue(EAesirAudioCue::FinisherPull, GetActorLocation());
+			else if (Crossed(.21f)) Audio->PlayCue(EAesirAudioCue::FinisherLift, GetActorLocation());
 		}
 		ExecutionSoundPosition = NormalizedPosition;
 	}
