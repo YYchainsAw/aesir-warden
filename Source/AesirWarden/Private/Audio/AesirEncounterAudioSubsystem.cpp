@@ -28,13 +28,32 @@ const FName VaultLoop(TEXT("Atmosphere/S_Vault"));
 constexpr float LandscapeFadeSeconds = 1.25f;
 constexpr float BedFadeOutSeconds = 0.5f;
 constexpr float BedFadeInSeconds = 0.7f;
-constexpr float CombatBedGain = .29f;
+constexpr float CombatBedGain = .26f;
+constexpr float VaultGain = .095f;
+
+// Use separate headroom for the quiet gear details and the main impact.
+float ReactionInterval(EAesirAudioCue Cue)
+{
+	switch (Cue)
+	{
+	case EAesirAudioCue::GuardWound:
+	case EAesirAudioCue::BossWound:
+	case EAesirAudioCue::AliceWound:
+	case EAesirAudioCue::ArmorHit: return .085f;
+	case EAesirAudioCue::GuardAsh:
+	case EAesirAudioCue::GuardFall: return .14f;
+	default: return 0.f;
+	}
+}
 constexpr float SwordContactInterval = .045f;
 
 float CombatDuckTime(EAesirAudioCue Cue)
 {
 	switch (Cue)
 	{
+	case EAesirAudioCue::AliceRescue: return .90f;
+	case EAesirAudioCue::PlayerFall:
+	case EAesirAudioCue::BossFall: return 1.25f;
 	case EAesirAudioCue::BossAreaTell: return 1.45f;
 	case EAesirAudioCue::BossWarning: return .65f;
 	case EAesirAudioCue::FinisherKnee: return 6.f;
@@ -292,14 +311,14 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 	case EBed::Campfire:
 		SetAtmosphere(ShoreLoop, .15f);
 		Name = TEXT("S_Encounter_Campfire");
-		Gain = 0.46f;
+		Gain = 0.38f;
 		break;
 	case EBed::Approach:
 		Name = TEXT("S_Encounter_Approach");
-		Gain = 0.35f;
+		Gain = 0.28f;
 		break;
 	case EBed::Combat:
-		SetAtmosphere(VaultLoop, .10f);
+		SetAtmosphere(VaultLoop, VaultGain);
 		Name = TEXT("S_Encounter_Combat");
 		Gain = CombatBedGain;
 		break;
@@ -325,13 +344,15 @@ void UAesirEncounterAudioSubsystem::DuckCombatBed(float HoldSeconds)
 	FTimerManager& Timers = GetWorld()->GetTimerManager();
 	if (Timers.GetTimerRemaining(CombatBedTimer) >= HoldSeconds) return;
 	ActiveBed->AdjustVolume(.08f, CombatBedGain * .5f);
+	if (IsValid(Atmosphere)) Atmosphere->AdjustVolume(.12f, VaultGain * .42f);
 	Timers.SetTimer(CombatBedTimer, this, &ThisClass::RestoreCombatBed, HoldSeconds, false);
 }
 
 void UAesirEncounterAudioSubsystem::RestoreCombatBed()
 {
-	if (CurrentBed == EBed::Combat && IsValid(ActiveBed))
-		ActiveBed->AdjustVolume(.35f, CombatBedGain);
+	if (CurrentBed != EBed::Combat) return;
+	if (IsValid(ActiveBed)) ActiveBed->AdjustVolume(.45f, CombatBedGain);
+	if (IsValid(Atmosphere)) Atmosphere->AdjustVolume(.60f, VaultGain);
 }
 
 void UAesirEncounterAudioSubsystem::PlayUI(UWorld* World, EAesirAudioCue Cue)
@@ -360,6 +381,15 @@ UAudioComponent* UAesirEncounterAudioSubsystem::PlayCue(EAesirAudioCue Cue, cons
 	if (!CanPlayInWorld()) { return nullptr; }
 	const FEncounterSound* Sound = EncounterSounds().Find(Cue);
 	if (!Sound || Sound->Variants.IsEmpty()) { return nullptr; }
+
+	// A single strike can also trigger several actors' wound reactions.
+	const float Interval = ReactionInterval(Cue);
+	if (Interval > 0.f)
+	{
+		const double Now = GetWorld()->GetTimeSeconds();
+		if (const double* Last = LastReactionTime.Find(Cue); Last && Now - *Last < Interval) return nullptr;
+		LastReactionTime.Add(Cue, Now);
+	}
 
 	// Independent rotation keeps combat and AI random streams untouched.
 	int32& Index = NextVariant.FindOrAdd(Cue);
@@ -459,7 +489,7 @@ void UAesirEncounterAudioSubsystem::PlayMatchResult(EAesirMatchResult Result)
 	const FName Name(Result == EAesirMatchResult::Victory ? TEXT("S_Encounter_Victory") : TEXT("S_Encounter_Defeat"));
 	if (USoundBase* Sound = FindSound(Name))
 	{
-		ResultCue = UGameplayStatics::SpawnSound2D(this, Sound, 0.63f);
+		ResultCue = UGameplayStatics::SpawnSound2D(this, Sound, Result == EAesirMatchResult::Victory ? .54f : .43f);
 		if (IsValid(ResultCue))
 		{
 			UE_LOG(LogAesirWarden, Display, TEXT("Encounter audio cue: cue=%s"), *Name.ToString());

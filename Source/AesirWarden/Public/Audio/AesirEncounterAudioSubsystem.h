@@ -134,6 +134,7 @@ private:
 	TOptional<FVector> CampAnchor;
 	FTimerHandle ExplorationBedTimer;
 	FTimerHandle CombatBedTimer;
+	TMap<EAesirAudioCue, double> LastReactionTime;
 	double LastSwordHitAt = -1.;
 	EBed CurrentBed = EBed::Silent;
 	TMap<EAesirAudioCue, int32> NextVariant;

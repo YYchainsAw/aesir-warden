@@ -7,6 +7,7 @@
 #include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirHealthComponent.h"
 #include "Combat/AesirCombatVFXSubsystem.h"
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -195,7 +196,8 @@ void UAesirCombatFeedbackSubsystem::TriggerCombatImpact(const FAesirCombatImpact
 		 Event.ImpactType == EAesirCombatImpactType::HeavyHit ||
 		 Event.ImpactType == EAesirCombatImpactType::UnblockableHit))
 	{
-		Audio->PlayCue(EAesirAudioCue::ArmorHit, FlashLocation);
+		const auto* Health = Target ? Target->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+		if (!Health || !Health->IsDead()) Audio->PlayCue(EAesirAudioCue::ArmorHit, FlashLocation);
 	}
 	const bool bPerfectGuard = Event.ImpactType == EAesirCombatImpactType::PerfectGuard;
 	if (VFX && (bPerfectGuard || Event.ImpactType == EAesirCombatImpactType::Blocked)

@@ -1588,7 +1588,7 @@ void UAesirCombatComponent::EmitCombatImpactFeedback(
 
 	if (CurrentAttackType == EAesirAttackType::Heavy && IsValid(HeavyAttackImpactSound.Get()))
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, HeavyAttackImpactSound, ImpactLocation);
+		UGameplayStatics::PlaySoundAtLocation(this, HeavyAttackImpactSound, ImpactLocation, .62f);
 		return;
 	}
 	const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
