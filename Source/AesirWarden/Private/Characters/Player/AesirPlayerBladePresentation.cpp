@@ -4,7 +4,10 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Camera/CameraTypes.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -66,7 +69,41 @@ void AAesirPlayerCharacter::PlayAirPhase(FName Phase)
 	// Only the character movement component determines the ballistic trajectory.
 	if (auto* Instance = Anim->GetActiveInstanceForMontage(Move)) Instance->PushDisableRootMotion();
 	AirMontage = Move;
+	if (Phase != JumpLoopPhase && IsLocallyControlled())
+	{
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayMelee(Phase == JumpStartPhase ? EAesirMeleeCue::JumpStart : EAesirMeleeCue::JumpLand,
+				GetActorLocation());
+	}
 	UE_LOG(LogTemp, Log, TEXT("PLAYER_AIR clip=%s vz=%.1f"), *Clip, GetVelocity().Z);
+}
+
+void AAesirPlayerCharacter::TickFootsteps(float DeltaSeconds)
+{
+	const auto* Movement = GetCharacterMovement();
+	const float Speed = GetVelocity().Size2D();
+	if (!IsLocallyControlled() || !Movement || !Movement->IsMovingOnGround() || Speed < 50.f ||
+		IsGASDead() || IsEvading() || AirMontage || bIsHitStunned || ActiveHitReactMontage ||
+		BladeHold != EBladeHold::None || (CombatComponent && CombatComponent->IsAttacking()))
+	{
+		StepProgress = 0.f;
+		return;
+	}
+
+	// Use a speed-dependent stride across locomotion blends.
+	const float Stride = FMath::GetMappedRangeValueClamped(FVector2f(100.f, 550.f), FVector2f(62.f, 154.f), Speed);
+	StepProgress += DeltaSeconds * Speed / Stride;
+	if (StepProgress < 1.f) return;
+	StepProgress = FMath::Frac(StepProgress);
+
+	// Use the movement floor rather than tracing or assigning one material to the entire bridge.
+	const FHitResult& Floor = Movement->CurrentFloor.HitResult;
+	const auto* Surface = Cast<UStaticMeshComponent>(Floor.GetComponent());
+	const FString MeshName = Surface ? GetNameSafe(Surface->GetStaticMesh()) : FString();
+	const bool bWood = MeshName.Contains(TEXT("Wood")) || MeshName.Contains(TEXT("Plank"));
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayMelee(bWood ? EAesirMeleeCue::StepWood : EAesirMeleeCue::StepStone,
+			Floor.bBlockingHit ? FVector(Floor.ImpactPoint) : GetActorLocation());
 }
 
 void AAesirPlayerCharacter::TickAirAnimation(float DeltaSeconds)

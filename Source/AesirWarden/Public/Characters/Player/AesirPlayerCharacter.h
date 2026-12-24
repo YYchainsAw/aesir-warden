@@ -14,6 +14,7 @@ class UAesirTargetingComponent;
 class UAesirCombatStateComponent;
 class UInputAction;
 class UAnimMontage;
+class UAudioComponent;
 class UAbilitySystemComponent;
 class UAesirAbilitySystemComponent;
 class UAesirAttributeSet;
@@ -184,6 +185,9 @@ private:
 	void TickBladeWindup(float Seconds);
 	void CommitHeavy(UAnimMontage* Variant);
 	void TickAirAnimation(float DeltaSeconds);
+	void TickFootsteps(float DeltaSeconds);
+	float StepProgress = 0.f;
+	TWeakObjectPtr<UAudioComponent> ChargeSound;
 	void PlayAirPhase(FName Phase);
 	FString AirDirection;
 	float TimeInAir = 0.f;

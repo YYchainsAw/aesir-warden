@@ -126,6 +126,7 @@ private:
 	TWeakObjectPtr<UAnimMontage> ExecutionFall;
 	FTimerHandle ExecutionFallTimer;
 	float ExecutionFallTime = 0.f;
+	float ExecutionSoundPosition = 0.f;
 	TWeakObjectPtr<UAnimInstance> ExecutionPlayerAnim;
 	uint8 PreviousPlayerRootMode = 0;
 

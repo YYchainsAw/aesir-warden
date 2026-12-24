@@ -14,6 +14,44 @@ class USoundBase;
 
 enum class EAesirMatchResult : uint8;
 
+enum class EAesirMeleeCue : uint8
+{
+	BladeLight,
+	BladeHeavy,
+	HitLight,
+	HitHeavy,
+	ShieldBlock,
+	ShieldCrack,
+	EvadeDash,
+	EvadeRoll,
+	EvadePerfect,
+	Polearm,
+	BossSweep,
+	BossLunge,
+	BossWarning,
+	BossAreaTell,
+	BossHit,
+	BossSlam,
+	BossRubble,
+	BossPhase,
+	BladeDrop,
+	FinisherKnee,
+	FinisherThrust,
+	FinisherLift,
+	FinisherPull,
+	FinisherFall,
+	StepStone,
+	StepWood,
+	JumpStart,
+	JumpLand,
+	ChargeRise,
+	ChargeReady,
+	ChargeRelease,
+	ArmorHit,
+	PolearmHeavy,
+	Count
+};
+
 /** Owns encounter audio within the current world, including crossfades and teardown. */
 UCLASS()
 class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
@@ -22,6 +60,7 @@ class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
 
 public:
 	void SetEncounterPhase(EAesirLevelFlowState Phase);
+	UAudioComponent* PlayMelee(EAesirMeleeCue Cue, const FVector& Location);
 	void PlayPlayerSwing(const FVector& Location, bool bHeavy);
 	void PlayPlayerHit(const FVector& Location, bool bHeavy);
 	void PlayGuardContact(const FVector& Location, bool bBroken);
@@ -38,7 +77,7 @@ private:
 
 	void UpdateExplorationBed();
 	void SwitchBed(EBed Desired);
-	void PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch = 1.0f, float StartTime = 0.0f);
+	UAudioComponent* PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch = 1.0f);
 	USoundBase* FindSound(FName Name);
 	bool CanPlayInWorld() const;
 
@@ -60,8 +99,7 @@ private:
 	TOptional<FVector> CampAnchor;
 	FTimerHandle ExplorationBedTimer;
 	EBed CurrentBed = EBed::Silent;
-	int32 SwingVariant = 0;
-	int32 ImpactVariant = 0;
+	TMap<EAesirMeleeCue, int32> NextVariant;
 	double LastPerfectGuardAt = -1.0;
 	double LastPoiseBreakAt = -1.0;
 	bool bPlayedResult = false;

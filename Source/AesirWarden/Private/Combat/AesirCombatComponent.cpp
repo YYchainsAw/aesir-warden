@@ -1,6 +1,9 @@
 #include "Combat/AesirCombatComponent.h"
 
 #include "Audio/AesirEncounterAudioSubsystem.h"
+#include "Animation/AnimNotifies/AnimNotify_PlaySound.h"
+#include "Characters/Enemy/AesirFengMaoGuard.h"
+#include "Components/AudioComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
@@ -1505,6 +1508,21 @@ void UAesirCombatComponent::BeginAttackTelegraph(EAesirAttackType AttackType)
 	if (Mode && Mode->GetMatchBoss() == GetOwner() && Mode->GetMatchResult() == EAesirMatchResult::None &&
 		(AttackType == EAesirAttackType::Heavy || Guard != EAesirGuardInteraction::Blockable))
 	{
+		// The original heavy montage already contains a windup notify.
+		const UAnimMontage* Montage = GetCurrentMontage();
+		const bool bArea = AttackType == EAesirAttackType::UnblockableArea;
+		const bool bAuthoredWindup = Montage && Montage->Notifies.ContainsByPredicate([](const FAnimNotifyEvent& Event)
+		{
+			return Cast<UAnimNotify_PlaySound>(Event.Notify.Get()) != nullptr;
+		});
+		if (bArea || (AttackType == EAesirAttackType::Heavy && !bAuthoredWindup))
+		{
+			if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			{
+				AttackWarningSound = Audio->PlayMelee(bArea ? EAesirMeleeCue::BossAreaTell : EAesirMeleeCue::BossWarning,
+					GetOwner()->GetActorLocation());
+			}
+		}
 		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
 			FX->StartBossWarning(GetOwner(), WeaponMesh, TraceStartSocketName, TraceEndSocketName,
 				AttackType == EAesirAttackType::UnblockableArea, Guard == EAesirGuardInteraction::Unblockable);
@@ -1520,6 +1538,11 @@ void UAesirCombatComponent::EndAttackTelegraph()
 	}
 
 	bTelegraphActive = false;
+	if (UAudioComponent* Warning = AttackWarningSound.Get())
+	{
+		Warning->FadeOut(.045f, 0.f);
+	}
+	AttackWarningSound.Reset();
 	if (auto* World = GetWorld())
 		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>()) FX->StopBossWarning(GetOwner());
 	OnAttackTelegraphEnded.Broadcast();
@@ -1550,27 +1573,30 @@ void UAesirCombatComponent::EmitCombatImpactFeedback(
 		Feedback->TriggerCombatImpact(Event);
 	}
 
-	if (ImpactType == EAesirCombatImpactType::HeavyHit &&
-		CurrentAttackType == EAesirAttackType::Heavy &&
-		IsValid(HeavyAttackImpactSound.Get()))
+	// Parries, counters and area impacts have their own contact cues.
+	if (Damage <= 0.f || (ImpactType != EAesirCombatImpactType::HeavyHit &&
+		ImpactType != EAesirCombatImpactType::NormalHit)) return;
+
+	const ACharacter* Attacker = Cast<ACharacter>(GetOwner());
+	auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>();
+	if (Attacker && Attacker->IsPlayerControlled())
+	{
+		if (Audio && Attacker->IsLocallyControlled())
+			Audio->PlayPlayerHit(ImpactLocation, CurrentAttackType == EAesirAttackType::Heavy);
+		return;
+	}
+
+	if (CurrentAttackType == EAesirAttackType::Heavy && IsValid(HeavyAttackImpactSound.Get()))
 	{
 		UGameplayStatics::PlaySoundAtLocation(this, HeavyAttackImpactSound, ImpactLocation);
 		return;
 	}
-
-	const bool bHeavy = CurrentAttackType == EAesirAttackType::Heavy && ImpactType == EAesirCombatImpactType::HeavyHit;
-	const bool bLight = CurrentAttackType == EAesirAttackType::Light && ImpactType == EAesirCombatImpactType::NormalHit;
-	if (Damage > 0.0f && (bHeavy || bLight))
-	{
-		const ACharacter* Player = Cast<ACharacter>(GetOwner());
-		if (Player && Player->IsPlayerControlled() && Player->IsLocallyControlled())
-		{
-			if (UAesirEncounterAudioSubsystem* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
-			{
-				Audio->PlayPlayerHit(ImpactLocation, bHeavy);
-			}
-		}
-	}
+	const auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
+	if (Audio && Attacker && Mode && Mode->GetMatchBoss() == Attacker)
+		Audio->PlayMelee(EAesirMeleeCue::BossHit, ImpactLocation);
+	else if (Audio && Cast<AAesirFengMaoGuard>(Attacker))
+		Audio->PlayMelee(CurrentAttackType == EAesirAttackType::Heavy ?
+			EAesirMeleeCue::HitHeavy : EAesirMeleeCue::HitLight, ImpactLocation);
 }
 
 void UAesirCombatComponent::CacheWeaponMesh()
@@ -1663,8 +1689,12 @@ void UAesirCombatComponent::BeginAttackTrace()
 	}
 
 	const bool bArea = CurrentAttackType == EAesirAttackType::UnblockableArea;
-	if (!VFX)
+	auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>();
+	const FVector BladeCenter = (PreviousTraceStart + PreviousTraceEnd) * .5f;
+	if (Cast<AAesirFengMaoGuard>(Owner))
 	{
+		if (Audio) Audio->PlayMelee(CurrentAttackType == EAesirAttackType::Heavy ?
+			EAesirMeleeCue::PolearmHeavy : EAesirMeleeCue::Polearm, BladeCenter);
 		return;
 	}
 	const AAesirCombatPrototypeGameMode* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
@@ -1672,11 +1702,19 @@ void UAesirCombatComponent::BeginAttackTrace()
 	{
 		return;
 	}
-	const APawn* Pawn = Cast<APawn>(Owner);
-	const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
-	const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
-	VFX->StartBossSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart, CurrentAttackType,
-		Actions && Actions->IsPhaseTwo());
+	if (Audio && !bArea)
+	{
+		Audio->PlayMelee(CurrentAttackType == EAesirAttackType::GapCloser ?
+			EAesirMeleeCue::BossLunge : EAesirMeleeCue::BossSweep, BladeCenter);
+	}
+	if (VFX)
+	{
+		const APawn* Pawn = Cast<APawn>(Owner);
+		const auto* AI = Pawn ? Cast<AAesirBossAIController>(Pawn->GetController()) : nullptr;
+		const auto* Actions = AI ? AI->GetBossActionComponent() : nullptr;
+		VFX->StartBossSwing(Owner, WeaponMesh, TraceEndSocketName, PreviousTraceStart, CurrentAttackType,
+			Actions && Actions->IsPhaseTwo());
+	}
 	if (!bArea && CurrentAttackType != EAesirAttackType::Heavy) return;
 
 	// A damage window opens while the blade is still descending.
@@ -1707,6 +1745,11 @@ void UAesirCombatComponent::SampleBossImpact(const FVector& BladeTip, bool bLast
 	}
 	if (BladeTip.Z - Floor.ImpactPoint.Z > 55. && !(bArea && bLastSample)) return;
 	bBossImpactPending = false;
+	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+	{
+		Audio->PlayMelee(EAesirMeleeCue::BossSlam, Floor.ImpactPoint);
+		if (bArea) Audio->PlayMelee(EAesirMeleeCue::BossRubble, Floor.ImpactPoint);
+	}
 	if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
 		FX->SpawnBossAttackImpact(Owner, CurrentAttackType, Floor.ImpactPoint + FVector(0,0,4));
 }
