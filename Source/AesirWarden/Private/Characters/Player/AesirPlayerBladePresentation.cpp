@@ -16,11 +16,21 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
+
 namespace
 {
 	const FName JumpStartPhase(TEXT("Start"));
 	const FName JumpLoopPhase(TEXT("Loop"));
 	const FName JumpLandPhase(TEXT("Land"));
+
+	// Brief floor-contact losses on uneven stairs can play a landing montage every few frames.
+	bool ShouldSoundLanding(double PeakZ, double FloorZ, float MaxStepHeight)
+	{
+		return PeakZ - FloorZ > MaxStepHeight;
+	}
 
 	FString JumpDirection(const FVector& Velocity)
 	{
@@ -69,7 +79,9 @@ void AAesirPlayerCharacter::PlayAirPhase(FName Phase)
 	// Only the character movement component determines the ballistic trajectory.
 	if (auto* Instance = Anim->GetActiveInstanceForMontage(Move)) Instance->PushDisableRootMotion();
 	AirMontage = Move;
-	if (Phase != JumpLoopPhase && IsLocallyControlled())
+	const bool bLanding = Phase == JumpLandPhase &&
+		ShouldSoundLanding(AirPeakZ, GetActorLocation().Z, GetCharacterMovement()->MaxStepHeight);
+	if ((Phase == JumpStartPhase || bLanding) && IsLocallyControlled())
 	{
 		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
 			Audio->PlayCue(Phase == JumpStartPhase ? EAesirAudioCue::JumpStart : EAesirAudioCue::JumpLand,
@@ -124,6 +136,8 @@ void AAesirPlayerCharacter::TickAirAnimation(float DeltaSeconds)
 	}
 	if (bAir)
 	{
+		const double Height = GetActorLocation().Z;
+		AirPeakZ = TimeInAir <= 0.f ? Height : FMath::Max(AirPeakZ, Height);
 		if (TimeInAir <= 0.f)
 		{
 			AirDirection = JumpDirection(GetActorTransform().InverseTransformVectorNoScale(GetVelocity()));
@@ -249,3 +263,17 @@ void AAesirPlayerCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& View)
 	}
 	View.PostProcessBlendWeight = 1.f;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirLandingAudioTest, "Aesir.Audio.Landing.StepHeight",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirLandingAudioTest::RunTest(const FString& Parameters)
+{
+	TestFalse(TEXT("Stair contact jitter"), ShouldSoundLanding(1452., 1447., 45.f));
+	TestFalse(TEXT("Stepping up"), ShouldSoundLanding(1447., 1492., 45.f));
+	TestFalse(TEXT("Normal step down"), ShouldSoundLanding(1492., 1447., 45.f));
+	TestTrue(TEXT("Jump landing"), ShouldSoundLanding(1580., 1447., 45.f));
+	return true;
+}
+#endif

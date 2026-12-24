@@ -191,6 +191,7 @@ private:
 	void PlayAirPhase(FName Phase);
 	FString AirDirection;
 	float TimeInAir = 0.f;
+	double AirPeakZ = 0.;
 	bool bAirDescending = false;
 
 	UPROPERTY(Transient)
