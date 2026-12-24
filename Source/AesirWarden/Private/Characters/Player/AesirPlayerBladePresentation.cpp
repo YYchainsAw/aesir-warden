@@ -4,7 +4,10 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Camera/CameraTypes.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "Combat/AesirCombatComponent.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -13,11 +16,21 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
 
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
+
 namespace
 {
 	const FName JumpStartPhase(TEXT("Start"));
 	const FName JumpLoopPhase(TEXT("Loop"));
 	const FName JumpLandPhase(TEXT("Land"));
+
+	// Brief floor-contact losses on uneven stairs can play a landing montage every few frames.
+	bool ShouldSoundLanding(double PeakZ, double FloorZ, float MaxStepHeight)
+	{
+		return PeakZ - FloorZ > MaxStepHeight;
+	}
 
 	FString JumpDirection(const FVector& Velocity)
 	{
@@ -66,7 +79,42 @@ void AAesirPlayerCharacter::PlayAirPhase(FName Phase)
 	// Only the character movement component determines the ballistic trajectory.
 	if (auto* Instance = Anim->GetActiveInstanceForMontage(Move)) Instance->PushDisableRootMotion();
 	AirMontage = Move;
+	const bool bLanding = Phase == JumpLandPhase &&
+		ShouldSoundLanding(AirPeakZ, GetActorLocation().Z, GetCharacterMovement()->MaxStepHeight);
+	if ((Phase == JumpStartPhase || bLanding) && IsLocallyControlled())
+	{
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayCue(Phase == JumpStartPhase ? EAesirAudioCue::JumpStart : EAesirAudioCue::JumpLand,
+				GetActorLocation());
+	}
 	UE_LOG(LogTemp, Log, TEXT("PLAYER_AIR clip=%s vz=%.1f"), *Clip, GetVelocity().Z);
+}
+
+void AAesirPlayerCharacter::TickFootsteps(float DeltaSeconds)
+{
+	const auto* Movement = GetCharacterMovement();
+	const float Speed = GetVelocity().Size2D();
+	if (!IsLocallyControlled() || !Movement || !Movement->IsMovingOnGround() || Speed < 50.f ||
+		IsGASDead() || IsEvading() || AirMontage || bIsHitStunned || ActiveHitReactMontage ||
+		BladeHold != EBladeHold::None || (CombatComponent && CombatComponent->IsAttacking()))
+	{
+		StepProgress = 0.f;
+		return;
+	}
+
+	// Use a speed-dependent stride across locomotion blends.
+	const float Stride = FMath::GetMappedRangeValueClamped(FVector2f(100.f, 550.f), FVector2f(62.f, 154.f), Speed);
+	StepProgress += DeltaSeconds * Speed / Stride;
+	if (StepProgress < 1.f) return;
+	StepProgress = FMath::Frac(StepProgress);
+
+	// Use the movement floor rather than tracing or assigning one material to the entire bridge.
+	const FHitResult& Floor = Movement->CurrentFloor.HitResult;
+	const auto* Surface = Cast<UStaticMeshComponent>(Floor.GetComponent());
+	const FString MeshName = Surface ? GetNameSafe(Surface->GetStaticMesh()) : FString();
+	const bool bWood = MeshName.Contains(TEXT("Wood")) || MeshName.Contains(TEXT("Plank"));
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayFootstep(Floor.bBlockingHit ? FVector(Floor.ImpactPoint) : GetActorLocation(), bWood);
 }
 
 void AAesirPlayerCharacter::TickAirAnimation(float DeltaSeconds)
@@ -88,6 +136,8 @@ void AAesirPlayerCharacter::TickAirAnimation(float DeltaSeconds)
 	}
 	if (bAir)
 	{
+		const double Height = GetActorLocation().Z;
+		AirPeakZ = TimeInAir <= 0.f ? Height : FMath::Max(AirPeakZ, Height);
 		if (TimeInAir <= 0.f)
 		{
 			AirDirection = JumpDirection(GetActorTransform().InverseTransformVectorNoScale(GetVelocity()));
@@ -213,3 +263,17 @@ void AAesirPlayerCharacter::CalcCamera(float DeltaTime, FMinimalViewInfo& View)
 	}
 	View.PostProcessBlendWeight = 1.f;
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirLandingAudioTest, "Aesir.Audio.Landing.StepHeight",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirLandingAudioTest::RunTest(const FString& Parameters)
+{
+	TestFalse(TEXT("Stair contact jitter"), ShouldSoundLanding(1452., 1447., 45.f));
+	TestFalse(TEXT("Stepping up"), ShouldSoundLanding(1447., 1492., 45.f));
+	TestFalse(TEXT("Normal step down"), ShouldSoundLanding(1492., 1447., 45.f));
+	TestTrue(TEXT("Jump landing"), ShouldSoundLanding(1580., 1447., 45.f));
+	return true;
+}
+#endif

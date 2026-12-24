@@ -7,6 +7,7 @@
 #include "AesirCombatComponent.generated.h"
 
 struct FBranchingPointNotifyPayload;
+class UAudioComponent;
 class UAnimMontage;
 class UAnimInstance;
 class UMeshComponent;
@@ -381,6 +382,7 @@ private:
 	bool bBossImpactPending = false;
 	void SampleBossImpact(const FVector& BladeTip, bool bLastSample);
 	bool bResolvingWeaponSweep = false;
+	TWeakObjectPtr<UAudioComponent> AttackWarningSound;
 	bool bTelegraphActive = false;
 	FTimerHandle RecoveryCancelTimerHandle;
 	FTimerHandle AttackRecoilTimerHandle;

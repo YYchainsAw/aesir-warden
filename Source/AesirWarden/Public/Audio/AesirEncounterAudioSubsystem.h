@@ -14,6 +14,69 @@ class USoundBase;
 
 enum class EAesirMatchResult : uint8;
 
+enum class EAesirAudioCue : uint8
+{
+	BladeLight,
+	BladeHeavy,
+	HitLight,
+	HitHeavy,
+	ShieldBlock,
+	ShieldCrack,
+	EvadeDash,
+	EvadeRoll,
+	EvadePerfect,
+	Polearm,
+	BossSweep,
+	BossLunge,
+	BossWarning,
+	BossAreaTell,
+	BossHit,
+	BossSlam,
+	BossRubble,
+	BossPhase,
+	BladeDrop,
+	FinisherKnee,
+	FinisherThrust,
+	FinisherLift,
+	FinisherPull,
+	FinisherFall,
+	StepStone,
+	StepWood,
+	JumpStart,
+	JumpLand,
+	ChargeRise,
+	ChargeReady,
+	ChargeRelease,
+	ArmorHit,
+	PolearmHeavy,
+	AliceDraw,
+	AliceLoose,
+	AliceBurst,
+	AliceTeam,
+	AliceRescue,
+	AliceStep,
+	Rune,
+	Chest,
+	RavenCoin,
+	CoinSpent,
+	BoardCreak,
+	Chasm,
+	UIFocus,
+	UIConfirm,
+	UIBack,
+	UIAdjust,
+	UIReady,
+	GuardWound,
+	AliceWound,
+	BossWound,
+	GuardFall,
+	GuardAsh,
+	AliceFall,
+	PlayerFall,
+	BossFall,
+	Count
+};
+
 /** Owns encounter audio within the current world, including crossfades and teardown. */
 UCLASS()
 class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
@@ -21,7 +84,11 @@ class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
 	GENERATED_BODY()
 
 public:
+	static void PlayUI(UWorld* World, EAesirAudioCue Cue);
 	void SetEncounterPhase(EAesirLevelFlowState Phase);
+	UAudioComponent* PlayCue(EAesirAudioCue Cue, const FVector& Location);
+	void PlayFootstep(const FVector& Location, bool bWood);
+	void DuckCombatBed(float HoldSeconds);
 	void PlayPlayerSwing(const FVector& Location, bool bHeavy);
 	void PlayPlayerHit(const FVector& Location, bool bHeavy);
 	void PlayGuardContact(const FVector& Location, bool bBroken);
@@ -37,8 +104,10 @@ private:
 	enum class EBed : uint8 { Silent, Campfire, Approach, Combat };
 
 	void UpdateExplorationBed();
+	void SetAtmosphere(FName Name, float Gain);
 	void SwitchBed(EBed Desired);
-	void PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch = 1.0f, float StartTime = 0.0f);
+	void RestoreCombatBed();
+	UAudioComponent* PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch = 1.0f);
 	USoundBase* FindSound(FName Name);
 	bool CanPlayInWorld() const;
 
@@ -57,11 +126,21 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UAudioComponent> ResultCue;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> Atmosphere;
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> OutgoingAtmosphere;
+	FName AtmosphereName;
 	TOptional<FVector> CampAnchor;
 	FTimerHandle ExplorationBedTimer;
+	FTimerHandle CombatBedTimer;
+	TMap<EAesirAudioCue, double> LastReactionTime;
+	double LastSwordHitAt = -1.;
 	EBed CurrentBed = EBed::Silent;
-	int32 SwingVariant = 0;
-	int32 ImpactVariant = 0;
+	TMap<EAesirAudioCue, int32> NextVariant;
+	bool bHeardChasm = false;
+	double LastUIAt = -1.;
+	double NextCreakAt = 0.;
 	double LastPerfectGuardAt = -1.0;
 	double LastPoiseBreakAt = -1.0;
 	bool bPlayedResult = false;

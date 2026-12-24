@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Blueprint/WidgetTree.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Components/Button.h"
 #include "Components/TextBlock.h"
 #include "Layout/ArrangedWidget.h"
@@ -50,6 +51,12 @@ public:
 		}
 		LastHover = Hovered;
 		UButton* Selected = Focused ? Focused : Hovered;
+		if (Selected && Selected != LastSelection.Get())
+		{
+			if (LastSelection.IsValid() && !bDetails && LastSelection->GetFName() != TEXT("Btn_Back"))
+				UAesirEncounterAudioSubsystem::PlayUI(Selected->GetWorld(), EAesirAudioCue::UIFocus);
+			LastSelection = Selected;
+		}
 		for (FRow& Row : Rows)
 		{
 			const bool bSelected = Selected && Row.Button.Get() == Selected;
@@ -178,7 +185,7 @@ private:
 		float Weight = 0.f;
 	};
 	TArray<FRow> Rows;
-	TWeakObjectPtr<UButton> Preset, LastHover;
+	TWeakObjectPtr<UButton> Preset, LastHover, LastSelection;
 	TWeakObjectPtr<UWidget> Details;
 	TWeakObjectPtr<UTextBlock> Hint;
 	FText LastLevel;

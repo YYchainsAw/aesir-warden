@@ -1,6 +1,7 @@
 #include "Characters/Enemy/AesirFengMaoGuard.h"
 
 #include "AesirWarden.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "BehaviorTree/BehaviorTree.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "BrainComponent.h"
@@ -86,7 +87,10 @@ void AAesirFengMaoGuard::OnAttackChanged(bool bAttacking)
 
 void AAesirFengMaoGuard::OnWounded(float Health, float MaxHealth, float Delta)
 {
-	if (Delta < 0 && Health > 0 && !IsAttacking() && !IsStunned())
+	if (Delta >= 0.f || Health <= 0.f || bDefeated) return;
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayCue(EAesirAudioCue::GuardWound, GetActorLocation());
+	if (!IsAttacking() && !IsStunned())
 		HitAt = GetWorld()->GetTimeSeconds();
 }
 
@@ -112,6 +116,8 @@ void AAesirFengMaoGuard::OnDefeated(AController* InstigatorController, AActor* C
 void AAesirFengMaoGuard::BeginDissolve()
 {
 	if (DissolveTimer.IsValid() || IsActorBeingDestroyed()) return;
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayCue(EAesirAudioCue::GuardFall, GetActorLocation());
 	DissolveAt = GetWorld()->GetTimeSeconds() + FengMaoDeath::HoldTime;
 	GetWorldTimerManager().SetTimer(DissolveTimer, this, &ThisClass::UpdateDissolve,
 		1.f / 30.f, true, FengMaoDeath::HoldTime);
@@ -130,6 +136,9 @@ void AAesirFengMaoGuard::UpdateDissolve()
 	constexpr int32 Count = UE_ARRAY_COUNT(Bones);
 	if (NextEmber < Count && Progress >= float(NextEmber) / Count)
 	{
+		if (NextEmber == 0)
+			if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+				Audio->PlayCue(EAesirAudioCue::GuardAsh, GetActorLocation());
 		const FName Bone = Bones[NextEmber++];
 		if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
 			VFX->SpawnGuardEmbers(GetMesh()->GetSocketLocation(Bone) + FVector::UpVector * 8.f);

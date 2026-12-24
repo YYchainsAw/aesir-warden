@@ -1,6 +1,7 @@
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 
 #include "AesirWarden.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "AIController.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
@@ -563,6 +564,8 @@ bool UAesirCompanionCombatComponent::StartArcherStep(AActor* Target, bool bEvade
 		Alice->SetActorRotation(Forward.Rotation());
 		bStepRight = Sign < 0.;
 		Alice->PlayCombatStep(bRetreat ? TEXT("step.back") : Sign > 0. ? TEXT("step.right") : TEXT("step.left"), Source->Force.Size());
+		if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayCue(EAesirAudioCue::AliceStep, Alice->GetActorLocation());
 		World->GetTimerManager().SetTimer(StepTimer, this, &ThisClass::StopArcherStep, Source->Duration, false);
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_STEP: evade=%d retreat=%d planned_cm=%.0f"), bEvade, bRetreat, Delta.Size());
 		return true;
@@ -797,8 +800,10 @@ bool UAesirCompanionCombatComponent::TryInterruptForRescue(AActor* Target)
 		VFX->SpawnAliceArrow(GetOwner(), Contact, true);
 		VFX->SpawnAliceExplosion(Contact);
 	}
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayCue(EAesirAudioCue::AliceRescue, Target->GetActorLocation());
 	if (ExplosionImpactSound)
-		UGameplayStatics::PlaySoundAtLocation(this, ExplosionImpactSound, Target->GetActorLocation(), 0.75f);
+		UGameplayStatics::PlaySoundAtLocation(this, ExplosionImpactSound, Target->GetActorLocation(), 0.52f);
 	if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
 		Feedback->OnAliceSpeech.Broadcast(NSLOCTEXT("AliceSupport", "Rescue", "我拦住他了，快退！"), 1.8f);
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RESCUE: interrupted=%s recoil=1.15"), *GetNameSafe(Target));
@@ -1229,9 +1234,11 @@ void UAesirCompanionCombatComponent::PlayAttackWindupSound(const UAesirCompanion
 			VFX->SpawnAliceWarmup(Owner);
 		}
 	}
+	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayCue(EAesirAudioCue::AliceDraw, Owner->GetActorLocation());
 	if (USoundBase* Sound = bExplosion ? ExplosionWindupSound.Get() : BasicAttackWindupSound.Get(); IsValid(Sound))
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, Sound, Owner->GetActorLocation());
+		UGameplayStatics::PlaySoundAtLocation(this, Sound, Owner->GetActorLocation(), bExplosion ? .52f : .34f);
 	}
 }
 
@@ -1252,10 +1259,13 @@ void UAesirCompanionCombatComponent::PlayAttackImpactFeedback(
 		if (bExplosion) VFX->StopAliceWarmup(GetOwner());
 		VFX->SpawnAliceArrow(GetOwner(), Location, bExplosion);
 	}
+	// This is a hitscan attack. Release follows the confirmed arrow trail, never a cancelled draw.
+	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayCue(bExplosion ? EAesirAudioCue::AliceBurst : EAesirAudioCue::AliceLoose, GetOwner()->GetActorLocation());
 	USoundBase* Sound = bExplosion ? ExplosionImpactSound.Get() : BasicAttackImpactSound.Get();
 	if (IsValid(Sound))
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, Sound, Location);
+		UGameplayStatics::PlaySoundAtLocation(this, Sound, Location, bExplosion ? .66f : .47f);
 	}
 
 	if (UAesirCombatFeedbackSubsystem* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>())

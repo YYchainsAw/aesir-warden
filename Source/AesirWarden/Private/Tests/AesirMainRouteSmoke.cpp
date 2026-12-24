@@ -119,7 +119,7 @@ public:
 		else
 		{
 			UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_BEGIN: authored Main; route=%s, physical cliff crossing."),
-				bWalkRoute ? TEXT("full-walk") : TEXT("checkpoint-assisted"));
+				bAudioProbe ? TEXT("audio-checkpoint") : bWalkRoute ? TEXT("full-walk") : TEXT("checkpoint-assisted"));
 		}
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateSP(AsShared(), &FRun::Tick));
 	}
@@ -177,7 +177,7 @@ private:
 		{
 			UE_LOG(LogAesirWarden, Display,
 				TEXT("MAIN_ROUTE_SMOKE_PASS: player=%s route=%s tutorial=cleared cliff=descending intro_ticks=%d boss=%s alice=%s"),
-				*Position, bWalkRoute ? TEXT("full-walk") : TEXT("checkpoint-assisted"), IntroTicks, *GetNameSafe(Boss.Get()),
+				*Position, bAudioProbe ? TEXT("audio-checkpoint") : bWalkRoute ? TEXT("full-walk") : TEXT("checkpoint-assisted"), IntroTicks, *GetNameSafe(Boss.Get()),
 				*Alice->GetActorLocation().ToCompactString());
 			if (bCheckpoints)
 			{
@@ -235,13 +235,52 @@ private:
 		return true;
 	}
 
+	bool StageAliceAtRune()
+	{
+		// Keep the player out of the approach path. The prop's authored inspection
+		// point is a navigation target, not necessarily a capsule-safe spawn.
+		const FVector Rune(3377., 24., 2535.);
+		auto* Nav = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World.Get());
+		if (!Nav || !Alice.IsValid()) return false;
+		const auto* Capsule = Alice->GetCapsuleComponent();
+		const FCollisionQueryParams Query(SCENE_QUERY_STAT(AudioProbeFloor), false, Alice.Get());
+		for (double Radius : {165., 210., 260.})
+		{
+			for (double Yaw : {45., 65., 25., 90., 5., 120., 145.})
+			{
+				FNavLocation Goal;
+				const FVector At = Rune + FRotator(0., Yaw, 0.).Vector() * Radius;
+				if (!Nav->ProjectPointToNavigation(At, Goal, FVector(60., 60., 110.))) continue;
+				FHitResult Floor;
+				if (!World->LineTraceSingleByChannel(Floor, Goal.Location + FVector(0.,0.,65.),
+					Goal.Location - FVector(0.,0.,100.), ECC_Pawn, Query) ||
+					!Alice->GetCharacterMovement()->IsWalkable(Floor)) continue;
+				const FVector Center = Floor.ImpactPoint + FVector(0.,0., Capsule->GetScaledCapsuleHalfHeight() + 3.);
+				if (FVector::Dist2D(Center, Rune) > 315. || FVector::Dist2D(Center, Player->GetActorLocation()) < 120. ||
+					World->OverlapBlockingTestByProfile(Center, FQuat::Identity, Capsule->GetCollisionProfileName(),
+						Capsule->GetCollisionShape(), Query)) continue;
+				if (!Alice->TeleportTo(Center, (Rune - Center).GetSafeNormal2D().Rotation(), false, true)) continue;
+				if (auto* AI = Alice->GetController()) AI->StopMovement();
+				Alice->GetCharacterMovement()->StopMovementImmediately();
+				Alice->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+				return true;
+			}
+		}
+		return false;
+	}
+
 	bool PlanWalk(const FVector& Destination, bool bApproachingTutorial)
 	{
 		UNavigationSystemV1* Navigation = FNavigationSystem::GetCurrent<UNavigationSystemV1>(World.Get());
 		if (!Navigation) { return false; }
 
 		TArray<FVector> Destinations;
-		if (bApproachingTutorial)
+		if (bApproachingTutorial && bAudioProbe)
+		{
+			// Audio coverage begins on the rune floor. The normal discovery test still walks all stairs.
+			Destinations.Add(DiscoveryStops[1]);
+		}
+		else if (bApproachingTutorial)
 		{
 			Destinations.Add(StairFoot);
 			Destinations.Append(FirstSwitchbackWalkPoints, UE_ARRAY_COUNT(FirstSwitchbackWalkPoints));
@@ -1621,6 +1660,12 @@ private:
 			}
 			UE_LOG(LogAesirWarden, Display, TEXT("MAIN_ROUTE_SMOKE_START: start=%s walked=%s"),
 				*InitialPawnPosition.ToCompactString(), *Player->GetActorLocation().ToCompactString());
+			if (bAudioProbe)
+			{
+				if (!SetCheckpoint(DiscoveryStops[0])) return Finish(TEXT("Cannot stream the rune checkpoint."));
+				Stage = EStage::TutorialStreaming;
+				return true;
+			}
 			if (bWalkRoute)
 			{
 				if (!ResolveActors() || !PlanWalk(TutorialFloor, true))
@@ -1679,6 +1724,15 @@ private:
 
 		case EStage::TutorialStreaming:
 			if (!StreamingSource->IsStreamingCompleted() || !ResolveActors()) { return true; }
+			if (bAudioProbe)
+			{
+				if (!StagePlayerOnFloor(DiscoveryStops[0], FRotator(0., -100., 0.)) || !PlanWalk(TutorialFloor, true))
+					return Finish(TEXT("Cannot start the audio route at the rune checkpoint."));
+				if (!StageAliceAtRune()) return Finish(TEXT("Cannot place Alice near the rune."));
+				DiscoveryStarted = World->GetTimeSeconds();
+				Stage = EStage::TutorialWalking;
+				return true;
+			}
 			if (!StagePlayerOnFloor(TutorialFloor, FRotator(0.0, 30.0, 0.0)))
 			{
 				return Finish(TEXT("The streamed tutorial floor does not support the real pawn."));
@@ -1951,7 +2005,8 @@ private:
 	double CampReady = -1.0;
 	double CampPressed = -1.0;
 	const bool bGuideProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuideProbe"));
-	const bool bDiscoverySmoke = bGuideProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	const bool bAudioProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirAudioProbe"));
+	const bool bDiscoverySmoke = bAudioProbe || bGuideProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
 	double GuideWaitAt = -1., GuideReadyAt = -1., GuidePressedAt = -1.;
 	bool bReleasedGuide = false, bGuideAccepted = false;
 	const bool bCheckDiscoveryInterruption = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoveryInterrupt"));
@@ -2063,6 +2118,7 @@ FAutoConsoleCommandWithWorld RunCommand(
 	TEXT("Verify Main tutorial and falling-only transfer. Add -AesirMainRouteWalk for the full walk, ")
 	TEXT("-AesirFollowWalk to check Alice through the tutorial entrance, ")
 	TEXT("-AesirCampProbe to check the optional campfire farewell, ")
+	TEXT("-AesirAudioProbe to check both discoveries from the rune checkpoint and walk through the bridge, ")
 	TEXT("-AesirDiscoverySmoke for both optional investigations and the full walk, ")
 	TEXT("-AesirCheckpointSmoke for checkpoint retries and optionally -AesirCheckpointFromBeginning to finish via restart."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)

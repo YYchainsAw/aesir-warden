@@ -1,6 +1,7 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved.
 
 #include "UI/AesirSettingsMenuWidget.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/Button.h"
@@ -300,6 +301,7 @@ void UAesirSettingsMenuWidget::RequestApply()
 {
 	UAesirGameUserSettings* Settings = UAesirGameUserSettings::Get();
 	if (!bSessionActive || !Settings || !HasPendingChanges() || bAwaitingVideo || bAwaitingDiscard) return;
+	UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIConfirm);
 	if (Pending.WindowMode != Baseline.WindowMode || Pending.Resolution != Baseline.Resolution)
 	{
 		// Apply only the display preview. Other pending changes remain unapplied
@@ -422,6 +424,7 @@ void UAesirSettingsMenuWidget::CloseSession()
 {
 	if (!bSessionActive) return;
 	bSessionActive = false;
+	UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIBack);
 	RemoveFromParent();
 	OnClosed.Broadcast();
 }
@@ -429,6 +432,7 @@ void UAesirSettingsMenuWidget::CloseSession()
 void UAesirSettingsMenuWidget::RestoreDefaults()
 {
 	if (!bSessionActive || bAwaitingDiscard || bAwaitingVideo) return;
+	UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIAdjust);
 	Pending = FAesirSettingsValues();
 	if (const UAesirGameUserSettings* Settings = UAesirGameUserSettings::Get())
 	{
@@ -444,7 +448,10 @@ void UAesirSettingsMenuWidget::RestoreDefaults()
 void UAesirSettingsMenuWidget::SetActiveCategory(int32 Category)
 {
 	if (bAwaitingVideo || bAwaitingDiscard) return;
-	ActiveCategory = FMath::Clamp(Category, 0, 3);
+	const int32 NewCategory = FMath::Clamp(Category, 0, 3);
+	if (NewCategory != ActiveCategory && bSessionActive)
+		UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIAdjust);
+	ActiveCategory = NewCategory;
 	if (SettingsPages) SettingsPages->SetActiveWidgetIndex(ActiveCategory);
 	for (int32 Index = 0; Index < TabLabels.Num(); ++Index)
 	{

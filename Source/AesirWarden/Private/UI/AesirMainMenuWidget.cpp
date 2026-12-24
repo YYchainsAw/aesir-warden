@@ -1,6 +1,7 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved. Third-party assets belong to their respective owners.
 
 #include "UI/AesirMainMenuWidget.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "UI/AesirSettingsMenuWidget.h"
 
 #include "AI/Boss/AesirBossAdaptationSubsystem.h"
@@ -390,6 +391,7 @@ void UAesirMainMenuWidget::FocusDefaultAction()
 
 void UAesirMainMenuWidget::ReturnToMainMenu()
 {
+	if (bShowingDetails) UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIBack);
 	if (ActiveSettingsMenu)
 	{
 		ActiveSettingsMenu->RequestClose();
@@ -440,6 +442,7 @@ void UAesirMainMenuWidget::HandleBossPresetClicked()
 	if (auto* Adaptation = UGameInstance::GetSubsystem<UAesirBossAdaptationSubsystem>(GetGameInstance()))
 	{
 		Adaptation->CyclePreset();
+		UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIAdjust);
 		RefreshBossPreset();
 	}
 }
@@ -480,12 +483,14 @@ void UAesirMainMenuWidget::HandleStartClicked()
 {
 	if (bStartEnabled && !bShowingDetails && !ActiveSettingsMenu)
 	{
+		UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIConfirm);
 		OnStartRequested.Broadcast();
 	}
 }
 
 void UAesirMainMenuWidget::HandleQuitClicked()
 {
+	UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIConfirm);
 	OnQuitRequested.Broadcast();
 }
 
@@ -498,6 +503,7 @@ void UAesirMainMenuWidget::HandleSettingsClicked()
 	if (!WidgetClass) WidgetClass = UAesirSettingsMenuWidget::StaticClass();
 	ActiveSettingsMenu = CreateWidget<UAesirSettingsMenuWidget>(GetOwningPlayer(), WidgetClass);
 	if (!ActiveSettingsMenu) return;
+	UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIConfirm);
 	ActiveSettingsMenu->OnClosed.AddUniqueDynamic(this, &ThisClass::HandleSettingsClosed);
 	SetVisibility(ESlateVisibility::Hidden);
 	ActiveSettingsMenu->AddToViewport(110);
@@ -516,6 +522,7 @@ void UAesirMainMenuWidget::HandleSettingsClosed()
 
 void UAesirMainMenuWidget::HandleCreditsClicked()
 {
+	UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIConfirm);
 	ShowDetails(LOCTEXT("CreditsTitle", "制作人员"),
 		LOCTEXT("CreditsComingSoon", "AESIR WARDEN\n制作名单待补充"));
 	OnCreditsRequested.Broadcast();

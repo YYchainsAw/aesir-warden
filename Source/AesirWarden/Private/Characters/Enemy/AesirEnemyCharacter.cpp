@@ -145,7 +145,11 @@ void AAesirEnemyCharacter::HandleGASHealthChanged(
 	if (bHealthDecreased && !bFatalChange && GetMesh())
 	{
 		if (auto* Anim = Cast<UAesirBossAnimInstance>(GetMesh()->GetAnimInstance()))
+		{
 			Anim->ReactToContact(false);
+			if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+				Audio->PlayCue(EAesirAudioCue::BossWound, GetActorLocation());
+		}
 	}
 
 	if (bFatalChange)
@@ -275,6 +279,7 @@ void AAesirEnemyCharacter::BeginPlay()
 
 void AAesirEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	GetWorldTimerManager().ClearTimer(SoloImpactTimer);
 	GetWorldTimerManager().ClearTimer(ExecutionFallTimer);
 	if (IsValid(CombatComponent))
 	{
@@ -592,7 +597,7 @@ void AAesirEnemyCharacter::UpdateKneelingSword(float Position)
 	{
 		bSwordLanded = true;
 		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-			Audio->PlayGuardContact(SwordLanding, false);
+			Audio->PlayCue(EAesirAudioCue::BladeDrop, SwordLanding);
 		UE_LOG(LogTemp, Display, TEXT("BOSS_SWORD_LANDED position=%.3f"), Position);
 	}
 }
@@ -608,6 +613,8 @@ bool AAesirEnemyCharacter::UpdateExecutionKneel(bool& bInLoop)
 	{
 		UpdateKneelingSword(Position);
 		if (Position + KINDA_SMALL_NUMBER < Montage->GetPlayLength()) return Anim->Montage_IsPlaying(Montage);
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayCue(EAesirAudioCue::FinisherKnee, GetActorLocation());
 		// Match the final pose directly to frame zero without returning to locomotion.
 		KneelMontage = Anim->PlaySlotAnimationAsDynamicMontage(KneelLoop, TEXT("DefaultSlot"), .06f, .12f, 1.f, 10000);
 		bKneelLooping = KneelMontage.IsValid();
@@ -624,6 +631,21 @@ bool AAesirEnemyCharacter::SyncExecutionReaction(float NormalizedPosition, float
 	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
 	auto* Fall = ExecutionFall.Get();
 	if (!Anim || !Fall || !Anim->Montage_IsActive(Fall)) return false;
+	// Follow the paired animation through hit stop and the final speed ramp.
+	if (NormalizedPosition > ExecutionSoundPosition)
+	{
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		{
+			const auto Crossed = [this, NormalizedPosition](float At)
+			{
+				return ExecutionSoundPosition < At && NormalizedPosition >= At;
+			};
+			if (Crossed(.81f)) Audio->PlayCue(EAesirAudioCue::FinisherFall, GetActorLocation());
+			else if (Crossed(.69f)) Audio->PlayCue(EAesirAudioCue::FinisherPull, GetActorLocation());
+			else if (Crossed(.21f)) Audio->PlayCue(EAesirAudioCue::FinisherLift, GetActorLocation());
+		}
+		ExecutionSoundPosition = NormalizedPosition;
+	}
 	const float Target = NormalizedPosition * Fall->GetPlayLength();
 	// Both slots tick normally. Correct drift only if a frame was skipped.
 	if (FMath::Abs(Anim->Montage_GetPosition(Fall) - Target) > .025f)
@@ -639,6 +661,13 @@ bool AAesirEnemyCharacter::BeginUnpairedFall(float Duration)
 	if (!ExecutionDeath) return false;
 	ExecutionFallTime = Duration;
 	PlayExecutionFall();
+	// Only the solo fallback needs a separate impact. The paired montage has its own contact.
+	GetWorldTimerManager().SetTimer(SoloImpactTimer, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		if (IsDead())
+			if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+				Audio->PlayCue(EAesirAudioCue::BossFall, GetActorLocation());
+	}), Duration * .76f, false);
 	return true;
 }
 
@@ -657,6 +686,7 @@ bool AAesirEnemyCharacter::BeginExecutionReaction(ACharacter* Player, int32 Vari
 	{
 		AlignForExecution(*Player, Variant);
 		ExecutionFallTime = PlayerDuration;
+		ExecutionSoundPosition = Variant == 1 ? 0.f : 1.f;
 		UE_LOG(LogTemp, Display, TEXT("BOSS_EXECUTION_BEGIN variant=%d recoil=0.000 death=%s hp=%.1f paired=1"),
 			Variant, *GetNameSafe(ExecutionDeath.Get()), GetGASHealth());
 		PlayExecutionFall();
@@ -762,6 +792,7 @@ void AAesirEnemyCharacter::PlayExecutionFall()
 
 void AAesirEnemyCharacter::FinishExecutionReaction()
 {
+	GetWorldTimerManager().ClearTimer(SoloImpactTimer);
 	GetWorldTimerManager().ClearTimer(ExecutionFallTimer);
 	if (auto* HeroAnim = ExecutionPlayerAnim.Get())
 	{

@@ -125,7 +125,9 @@ private:
 	bool bKneelSettled = false;
 	TWeakObjectPtr<UAnimMontage> ExecutionFall;
 	FTimerHandle ExecutionFallTimer;
+	FTimerHandle SoloImpactTimer;
 	float ExecutionFallTime = 0.f;
+	float ExecutionSoundPosition = 0.f;
 	TWeakObjectPtr<UAnimInstance> ExecutionPlayerAnim;
 	uint8 PreviousPlayerRootMode = 0;
 

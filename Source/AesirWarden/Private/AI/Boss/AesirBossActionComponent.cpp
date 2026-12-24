@@ -152,7 +152,7 @@ void UAesirBossActionComponent::PlayPhaseBrace()
 	if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
 		VFX->SpawnBossPhaseShift(Enemy);
 	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-		Audio->PlayGuardContact(Enemy->GetActorLocation(), true);
+		Audio->PlayCue(EAesirAudioCue::BossPhase, Enemy->GetActorLocation());
 	UE_LOG(LogAesirWarden, Display, TEXT("BOSS_PHASE_BRACE played=%d free=%d wait=%.3f resume=%.3f first_link=%.3f"),
 		bPlayed, bFree, Now - StartedAt, PhaseResumeAt, ComboReadyAt);
 }

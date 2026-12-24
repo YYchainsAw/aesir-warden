@@ -2,6 +2,7 @@
 
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "AesirWarden.h"
+#include "UI/AesirLoadingScreenSubsystem.h"
 #include "AI/Boss/AesirBossAIController.h"
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "AbilitySystemBlueprintLibrary.h"
@@ -545,6 +546,8 @@ bool AAesirCombatPrototypeGameMode::RequestReload(const FString& Options)
 	bTravelRequested = true;
 	TravelFailureHandle = GEngine->OnTravelFailure().AddUObject(this, &ThisClass::HandleMatchTravelFailure);
 	UGameplayStatics::SetGamePaused(this, false);
+	if (auto* Loading = UGameInstance::GetSubsystem<UAesirLoadingScreenSubsystem>(GetGameInstance()))
+		Loading->BeginReload();
 	UGameplayStatics::OpenLevel(this, FName(*Level), true, Options);
 	return true;
 }
@@ -554,6 +557,8 @@ void AAesirCombatPrototypeGameMode::HandleMatchTravelFailure(
 {
 	if (FailedWorld != GetWorld() || !bTravelRequested) return;
 	bTravelRequested = false;
+	if (auto* Loading = UGameInstance::GetSubsystem<UAesirLoadingScreenSubsystem>(GetGameInstance()))
+		Loading->ClearOverlay();
 	GEngine->OnTravelFailure().Remove(TravelFailureHandle);
 	TravelFailureHandle.Reset();
 	UE_LOG(LogAesirWarden, Warning, TEXT("Match reload failed (%d): %s"), static_cast<int32>(FailureType), *Error);

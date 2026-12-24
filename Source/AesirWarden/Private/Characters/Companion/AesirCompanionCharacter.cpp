@@ -8,6 +8,7 @@
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
 #include "AesirWarden.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "Misc/PackageName.h"
 #include "Combat/AesirHealthComponent.h"
 #include "Components/PrimitiveComponent.h"
@@ -373,6 +374,8 @@ void AAesirCompanionCharacter::HandleLegacyHealthChanged(float CurrentHealth, fl
 {
 	if (CurrentHealth > 0.0f && Delta < 0.0f)
 	{
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayCue(EAesirAudioCue::AliceWound, GetActorLocation());
 		PlayCosmeticAnimation(HitReactionMontage);
 	}
 
@@ -385,6 +388,8 @@ void AAesirCompanionCharacter::HandleLegacyHealthChanged(float CurrentHealth, fl
 void AAesirCompanionCharacter::HandleCompanionDeath(AController*, AActor*)
 {
 	StopExplorationGesture(0.0f);
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayCue(EAesirAudioCue::AliceFall, GetActorLocation());
 	CompanionAbilitySystem->AddLooseGameplayTag(AesirGameplayTags::State_Dead);
 	CompanionCombat->ResetCombatContext(TEXT("COMPANION_DEAD"));
 	CompanionAbilitySystem->CancelAllAbilities();
