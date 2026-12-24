@@ -4,6 +4,7 @@
 #include "Abilities/AesirAttributeSet.h"
 #include "Abilities/Companion/AesirCompanionAttributeSet.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
+#include "AI/Companion/AliceDialogue.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
@@ -165,6 +166,26 @@ void AAesirCompanionCharacter::LoadSparrowAnimations()
 	LoadMotion(TEXT("gesture.bow"), TEXT("Emote_Bow_M1"));
 	LoadMotion(TEXT("gesture.balance"), TEXT("Emote_BowBalance_T1"));
 	LoadMotion(TEXT("gesture.kick"), TEXT("Emote_Taunt_KickUpDust_M2"));
+	for (const auto& Body : AliceDialogue::Bodies)
+	{
+		for (const auto& Expression : AliceDialogue::Expressions)
+		{
+			const FString Package = AliceDialogue::Package(Body, Expression);
+			UAnimSequence* Clip = nullptr;
+			if (FPackageName::DoesPackageExist(Package))
+			{
+				const FString Path = Package + TEXT(".") + FPackageName::GetLongPackageAssetName(Package);
+				Clip = LoadObject<UAnimSequence>(nullptr, *Path);
+			}
+			if (!Clip || Clip->GetSkeleton() != MeshAsset->GetSkeleton())
+			{
+				// Partial checkouts can still play the existing gesture.
+				const auto* Fallback = ExplorationGestures.Find(Body.Gesture);
+				Clip = Fallback ? Fallback->Get() : nullptr;
+			}
+			if (Clip) ExplorationGestures.Emplace(AliceDialogue::Key(Body, Expression), TStrongObjectPtr<UAnimSequence>(Clip));
+		}
+	}
 }
 
 // Validation can query a shot many times. Only a confirmed hit advances its rotation.

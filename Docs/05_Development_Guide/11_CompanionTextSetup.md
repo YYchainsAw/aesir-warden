@@ -14,6 +14,32 @@
 
 这仅覆盖公共 scoped 基础设施在 #19 中需要的发现、绑定、epoch、取消和旧响应隔离。[#24](https://github.com/YYchainsAw/AesirWarden/issues/24) 的完整公共交付、遭遇控制，以及 [#20](https://github.com/YYchainsAw/AesirWarden/issues/20) 的战斗接入/回执仍需分别完成；离线队列、持久恢复等 [#21](https://github.com/YYchainsAw/AesirWarden/issues/21) 范围尚待接入。scoped SSE、ASR、VAD、TTS 和条件指令登记不在本轮。
 
+## Alice 的探索对话表情
+
+玩家发言时，UE 向 `/v1/scoped/agent/step` 发送请求头 `X-Aesir-Dialogue-Presentation: 1`。支持此请求头的服务在闲聊回复中返回 `action=none`、`directive=null` 和可选的 `presentation`，其中的 `reply_text` 必须与顶层文本相同。旧服务仍可只返回文本。跟随、等待等指令继续使用 `directive.presentation`。
+
+Alice 优先使用 `facial_expression_id`，无法识别时按 `emotion_id` 选择表情。身体动作从点头、用力点头、思考、移开视线中选择。收到挥手、抱臂或靠近的提示时，分别播放用力点头、思考或原地点头。移动和战斗仍由游戏逻辑控制。缺少组合资产时沿用普通动作。
+
+在本地恢复 Animations 工程的 `Content/ParagonSparrow`、Alice 的 ThirdParty 骨架和探索动作源素材，编译 AesirWardenEditor 后，按顺序在 UE 的 Execute Python Script 中运行以下脚本。
+
+1. `Scripts/Editor/setup_alice_sparrow.py` 导入并检查 4 段 Emote。
+2. `Scripts/Editor/setup_companion_exploration.py` 生成探索动作。
+3. `Scripts/Editor/setup_alice_dialogue.py` 从 `Emote_BowBalance_Rouge` 提取面部骨骼轨道，与 4 种身体动作组合，生成 32 个序列。脚本检查首尾回中、面部变化和身体姿态，成功时输出 `ALICE_DIALOGUE_ASSETS_PASS`。
+
+生成目录 `Content/Aesir/Animations/Companions/Alice/Sparrow/Dialogue` 已在 Sparrow 的烹饪范围内。Git 忽略本地素材与生成序列，打包前需在目标工作树生成。脚本保留已有资产，修改采样范围后请先备份并移出需要重新生成的序列。
+
+用 `Aesir.Companion.ScopedProtocol.AliceDialogue` 检查协议和映射，用 `Aesir.Companion.AliceDialogue.Playback` 核对聊天回调在 Alice 动画蓝图中实际播放的序列。下文的 HTTP 契约测试需使用支持该请求头的服务版本。
+
+### 主地图实测
+
+在开发版中使用单独的测试存档和支持表情回包的服务，设置 `AESIR_NPC_BASE_URL` 和 `AESIR_NPC_SAVE_ID`。将以下参数传给 UnrealEditor-Cmd。此测试会在游戏聊天框提交三条消息，服务接入真实模型时会产生 API 调用。
+
+```text
+/Game/Main -game -RenderOffscreen -ForceRes -ResX=1600 -ResY=900 -windowed -unattended -AesirLiveChatProbe -AesirFaceProbe "-LogCmds=LogAesirWarden Verbose" "-ExecCmds=DisableAllScreenMessages,Aesir.Bridge.Smoke"
+```
+
+每轮核对服务日志的情绪、手势和表情 ID，以及 UE 的 `Companion chat reply: source=llm` 和 `ALICE_FACE_REPLY`。后者记录实际播放的动画序列和面部骨骼相对发言前的最大局部位移，单位为厘米。只有三轮播放都出现面部变化、退出聊天后控制恢复，才会记录 `ALICE_FACE_SMOKE_PASS`。单凭该标记无法判断模型来源。画面保存在 `Saved/Screenshots/WindowsEditor/AliceFace*.png`，再次运行前可先移出要保留的画面。
+
 ## 配置与启动
 
 UE 从 `[Aesir.Companion]` 读取非秘密配置，随后由进程环境变量覆盖。可将本机非秘密值放在生成配置 `Saved/Config/WindowsEditor/Game.ini` 的同名节中；正式包对应 `Saved/Config/Windows/Game.ini`。默认配置见 [DefaultGame.ini](../../Config/DefaultGame.ini)。

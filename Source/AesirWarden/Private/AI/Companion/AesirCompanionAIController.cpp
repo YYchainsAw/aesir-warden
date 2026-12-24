@@ -1,4 +1,5 @@
 #include "AI/Companion/AesirCompanionAIController.h"
+#include "AI/Companion/AliceDialogue.h"
 
 #include "AI/Companion/TacticalOrderComponent.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
@@ -1162,8 +1163,10 @@ void AAesirCompanionAIController::HandleExplorationReply(const FCompanionChatRep
 	if (!Alice || Reply.GestureId == TEXT("idle") ||
 		Reply.CompanionId != Alice->GetCompanionId().ToString() || !IsExplorationAllowed() ||
 		(CombatLesson.IsValid() && CombatLesson->IsActive())) return;
-	FString Gesture = Reply.GestureId.IsEmpty() && !Reply.ReplyText.IsEmpty()
-		? TEXT("gesture.nod") : Reply.GestureId;
+	if (Reply.ReplyText.IsEmpty() && Reply.GestureId.IsEmpty()) return;
+	FString Gesture = Reply.CompanionId == TEXT("companion.alice")
+		? AliceDialogue::Resolve(Reply.EmotionId, Reply.FacialExpressionId, Reply.GestureId)
+		: (Reply.GestureId.IsEmpty() ? TEXT("gesture.nod") : Reply.GestureId);
 	if (Gesture == TEXT("gesture.nod"))
 	{
 		const double Bearing = RelativeBearing(*Alice, UGameplayStatics::GetPlayerPawn(this, 0));

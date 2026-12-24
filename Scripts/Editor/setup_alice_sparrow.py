@@ -36,4 +36,11 @@ for direction in ("Left", "Right", "Bwd"):
             or clip.get_editor_property("additive_anim_type") != unreal.AdditiveAnimationType.AAT_NONE
             or unreal.AnimationLibrary.get_animation_notify_events(clip)):
         raise RuntimeError(f"Invalid standalone Alice step animation for {direction}")
+for name in ("Bow_M1", "BowBalance_T1", "BowBalance_Rouge", "Taunt_KickUpDust_M2"):
+    clip = unreal.load_asset(root + "AS_Alice_Emote_" + name)
+    if (not isinstance(clip, unreal.AnimSequence) or clip.get_play_length() <= 0
+            or clip.get_editor_property("enable_root_motion")
+            or not clip.get_editor_property("force_root_lock")
+            or unreal.AnimationLibrary.get_animation_notify_events(clip)):
+        raise RuntimeError(f"Invalid Alice emote {name}")
 unreal.log("ALICE_SPARROW_ASSETS_PASS")

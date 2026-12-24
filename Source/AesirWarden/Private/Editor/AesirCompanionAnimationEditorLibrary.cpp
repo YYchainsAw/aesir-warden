@@ -3,6 +3,7 @@
 #include "AesirWarden.h"
 
 #if WITH_EDITOR
+#include "AI/Companion/AliceDialogue.h"
 #include "Algo/Find.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "AnimGraphNode_Root.h"
@@ -422,7 +423,8 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceSparrowAssets()
 		{TEXT("Primary_Fire_Med"), 11}, {TEXT("Primary_Fire_Fast"), 8}, {TEXT("Primary_Fire_Slow"), 13},
 		{TEXT("R_Ability_Slow_Fire"), 14}, {TEXT("R_Ability_Med_Fire"), 12},
 		{TEXT("Jog_Left"), 0}, {TEXT("Jog_Right"), 0}, {TEXT("Jog_Bwd"), 0},
-		{TEXT("Emote_Bow_M1"), 0}, {TEXT("Emote_BowBalance_T1"), 0}, {TEXT("Emote_Taunt_KickUpDust_M2"), 0}
+		{TEXT("Emote_Bow_M1"), 0}, {TEXT("Emote_BowBalance_T1"), 0}, {TEXT("Emote_Taunt_KickUpDust_M2"), 0},
+		{TEXT("Emote_BowBalance_Rouge"), 0}
 	};
 	for (const FSparrowClip& Spec : Clips)
 	{
@@ -452,6 +454,107 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceSparrowAssets()
 			return Fail(TEXT("Could not author Alice shot."));
 		if (!ValidateMontage(Montage, Clip, Skeleton, Hit, Draw) || (bCreate ? !Save(Montage) : Montage->GetOutermost()->IsDirty()))
 			return Fail(TEXT("Alice shot validation or save failed."));
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool UAesirCompanionAnimationEditorLibrary::CreateAliceDialogueAssets()
+{
+#if WITH_EDITOR
+	using namespace AesirCompanionAnimationEditor;
+	if (GEditor && GEditor->PlayWorld) return Fail(TEXT("Stop Play before baking Alice dialogue."));
+	USkeleton* Skeleton = Load<USkeleton>(SkeletonPath);
+	USkeletalMesh* Mesh = Load<USkeletalMesh>(MeshPath);
+	const UAnimSequence* Source = Load<UAnimSequence>(ObjectPath(
+		TEXT("/Game/Aesir/Animations/Companions/Alice/Sparrow/AS_Alice_Emote_BowBalance_Rouge")));
+	const IAnimationDataModel* Face = Source ? Source->GetDataModel() : nullptr;
+	if (!Skeleton || !Mesh || Mesh->GetSkeleton() != Skeleton || !Face || Source->GetSkeleton() != Skeleton ||
+		Face->GetPlayLength() < 9.6 || !Face->IsValidBoneTrackName(TEXT("C_brow_mid")) ||
+		!Face->IsValidBoneTrackName(TEXT("L_lip_corner")))
+		return Fail(TEXT("Expected the full Sparrow BowBalance_Rouge face tracks."));
+
+	// Seconds in the authored emote. Sample brows/lids separately from the
+	// smile so concern and focus do not inherit a grin. Never copy the stunt.
+	struct FSample { double EyesStart, EyesEnd, MouthStart, MouthEnd, Strength; };
+	const TMap<FString, FSample> Samples = {
+		{TEXT("Bright"),     {.75, 1.42, .75, 1.42, .92}},
+		{TEXT("Excited"),    {2.63, 3.55, 2.63, 3.55, 1.}},
+		{TEXT("Pleased"),    {1.08, 1.49, 1.10, 1.95, .65}},
+		{TEXT("Concerned"),  {2.70, 3.12, .00, .30, .84}},
+		{TEXT("Shy"),        {1.29, 1.96, 1.33, 1.96, .82}},
+		{TEXT("Teasing"),    {8.89, 9.49, 8.89, 9.49, .93}},
+		{TEXT("Serious"),    {8.95, 9.55, .00, .30, 1.}},
+		{TEXT("Thoughtful"), {.30, .82, .62, .81, .76}},
+	};
+	const FReferenceSkeleton& Ref = Mesh->GetRefSkeleton();
+	const int32 FaceRoot = Ref.FindBoneIndex(TEXT("faceAttach"));
+	if (FaceRoot == INDEX_NONE) return Fail(TEXT("Missing Sparrow face root."));
+	TArray<FName> Tracks;
+	for (int32 Index = 0; Index < Ref.GetRawBoneNum(); ++Index)
+		if (Ref.BoneIsChildOf(Index, FaceRoot) && Face->IsValidBoneTrackName(Ref.GetBoneName(Index)))
+			Tracks.Add(Ref.GetBoneName(Index));
+	if (!Tracks.Contains(TEXT("C_brow_mid")) || !Tracks.Contains(TEXT("L_lip_corner")))
+		return Fail(TEXT("The target mesh does not use the expected facial rig."));
+
+	for (const auto& Body : AliceDialogue::Bodies)
+	{
+		UAnimSequence* Base = Load<UAnimSequence>(ObjectPath(
+			FString(TEXT("/Game/Aesir/Animations/Companions/Alice/Exploration/AS_Alice_")) + Body.Clip));
+		if (!Base || Base->GetSkeleton() != Skeleton || !Base->GetDataModel() ||
+			Base->GetDataModel()->GetNumberOfFrames() < 2 || Base->HasRootMotion() || !Base->Notifies.IsEmpty())
+			return Fail(TEXT("Restore Alice's in-place exploration gestures first."));
+		for (const auto& Expression : AliceDialogue::Expressions)
+		{
+			const FSample* Sample = Samples.Find(Expression.Clip);
+			if (!Sample) return Fail(TEXT("Missing face sample range."));
+			const FString Package = AliceDialogue::Package(Body, Expression);
+			if (FPackageName::DoesPackageExist(Package))
+			{
+				const UAnimSequence* Existing = Load<UAnimSequence>(ObjectPath(Package));
+				if (!Existing || Existing->GetSkeleton() != Skeleton || Existing->HasRootMotion() ||
+					!Existing->Notifies.IsEmpty() || !FMath::IsNearlyEqual(Base->GetPlayLength(), Existing->GetPlayLength()))
+					return Fail(TEXT("Incompatible existing dialogue clip. Preserved."));
+				continue;
+			}
+			UAnimSequence* Clip = CopySparrowClip(Base, Package, Skeleton, Mesh);
+			IAnimationDataController& Control = Clip->GetController();
+			const IAnimationDataModel* Model = Base->GetDataModel();
+			{
+				IAnimationDataController::FScopedBracket Edit(Control, FText::FromString(Package), false);
+				for (const FName Bone : Tracks)
+				{
+					const FString Label = Bone.ToString();
+					const bool bUpper = Label.Contains(TEXT("brow")) || Label.Contains(TEXT("eye"));
+					const bool bHasTrack = Model->IsValidBoneTrackName(Bone);
+					TArray<FVector> Positions, Scales;
+					TArray<FQuat> Rotations;
+					for (int32 Frame = 0; Frame < Model->GetNumberOfKeys(); ++Frame)
+					{
+						const double T = double(Frame) / Model->GetNumberOfFrames();
+						const double Seconds = bUpper ? FMath::Lerp(Sample->EyesStart, Sample->EyesEnd, T)
+							: FMath::Lerp(Sample->MouthStart, Sample->MouthEnd, T);
+						const FTransform Pose = Face->EvaluateBoneTrackTransform(Bone,
+							Face->GetFrameRate().AsFrameTime(Seconds), EAnimInterpolationType::Linear);
+						FTransform Key = bHasTrack ? Model->GetBoneTrackTransform(Bone, FFrameNumber(Frame))
+							: Ref.GetRefBonePose()[Ref.FindBoneIndex(Bone)];
+						const double Weight = Sample->Strength * FMath::SmoothStep(0., .20, T) * FMath::SmoothStep(0., .23, 1. - T);
+						Key.BlendWith(Pose, Weight);
+						Positions.Add(Key.GetTranslation());
+						Rotations.Add(Key.GetRotation());
+						Scales.Add(Key.GetScale3D());
+					}
+					if ((!bHasTrack && !Control.AddBoneCurve(Bone, false)) ||
+						!Control.SetBoneTrackKeys(Bone, Positions, Rotations, Scales, false))
+						return Fail(TEXT("Failed to bake an Alice facial track."));
+				}
+			}
+			Clip->PostEditChange();
+			FAssetRegistryModule::AssetCreated(Clip);
+			if (!Save(Clip)) return Fail(TEXT("Could not save Alice dialogue clip."));
+		}
 	}
 	return true;
 #else

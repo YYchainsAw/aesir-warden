@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
+#include "AI/Companion/AliceDialogue.h"
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"
 #include "Misc/AutomationTest.h"
@@ -71,6 +72,57 @@ bool Validate(const TSharedPtr<FJsonObject>& Root, double Now = 100.5)
 	return CompanionScoped::ValidateAgentResponse(Root, Binding(), RequestId, SnapshotId,
 		100.0, Now, Reply, Directive, bHasDirective, Error);
 }
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAliceDialoguePresentationTest,
+	"Aesir.Companion.ScopedProtocol.AliceDialogue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAliceDialoguePresentationTest::RunTest(const FString& Parameters)
+{
+	using namespace CompanionScopedTests;
+	auto Root = AgentResponse();
+	auto Presentation = MakeShared<FJsonObject>();
+	Presentation->SetStringField(TEXT("reply_text"), TEXT("Thanks."));
+	Presentation->SetStringField(TEXT("emotion_id"), TEXT("emotion.pleased"));
+	Presentation->SetStringField(TEXT("facial_expression_id"), TEXT("face.shy"));
+	Presentation->SetStringField(TEXT("gesture_id"), TEXT("gesture.enthusiastic_nod"));
+	Presentation->SetBoolField(TEXT("interruptible"), false);
+	Presentation->SetField(TEXT("gaze_target_id"), MakeShared<FJsonValueNull>());
+	Root->SetObjectField(TEXT("presentation"), Presentation);
+	Root->SetStringField(TEXT("reply_text"), TEXT("Thanks."));
+	TestFalse(TEXT("Directive cannot carry a second presentation"), Validate(Root));
+	Root->SetStringField(TEXT("action"), TEXT("none"));
+	Root->SetField(TEXT("directive"), MakeShared<FJsonValueNull>());
+	Child(Root, TEXT("observability"))->SetStringField(TEXT("source"), TEXT("llm"));
+	FCompanionChatReply Reply;
+	FCompanionAgentDirective Directive;
+	bool bHasDirective = true;
+	FString Error;
+	TestTrue(TEXT("LLM non-directive reply"), CompanionScoped::ValidateAgentResponse(
+		Root, Binding(), RequestId, SnapshotId, 100., 100.5, Reply, Directive, bHasDirective, Error));
+	TestFalse(TEXT("No gameplay authority"), bHasDirective);
+	TestFalse(TEXT("Honor interruptible flag"), Reply.bInterruptible);
+	TestEqual(TEXT("Emotion survives"), Reply.EmotionId, FString(TEXT("emotion.pleased")));
+	TestEqual(TEXT("Explicit face and gesture take precedence"),
+		AliceDialogue::Resolve(Reply.EmotionId, Reply.FacialExpressionId, Reply.GestureId),
+		FString(TEXT("gesture.dialogue.Agree.Shy")));
+	for (const auto& Expression : AliceDialogue::Expressions)
+	{
+		const FString Expected = AliceDialogue::Key(Expression.DefaultBody, Expression);
+		TestEqual(Expression.Emotion, AliceDialogue::Resolve(Expression.Emotion, TEXT("face.unknown"),
+			TEXT("gesture.cheerful_idle")), Expected);
+		TestEqual(Expression.Face, AliceDialogue::Resolve(TEXT(""), Expression.Face, TEXT("")), Expected);
+	}
+	TestEqual(TEXT("Untrusted IDs cannot select local emotes or asset paths"),
+		AliceDialogue::Resolve(TEXT("unknown"), TEXT("/Game/Other"), TEXT("gesture.kick")), FString(TEXT("gesture.nod")));
+	TestEqual(TEXT("Step closer is an in-place cue"), AliceDialogue::Resolve(TEXT("emotion.shy"),
+		TEXT(""), TEXT("gesture.step_closer")), FString(TEXT("gesture.dialogue.Nod.Shy")));
+	Presentation->SetStringField(TEXT("reply_text"), TEXT("Different."));
+	TestFalse(TEXT("Divergent text rejected"), Validate(Root));
+	Presentation->SetStringField(TEXT("reply_text"), TEXT("Thanks."));
+	Presentation->RemoveField(TEXT("emotion_id"));
+	TestFalse(TEXT("Partial presentation rejected"), Validate(Root));
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionScopedContextControlTest,

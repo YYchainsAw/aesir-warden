@@ -282,6 +282,8 @@ private:
 		State->HttpRequest->SetURL(State->BaseUrl + Path);
 		State->HttpRequest->SetVerb(Verb);
 		State->HttpRequest->SetHeader(TEXT("Accept"), TEXT("application/json"));
+		if (State->Step == EContractStep::AliceChat)
+			State->HttpRequest->SetHeader(TEXT("X-Aesir-Dialogue-Presentation"), TEXT("1"));
 		State->HttpRequest->SetTimeout(static_cast<float>(HttpDeadlineSeconds));
 		if (Body.IsValid())
 		{
@@ -403,6 +405,17 @@ private:
 				if (bHasDirective || Reply.ReplyText.IsEmpty())
 				{
 					State->Fail(TEXT("Ordinary dialogue unexpectedly executed an action or returned no reply."));
+					return;
+				}
+				if (State->Step == EContractStep::AliceChat &&
+					(Reply.EmotionId.IsEmpty() || Reply.GestureId.IsEmpty() || Reply.FacialExpressionId.IsEmpty()))
+				{
+					State->Fail(TEXT("Alice's negotiated dialogue presentation was lost."));
+					return;
+				}
+				if (State->Step == EContractStep::BrunoWrongWake && Root->HasField(TEXT("presentation")))
+				{
+					State->Fail(TEXT("Unrequested dialogue presentation breaks legacy clients."));
 					return;
 				}
 			}
