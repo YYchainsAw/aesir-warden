@@ -33,6 +33,8 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/ConfigCacheIni.h"
 #include "UI/AesirCompanionChatWidget.h"
+#include "UI/AesirPauseMenuWidget.h"
+#include "Kismet/GameplayStatics.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "Services/Companion/CompanionCombatSubsystem.h"
 
@@ -100,7 +102,6 @@ void AAesirCombatPrototypePlayerController::BeginPlay()
 void AAesirCombatPrototypePlayerController::SetupInputComponent()
 {
 	Super::SetupInputComponent();
-
 	if (IsLocalPlayerController())
 	{
 		if (UEnhancedInputLocalPlayerSubsystem* Subsystem = 
@@ -144,6 +145,8 @@ void AAesirCombatPrototypePlayerController::SetupInputComponent()
 		}
 		if (InputComponent)
 		{
+			InputComponent->BindKey(EKeys::Escape, IE_Pressed, this, &ThisClass::OpenPauseMenu);
+			InputComponent->BindKey(EKeys::Gamepad_Special_Right, IE_Pressed, this, &ThisClass::OpenPauseMenu);
 			if (CompanionPoiseBurstKey != EKeys::E)
 				InputComponent->BindKey(EKeys::E, IE_Pressed, this,
 					&ThisClass::TalkToNearbyAlice).bConsumeInput = false;
@@ -161,7 +164,7 @@ void AAesirCombatPrototypePlayerController::SetupInputComponent()
 void AAesirCombatPrototypePlayerController::TalkToNearbyAlice()
 {
 	auto* Hero = Cast<AAesirPlayerCharacter>(GetCharacter());
-	if (!Hero || !CanOpenCompanionChat() || IsCompanionChatOpen() || IsMoveInputIgnored() ||
+	if (!Hero || !CanOpenGameplayOverlay() || IsCompanionChatOpen() || IsMoveInputIgnored() ||
 		!PlayerCameraManager || GetViewTarget() != Hero || !Hero->GetCharacterMovement()->IsMovingOnGround() ||
 		Hero->IsEvading() || IsLookInputIgnored() || (ChatFlowDirector.IsValid() &&
 		ChatFlowDirector->GetFlowState() != EAesirLevelFlowState::Exploration)) return;
@@ -298,6 +301,48 @@ bool AAesirCombatPrototypePlayerController::ShouldUseTouchControls() const
 	return SVirtualJoystick::ShouldDisplayTouchInterface() || bForceTouchControls;
 }
 
+void AAesirCombatPrototypePlayerController::OpenPauseMenu()
+{
+	if (PauseMenu || IsCompanionChatOpen() || !CanOpenGameplayOverlay() ||
+		IsMoveInputIgnored() || UGameplayStatics::IsGamePaused(this)) return;
+
+	auto* Page = CreateWidget<UAesirPauseMenuWidget>(this);
+	if (!Page || !UGameplayStatics::SetGamePaused(this, true)) return;
+	PauseMenu = Page;
+	SetIgnoreMoveInput(true);
+	SetIgnoreLookInput(true);
+	FlushPressedKeys();
+	Page->AddToViewport(300);
+	FInputModeUIOnly Mode;
+	Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+	Mode.SetWidgetToFocus(Page->TakeWidget());
+	SetInputMode(Mode);
+	SetShowMouseCursor(true);
+	Page->FocusResume();
+}
+
+void AAesirCombatPrototypePlayerController::ResumeGameplay()
+{
+	ClosePauseMenu(true);
+}
+
+void AAesirCombatPrototypePlayerController::ClosePauseMenu(bool bRestoreGameplay)
+{
+	if (!PauseMenu) return;
+	if (UGameplayStatics::IsGamePaused(this))
+		UGameplayStatics::SetGamePaused(this, false);
+	PauseMenu->RemoveFromParent();
+	PauseMenu = nullptr;
+	FlushPressedKeys();
+	SetIgnoreMoveInput(false);
+	SetIgnoreLookInput(false);
+	if (bRestoreGameplay)
+	{
+		SetInputMode(FInputModeGameOnly());
+		SetShowMouseCursor(false);
+	}
+}
+
 bool AAesirCombatPrototypePlayerController::IsCompanionChatOpen() const
 {
 	return IsValid(CompanionChatWidget) && CompanionChatWidget->IsVisible();
@@ -305,7 +350,7 @@ bool AAesirCombatPrototypePlayerController::IsCompanionChatOpen() const
 
 void AAesirCombatPrototypePlayerController::ToggleCompanionChat()
 {
-	if (!IsCompanionChatOpen() && !CanOpenCompanionChat())
+	if (!IsCompanionChatOpen() && !CanOpenGameplayOverlay())
 	{
 		return;
 	}
@@ -331,7 +376,7 @@ void AAesirCombatPrototypePlayerController::SetCompanionChatOpen(bool bOpen, boo
 {
 	if (bOpen && !IsValid(CompanionChatWidget))
 		return;
-	if (bOpen && !CanOpenCompanionChat())
+	if (bOpen && !CanOpenGameplayOverlay())
 		return;
 	const bool bWasOpen = IsCompanionChatOpen();
 
@@ -401,7 +446,7 @@ void AAesirCombatPrototypePlayerController::SetCompanionChatOpen(bool bOpen, boo
 	if (bWasOpen)
 	{
 		FlushPressedKeys();
-		if (bRestoreGameplay && CanOpenCompanionChat())
+		if (bRestoreGameplay && CanOpenGameplayOverlay())
 		{
 			SetInputMode(FInputModeGameOnly());
 			bShowMouseCursor = false;
@@ -415,9 +460,9 @@ void AAesirCombatPrototypePlayerController::CloseCompanionChat()
 	SetCompanionChatOpen(false);
 }
 
-bool AAesirCombatPrototypePlayerController::CanOpenCompanionChat() const
+bool AAesirCombatPrototypePlayerController::CanOpenGameplayOverlay() const
 {
-	if (!IsLocalPlayerController() || !IsValid(GetPawn()))
+	if (PauseMenu || !IsLocalPlayerController() || !IsValid(GetPawn()))
 	{
 		return false;
 	}
@@ -446,7 +491,8 @@ void AAesirCombatPrototypePlayerController::HandleFlowStateChanged(
 {
 	if (NewState != EAesirLevelFlowState::Exploration && NewState != EAesirLevelFlowState::BossCombat)
 	{
-		// The next phase owns routing and cursor state; closing chat must not overwrite them.
+		// The next phase owns input and cursor state.
+		ClosePauseMenu(false);
 		SetCompanionChatOpen(false, false);
 	}
 }
@@ -497,7 +543,7 @@ void AAesirCombatPrototypePlayerController::HandlePlayerDeath(AController*, AAct
 void AAesirCombatPrototypePlayerController::HandleConversationReset()
 {
 	// Session polling also discovers GAS death and a terminal match in maps without a phase transition.
-	if (!CanOpenCompanionChat())
+	if (!CanOpenGameplayOverlay())
 	{
 		SetCompanionChatOpen(false, false);
 	}
@@ -505,6 +551,7 @@ void AAesirCombatPrototypePlayerController::HandleConversationReset()
 
 void AAesirCombatPrototypePlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	ClosePauseMenu(false);
 	SetCompanionChatOpen(false, false);
 	if (CombatResultWidget)
 	{
@@ -546,6 +593,7 @@ bool AAesirCombatPrototypePlayerController::PresentCombatResult(EAesirMatchResul
 {
 	if (!IsLocalPlayerController() || Result == EAesirMatchResult::None) { return false; }
 	if (CombatResultWidget) { return CombatResultWidget->GetDisplayedResult() == Result; }
+	ClosePauseMenu(false);
 	SetCompanionChatOpen(false, false);
 	TArray<UUserWidget*> Existing;
 	UWidgetBlueprintLibrary::GetAllWidgetsOfClass(this, Existing, UAesirCombatResultWidget::StaticClass(), true);

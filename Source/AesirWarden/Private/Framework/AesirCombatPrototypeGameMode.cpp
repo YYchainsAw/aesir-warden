@@ -532,9 +532,15 @@ void AAesirCombatPrototypeGameMode::PresentMatchResult()
 	OnMatchFinished.Broadcast(MatchResult);
 }
 
+bool AAesirCombatPrototypeGameMode::CanLeaveFromPause() const
+{
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+	return PC && PC->IsPauseMenuOpen() && UGameplayStatics::IsGamePaused(this);
+}
+
 bool AAesirCombatPrototypeGameMode::RequestReload(const FString& Options)
 {
-	if (MatchResult == EAesirMatchResult::None || bTravelRequested) return false;
+	if (bTravelRequested || (MatchResult == EAesirMatchResult::None && (!Options.IsEmpty() || !CanLeaveFromPause()))) return false;
 	UWorld* World = GetWorld();
 	if (!World || !GEngine) return false;
 	const FString Level = UWorld::RemovePIEPrefix(World->GetOutermost()->GetName());
@@ -557,6 +563,9 @@ void AAesirCombatPrototypeGameMode::HandleMatchTravelFailure(
 {
 	if (FailedWorld != GetWorld() || !bTravelRequested) return;
 	bTravelRequested = false;
+	if (const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+		PC && PC->IsPauseMenuOpen())
+		UGameplayStatics::SetGamePaused(this, true);
 	if (auto* Loading = UGameInstance::GetSubsystem<UAesirLoadingScreenSubsystem>(GetGameInstance()))
 		Loading->ClearOverlay();
 	GEngine->OnTravelFailure().Remove(TravelFailureHandle);
@@ -583,7 +592,7 @@ bool AAesirCombatPrototypeGameMode::RequestRestartFromBeginning() { return Reque
 bool AAesirCombatPrototypeGameMode::RequestReturnToMenu() { return RequestReload(FString()); }
 bool AAesirCombatPrototypeGameMode::RequestQuitMatch()
 {
-	if (MatchResult == EAesirMatchResult::None || bTravelRequested) return false;
+	if (bTravelRequested || (MatchResult == EAesirMatchResult::None && !CanLeaveFromPause())) return false;
 	bTravelRequested = true;
 	UKismetSystemLibrary::QuitGame(this, UGameplayStatics::GetPlayerController(this, 0), EQuitPreference::Quit, false);
 	return true;

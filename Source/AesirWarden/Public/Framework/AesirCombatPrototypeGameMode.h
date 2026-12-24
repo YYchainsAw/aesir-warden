@@ -97,6 +97,7 @@ private:
 	void FadeVictory();
 	void FinishBossFall();
 	void PresentMatchResult();
+	bool CanLeaveFromPause() const;
 	bool RequestReload(const FString& Options);
 	FName RetryGate;
 	FName RetryTutorial;
