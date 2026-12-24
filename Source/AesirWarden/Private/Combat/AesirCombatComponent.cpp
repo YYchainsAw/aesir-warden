@@ -1515,13 +1515,13 @@ void UAesirCombatComponent::BeginAttackTelegraph(EAesirAttackType AttackType)
 		{
 			return Cast<UAnimNotify_PlaySound>(Event.Notify.Get()) != nullptr;
 		});
-		if (bArea || (AttackType == EAesirAttackType::Heavy && !bAuthoredWindup))
+		if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
 		{
-			if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
-			{
+			if (bArea || (AttackType == EAesirAttackType::Heavy && !bAuthoredWindup))
 				AttackWarningSound = Audio->PlayCue(bArea ? EAesirAudioCue::BossAreaTell : EAesirAudioCue::BossWarning,
 					GetOwner()->GetActorLocation());
-			}
+			else if (AttackType == EAesirAttackType::Heavy)
+				Audio->DuckCombatBed(.65f);
 		}
 		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
 			FX->StartBossWarning(GetOwner(), WeaponMesh, TraceStartSocketName, TraceEndSocketName,

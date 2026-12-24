@@ -80,6 +80,7 @@ public:
 	void SetEncounterPhase(EAesirLevelFlowState Phase);
 	UAudioComponent* PlayCue(EAesirAudioCue Cue, const FVector& Location);
 	void PlayFootstep(const FVector& Location, bool bWood);
+	void DuckCombatBed(float HoldSeconds);
 	void PlayPlayerSwing(const FVector& Location, bool bHeavy);
 	void PlayPlayerHit(const FVector& Location, bool bHeavy);
 	void PlayGuardContact(const FVector& Location, bool bBroken);
@@ -96,6 +97,7 @@ private:
 
 	void UpdateExplorationBed();
 	void SwitchBed(EBed Desired);
+	void RestoreCombatBed();
 	UAudioComponent* PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch = 1.0f);
 	USoundBase* FindSound(FName Name);
 	bool CanPlayInWorld() const;
@@ -117,6 +119,8 @@ private:
 
 	TOptional<FVector> CampAnchor;
 	FTimerHandle ExplorationBedTimer;
+	FTimerHandle CombatBedTimer;
+	double LastSwordHitAt = -1.;
 	EBed CurrentBed = EBed::Silent;
 	TMap<EAesirAudioCue, int32> NextVariant;
 	bool bHeardChasm = false;

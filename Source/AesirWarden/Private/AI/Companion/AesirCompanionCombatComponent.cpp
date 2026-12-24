@@ -803,7 +803,7 @@ bool UAesirCompanionCombatComponent::TryInterruptForRescue(AActor* Target)
 	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
 		Audio->PlayCue(EAesirAudioCue::AliceRescue, Target->GetActorLocation());
 	if (ExplosionImpactSound)
-		UGameplayStatics::PlaySoundAtLocation(this, ExplosionImpactSound, Target->GetActorLocation(), 0.75f);
+		UGameplayStatics::PlaySoundAtLocation(this, ExplosionImpactSound, Target->GetActorLocation(), 0.52f);
 	if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
 		Feedback->OnAliceSpeech.Broadcast(NSLOCTEXT("AliceSupport", "Rescue", "我拦住他了，快退！"), 1.8f);
 	UE_LOG(LogAesirWarden, Display, TEXT("ALICE_RESCUE: interrupted=%s recoil=1.15"), *GetNameSafe(Target));
@@ -1238,7 +1238,7 @@ void UAesirCompanionCombatComponent::PlayAttackWindupSound(const UAesirCompanion
 		Audio->PlayCue(EAesirAudioCue::AliceDraw, Owner->GetActorLocation());
 	if (USoundBase* Sound = bExplosion ? ExplosionWindupSound.Get() : BasicAttackWindupSound.Get(); IsValid(Sound))
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, Sound, Owner->GetActorLocation());
+		UGameplayStatics::PlaySoundAtLocation(this, Sound, Owner->GetActorLocation(), bExplosion ? .52f : .34f);
 	}
 }
 
@@ -1265,7 +1265,7 @@ void UAesirCompanionCombatComponent::PlayAttackImpactFeedback(
 	USoundBase* Sound = bExplosion ? ExplosionImpactSound.Get() : BasicAttackImpactSound.Get();
 	if (IsValid(Sound))
 	{
-		UGameplayStatics::PlaySoundAtLocation(this, Sound, Location);
+		UGameplayStatics::PlaySoundAtLocation(this, Sound, Location, bExplosion ? .66f : .47f);
 	}
 
 	if (UAesirCombatFeedbackSubsystem* Feedback = World->GetSubsystem<UAesirCombatFeedbackSubsystem>())

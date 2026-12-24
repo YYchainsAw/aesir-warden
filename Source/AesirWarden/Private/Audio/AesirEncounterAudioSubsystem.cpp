@@ -23,6 +23,20 @@ namespace
 {
 constexpr float BedFadeOutSeconds = 0.5f;
 constexpr float BedFadeInSeconds = 0.7f;
+constexpr float CombatBedGain = .29f;
+constexpr float SwordContactInterval = .045f;
+
+float CombatDuckTime(EAesirAudioCue Cue)
+{
+	switch (Cue)
+	{
+	case EAesirAudioCue::BossAreaTell: return 1.45f;
+	case EAesirAudioCue::BossWarning: return .65f;
+	case EAesirAudioCue::FinisherKnee: return 6.f;
+	case EAesirAudioCue::FinisherThrust: return 4.6f;
+	default: return 0.f;
+	}
+}
 constexpr float ExplorationPollSeconds = 0.25f;
 constexpr double CampExitRadius = 800.0;
 constexpr double CampReturnRadius = 725.0;
@@ -139,6 +153,7 @@ void UAesirEncounterAudioSubsystem::Deinitialize()
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(ExplorationBedTimer);
+		World->GetTimerManager().ClearTimer(CombatBedTimer);
 	}
 	if (AAesirCombatPrototypeGameMode* Mode = ObservedMode.Get())
 	{
@@ -221,6 +236,7 @@ void UAesirEncounterAudioSubsystem::UpdateExplorationBed()
 void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 {
 	if (CurrentBed == Desired) { return; }
+	GetWorld()->GetTimerManager().ClearTimer(CombatBedTimer);
 	CurrentBed = Desired;
 	if (IsValid(FadingBed)) { FadingBed->Stop(); }
 	FadingBed = ActiveBed;
@@ -241,7 +257,7 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 		break;
 	case EBed::Combat:
 		Name = TEXT("S_Encounter_Combat");
-		Gain = 0.32f;
+		Gain = CombatBedGain;
 		break;
 	default:
 		return;
@@ -256,6 +272,21 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 			UE_LOG(LogAesirWarden, Display, TEXT("Encounter audio bed: cue=%s"), *Name.ToString());
 		}
 	}
+}
+
+void UAesirEncounterAudioSubsystem::DuckCombatBed(float HoldSeconds)
+{
+	if (!CanPlayInWorld() || CurrentBed != EBed::Combat || !IsValid(ActiveBed)) return;
+	FTimerManager& Timers = GetWorld()->GetTimerManager();
+	if (Timers.GetTimerRemaining(CombatBedTimer) >= HoldSeconds) return;
+	ActiveBed->AdjustVolume(.08f, CombatBedGain * .5f);
+	Timers.SetTimer(CombatBedTimer, this, &ThisClass::RestoreCombatBed, HoldSeconds, false);
+}
+
+void UAesirEncounterAudioSubsystem::RestoreCombatBed()
+{
+	if (CurrentBed == EBed::Combat && IsValid(ActiveBed))
+		ActiveBed->AdjustVolume(.35f, CombatBedGain);
 }
 
 void UAesirEncounterAudioSubsystem::PlayUI(UWorld* World, EAesirAudioCue Cue)
@@ -289,7 +320,10 @@ UAudioComponent* UAesirEncounterAudioSubsystem::PlayCue(EAesirAudioCue Cue, cons
 	int32& Index = NextVariant.FindOrAdd(Cue);
 	const FName Name = Sound->Variants[Index];
 	Index = (Index + 1) % Sound->Variants.Num();
-	return PlaySpatialCue(Name, Location, Sound->Gain);
+	UAudioComponent* Component = PlaySpatialCue(Name, Location, Sound->Gain);
+	const float Hold = CombatDuckTime(Cue);
+	if (Component && Hold > 0.f) DuckCombatBed(Hold);
+	return Component;
 }
 
 void UAesirEncounterAudioSubsystem::PlayFootstep(const FVector& Location, bool bWood)
@@ -309,6 +343,11 @@ void UAesirEncounterAudioSubsystem::PlayPlayerSwing(const FVector& Location, boo
 
 void UAesirEncounterAudioSubsystem::PlayPlayerHit(const FVector& Location, bool bHeavy)
 {
+	// A single sweep can damage several guards on the same frame.
+	if (!CanPlayInWorld()) return;
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (Now - LastSwordHitAt < SwordContactInterval) return;
+	LastSwordHitAt = Now;
 	PlayCue(bHeavy ? EAesirAudioCue::HitHeavy : EAesirAudioCue::HitLight, Location);
 }
 
@@ -403,7 +442,7 @@ bool FAesirEncounterAudioTest::RunTest(const FString& Parameters)
 	{
 		const auto* Cue = EncounterSounds().Find(static_cast<EAesirAudioCue>(Index));
 		if (!TestNotNull(TEXT("Audio event mapped"), Cue)) continue;
-		TestTrue(TEXT("Event has playable variants"), Cue->Gain > 0.f && !Cue->Variants.IsEmpty());
+		TestTrue(TEXT("Event has playable variants"), Cue->Gain > 0.f && Cue->Gain <= 1.f && !Cue->Variants.IsEmpty());
 		for (FName Name : Cue->Variants)
 		{
 			const FString Path = AudioPath(Name);
