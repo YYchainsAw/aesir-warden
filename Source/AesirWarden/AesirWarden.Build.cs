@@ -40,6 +40,7 @@ public class AesirWarden : ModuleRules
 			"NavigationSystem",
 			"LevelSequence",
 			"MovieScene",
+			"MoviePlayer",
 			"HTTP",
 			"Json",
 			"JsonUtilities",
