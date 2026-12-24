@@ -95,6 +95,11 @@ const TMap<EAesirAudioCue, FEncounterSound>& EncounterSounds()
 		{ECue::CoinSpent, {TEXT("Exploration/S_Spend"), 0.27f}},
 		{ECue::BoardCreak, {TEXT("Exploration/S_Creak"), 0.19f}},
 		{ECue::Chasm, {TEXT("Exploration/S_Depth"), 0.30f}},
+		{ECue::UIFocus, {TEXT("Interface/S_Focus"), 0.16f}},
+		{ECue::UIConfirm, {TEXT("Interface/S_Confirm"), 0.32f}},
+		{ECue::UIBack, {TEXT("Interface/S_Back"), 0.23f}},
+		{ECue::UIAdjust, {TEXT("Interface/S_Adjust"), 0.18f}},
+		{ECue::UIReady, {TEXT("Interface/S_Ready"), 0.33f}},
 	};
 	return Cues;
 }
@@ -250,6 +255,27 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 			ActiveBed->FadeIn(BedFadeInSeconds, Gain);
 			UE_LOG(LogAesirWarden, Display, TEXT("Encounter audio bed: cue=%s"), *Name.ToString());
 		}
+	}
+}
+
+void UAesirEncounterAudioSubsystem::PlayUI(UWorld* World, EAesirAudioCue Cue)
+{
+	auto* Audio = World ? World->GetSubsystem<UAesirEncounterAudioSubsystem>() : nullptr;
+	if (!Audio || !Audio->CanPlayInWorld() || !World->AllowAudioPlayback()) return;
+	const FEncounterSound* Entry = EncounterSounds().Find(Cue);
+	if (!Entry || Entry->Variants.IsEmpty()) return;
+
+	// Slate navigation also runs while the simulation is paused. A focus change
+	// caused by opening a panel must not obscure the confirmation sound.
+	const double Now = FPlatformTime::Seconds();
+	if ((Cue == EAesirAudioCue::UIFocus || Cue == EAesirAudioCue::UIAdjust) && Now - Audio->LastUIAt < .085)
+		return;
+	const FName Name = Entry->Variants[0];
+	if (auto* Sound = Audio->FindSound(Name))
+	{
+		Audio->LastUIAt = Now;
+		UGameplayStatics::PlaySound2D(World, Sound, Entry->Gain);
+		UE_LOG(LogAesirWarden, Verbose, TEXT("Interface audio cue: cue=%s"), *Name.ToString());
 	}
 }
 

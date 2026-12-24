@@ -1,6 +1,7 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved.
 
 #include "UI/AesirCombatResultWidget.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "Brushes/SlateColorBrush.h"
@@ -387,7 +388,11 @@ void UAesirCombatResultWidget::FocusDefaultAction()
 
 void UAesirCombatResultWidget::HandleRetry()
 {
-	if (DisplayedResult == EAesirMatchResult::Defeat) { OnRetryRequested.Broadcast(); }
+	if (DisplayedResult == EAesirMatchResult::Defeat)
+	{
+		UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIConfirm);
+		OnRetryRequested.Broadcast();
+	}
 }
 
 void UAesirCombatResultWidget::HandleRestartFromBeginning()
@@ -397,6 +402,7 @@ void UAesirCombatResultWidget::HandleRestartFromBeginning()
 	if (auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 		Mode && (Mode->CanRetryBoss() || Mode->CanRetryTutorial() || Mode->CanRetryBridge()))
 	{
+		UAesirEncounterAudioSubsystem::PlayUI(World, EAesirAudioCue::UIConfirm);
 		Mode->RequestRestartFromBeginning();
 	}
 }
@@ -404,11 +410,17 @@ void UAesirCombatResultWidget::HandleRestartFromBeginning()
 void UAesirCombatResultWidget::HandleReturnToMenu()
 {
 	if (DisplayedResult != EAesirMatchResult::None && BTN_ReturnToMenu && BTN_ReturnToMenu->GetIsEnabled())
+	{
+		UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIBack);
 		OnReturnToMenuRequested.Broadcast();
+	}
 }
 
 void UAesirCombatResultWidget::HandleQuit()
 {
 	if (DisplayedResult != EAesirMatchResult::None && BTN_Quit && BTN_Quit->GetIsEnabled())
+	{
+		UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIConfirm);
 		OnQuitRequested.Broadcast();
+	}
 }

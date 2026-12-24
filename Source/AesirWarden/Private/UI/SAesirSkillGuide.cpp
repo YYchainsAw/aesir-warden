@@ -1,6 +1,7 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved.
 
 #include "UI/SAesirSkillGuide.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 
 #include "EnhancedActionKeyMapping.h"
 #include "EnhancedPlayerInput.h"
@@ -21,7 +22,11 @@ void SAesirSkillGuide::Update(APlayerController* PC, const AAesirCombatTutorial*
 {
 	const EFocus Current = Lesson ? Lesson->GetGuideFocus() : EFocus::None;
 	const float Before = Presentation.Progress;
-	Presentation.Update(Delta, PC != nullptr, Current != EFocus::None, PC && PC->WasInputKeyJustPressed(EKeys::P));
+	const bool bToggle = PC && PC->WasInputKeyJustPressed(EKeys::P);
+	Presentation.Update(Delta, PC != nullptr, Current != EFocus::None, bToggle);
+	if (bToggle)
+		UAesirEncounterAudioSubsystem::PlayUI(PC->GetWorld(),
+			Presentation.IsOpen() ? EAesirAudioCue::UIConfirm : EAesirAudioCue::UIBack);
 	const bool bTransition = Before != Presentation.Progress;
 	if (bTransition) Invalidate(EInvalidateWidgetReason::Paint);
 	if (!PC || !Presentation.IsOpen()) return;

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved.
 
 #include "Framework/Flow/AesirCombatTutorial.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 
 #include "AbilitySystemComponent.h"
 #include "AIController.h"
@@ -739,6 +740,7 @@ void AAesirCombatTutorial::FinishLesson(bool bSkipped)
 	}
 	UnbindLesson();
 
+	if (!bSkipped) UAesirEncounterAudioSubsystem::PlayUI(GetWorld(), EAesirAudioCue::UIReady);
 	UE_LOG(LogAesirWarden, Display, TEXT("COMBAT_TUTORIAL_COMPLETED: defense=%s outcome=%s"),
 		bPracticedDefense ? TEXT("success") : TEXT("skipped"), bSkipped ? TEXT("skipped") : TEXT("defeated"));
 	Challenge = EChallenge::Off;

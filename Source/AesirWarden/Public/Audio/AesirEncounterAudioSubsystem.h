@@ -61,6 +61,11 @@ enum class EAesirAudioCue : uint8
 	CoinSpent,
 	BoardCreak,
 	Chasm,
+	UIFocus,
+	UIConfirm,
+	UIBack,
+	UIAdjust,
+	UIReady,
 	Count
 };
 
@@ -71,6 +76,7 @@ class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
 	GENERATED_BODY()
 
 public:
+	static void PlayUI(UWorld* World, EAesirAudioCue Cue);
 	void SetEncounterPhase(EAesirLevelFlowState Phase);
 	UAudioComponent* PlayCue(EAesirAudioCue Cue, const FVector& Location);
 	void PlayFootstep(const FVector& Location, bool bWood);
@@ -114,6 +120,7 @@ private:
 	EBed CurrentBed = EBed::Silent;
 	TMap<EAesirAudioCue, int32> NextVariant;
 	bool bHeardChasm = false;
+	double LastUIAt = -1.;
 	double NextCreakAt = 0.;
 	double LastPerfectGuardAt = -1.0;
 	double LastPoiseBreakAt = -1.0;
