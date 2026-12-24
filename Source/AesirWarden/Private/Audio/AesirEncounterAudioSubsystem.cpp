@@ -21,6 +21,11 @@
 
 namespace
 {
+const FName ShoreLoop(TEXT("Atmosphere/S_Shore"));
+const FName RuinsLoop(TEXT("Atmosphere/S_Ruins"));
+const FName BridgeLoop(TEXT("Atmosphere/S_Bridge"));
+const FName VaultLoop(TEXT("Atmosphere/S_Vault"));
+constexpr float LandscapeFadeSeconds = 1.25f;
 constexpr float BedFadeOutSeconds = 0.5f;
 constexpr float BedFadeInSeconds = 0.7f;
 constexpr float CombatBedGain = .29f;
@@ -161,10 +166,12 @@ void UAesirEncounterAudioSubsystem::Deinitialize()
 	}
 	MatchFinishedHandle.Reset();
 	ObservedMode.Reset();
-	for (UAudioComponent* Component : {ActiveBed.Get(), FadingBed.Get(), ResultCue.Get()})
+	for (UAudioComponent* Component : {ActiveBed.Get(), FadingBed.Get(), ResultCue.Get(), Atmosphere.Get(), OutgoingAtmosphere.Get()})
 	{
 		if (IsValid(Component)) { Component->Stop(); }
 	}
+	Atmosphere = nullptr;
+	OutgoingAtmosphere = nullptr;
 	ActiveBed = nullptr;
 	FadingBed = nullptr;
 	ResultCue = nullptr;
@@ -227,10 +234,37 @@ void UAesirEncounterAudioSubsystem::UpdateExplorationBed()
 		bHeardChasm = true;
 		PlayCue(EAesirAudioCue::Chasm, PlayerLocation - FVector(0., 0., 320.));
 	}
-	if (!CampAnchor.IsSet()) { CampAnchor = PlayerLocation; }
+	// A retry can begin on the bridge instead of the beach.
+	if (!CampAnchor.IsSet() && PlayerLocation.X < 0.) { CampAnchor = PlayerLocation; }
 	const double CampRadius = CurrentBed == EBed::Approach ? CampReturnRadius : CampExitRadius;
-	const bool bAtCamp = FVector::DistSquared2D(PlayerLocation, CampAnchor.GetValue()) <= FMath::Square(CampRadius);
+	const bool bAtCamp = CampAnchor.IsSet() && FVector::DistSquared2D(PlayerLocation, CampAnchor.GetValue()) <= FMath::Square(CampRadius);
 	SwitchBed(bAtCamp ? EBed::Campfire : EBed::Approach);
+	if (!bAtCamp)
+	{
+		const bool bOnBridge = AesirEncounter::InBridgeArea(PlayerLocation);
+		SetAtmosphere(bOnBridge ? BridgeLoop : RuinsLoop, bOnBridge ? .15f : .29f);
+	}
+}
+
+void UAesirEncounterAudioSubsystem::SetAtmosphere(FName Name, float Gain)
+{
+	if (Name == AtmosphereName) return;
+	if (IsValid(OutgoingAtmosphere)) OutgoingAtmosphere->Stop();
+	OutgoingAtmosphere = Atmosphere;
+	Atmosphere = nullptr;
+	if (IsValid(OutgoingAtmosphere))
+		OutgoingAtmosphere->FadeOut(Name.IsNone() ? .45f : LandscapeFadeSeconds, 0.f);
+	AtmosphereName = Name;
+	if (Name.IsNone() || !GetWorld()->AllowAudioPlayback()) return;
+	if (auto* Wave = FindSound(Name))
+	{
+		Atmosphere = UGameplayStatics::CreateSound2D(this, Wave);
+		if (IsValid(Atmosphere))
+		{
+			Atmosphere->FadeIn(LandscapeFadeSeconds, Gain);
+			UE_LOG(LogAesirWarden, Display, TEXT("Atmosphere loop: %s"), *Name.ToString());
+		}
+	}
 }
 
 void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
@@ -248,6 +282,7 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 	switch (Desired)
 	{
 	case EBed::Campfire:
+		SetAtmosphere(ShoreLoop, .15f);
 		Name = TEXT("S_Encounter_Campfire");
 		Gain = 0.46f;
 		break;
@@ -256,10 +291,12 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 		Gain = 0.35f;
 		break;
 	case EBed::Combat:
+		SetAtmosphere(VaultLoop, .10f);
 		Name = TEXT("S_Encounter_Combat");
 		Gain = CombatBedGain;
 		break;
 	default:
+		SetAtmosphere(NAME_None, 0.f);
 		return;
 	}
 
@@ -437,6 +474,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirEncounterAudioTest, "Aesir.Audio.Encounte
 
 bool FAesirEncounterAudioTest::RunTest(const FString& Parameters)
 {
+	for (FName Name : {ShoreLoop, RuinsLoop, BridgeLoop, VaultLoop})
+	{
+		const FString Path = AudioPath(Name);
+		const auto* Wave = LoadObject<USoundWave>(nullptr, *Path);
+		if (TestNotNull(*Path, Wave)) TestTrue(*Path, Wave->IsLooping() && Wave->NumChannels == 1);
+	}
 	TSet<FName> Seen;
 	for (int32 Index = 0; Index < static_cast<int32>(EAesirAudioCue::Count); ++Index)
 	{

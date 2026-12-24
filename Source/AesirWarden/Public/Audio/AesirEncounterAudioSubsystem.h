@@ -96,6 +96,7 @@ private:
 	enum class EBed : uint8 { Silent, Campfire, Approach, Combat };
 
 	void UpdateExplorationBed();
+	void SetAtmosphere(FName Name, float Gain);
 	void SwitchBed(EBed Desired);
 	void RestoreCombatBed();
 	UAudioComponent* PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch = 1.0f);
@@ -117,6 +118,11 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UAudioComponent> ResultCue;
 
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> Atmosphere;
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> OutgoingAtmosphere;
+	FName AtmosphereName;
 	TOptional<FVector> CampAnchor;
 	FTimerHandle ExplorationBedTimer;
 	FTimerHandle CombatBedTimer;
