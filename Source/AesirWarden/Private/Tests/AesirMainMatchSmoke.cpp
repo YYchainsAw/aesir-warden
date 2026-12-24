@@ -884,7 +884,7 @@ private:
 			return Finish(TEXT("Expected exactly one result page in the viewport."));
 		}
 		if (!Controller->IsMoveInputIgnored() || !Controller->IsLookInputIgnored() ||
-			!Controller->bShowMouseCursor || Controller->IsCompanionChatOpen())
+			(Expected == EAesirMatchResult::Victory && !Controller->bShowMouseCursor) || Controller->IsCompanionChatOpen())
 		{
 			return Finish(TEXT("Results must lock gameplay input, close chat and show the UI cursor."));
 		}
@@ -898,6 +898,38 @@ private:
 			return Finish(TEXT("The result page is missing a control or its action group."));
 		}
 		const bool bVictoryPage = Expected == EAesirMatchResult::Victory;
+		if (!bVictoryPage)
+		{
+			const bool bBlack = Widget->HasReachedBlackout();
+			if (!bBlack && (Label->GetRenderOpacity() > 0.f || Retry->GetRenderOpacity() > 0.f))
+				return Finish(TEXT("Defeat was visible before blackout."));
+			if (!Widget->IsDefeatReady())
+			{
+				if (Controller->bShowMouseCursor || Retry->GetIsEnabled() || Return->GetIsEnabled() || Quit->GetIsEnabled())
+					return Finish(TEXT("Invisible defeat actions can receive input."));
+				if (FParse::Param(FCommandLine::Get(), TEXT("AesirDefeatFrames")))
+				{
+					if (!bBlack && !bCapturedShot)
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("DeathCamera"), true, false);
+						bCapturedShot = true;
+					}
+					else if (bBlack && !bCapturedBlack)
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("DeathBlack"), true, false);
+						bCapturedBlack = true;
+					}
+					else if (bBlack && Label->GetRenderOpacity() > .3f && !bCapturedTitle)
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("DeathTitle"), true, false);
+						bCapturedTitle = true;
+					}
+				}
+				return true;
+			}
+			if (!bBlack || !Controller->bShowMouseCursor || Retry->GetRenderOpacity() < 1.f)
+				return Finish(TEXT("Expected a visible and interactive defeat page after blackout."));
+		}
 		if (bVictoryPage)
 		{
 			const UWidget* Logo = Widget->GetWidgetFromName(TEXT("VictoryLogo"));
@@ -910,7 +942,7 @@ private:
 				return true;
 		}
 		else if (!Retry->IsVisible() || !Retry->GetIsEnabled() || !Label->IsVisible() ||
-			!Label->GetText().EqualTo(NSLOCTEXT("AesirResult", "Defeat", "DEFEAT")))
+			!Label->GetText().EqualTo(NSLOCTEXT("AesirResult", "LostInValhalla", "迷失于英灵殿")))
 		{
 			return Finish(TEXT("Defeat must show the title and the retry action."));
 		}
@@ -1177,6 +1209,9 @@ private:
 	bool bProbeCounter = false;
 	bool bProbeReturnCounter = false;
 	bool bProbeHalfHealth = false;
+	bool bCapturedShot = false;
+	bool bCapturedBlack = false;
+	bool bCapturedTitle = false;
 	double FocusedAt = -1.0;
 	double LowHealthAt = -1.0;
 	double CounterReadyAt = -1.0;

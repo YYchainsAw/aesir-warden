@@ -685,6 +685,7 @@ private:
 		{
 			return Finish(TEXT("Defeat did not present the expected checkpoint result."));
 		}
+		if (!Widget->IsDefeatReady()) return true;
 		const auto* Telemetry = GetTelemetry();
 		if (!Telemetry || Telemetry->IsEpisodeActive() || (!bLesson &&
 			(Telemetry->GetEpisodeSummary().EpisodeId != CurrentEpisode ||

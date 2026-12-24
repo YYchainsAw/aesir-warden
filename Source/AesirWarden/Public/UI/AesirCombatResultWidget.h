@@ -7,6 +7,7 @@
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "AesirCombatResultWidget.generated.h"
 
+class SAesirCampfireMenu;
 class UButton;
 class USizeBox;
 class UTextBlock;
@@ -25,6 +26,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Match")
 	EAesirMatchResult GetDisplayedResult() const { return DisplayedResult; }
+
+	bool HasReachedBlackout() const { return BlackoutAt >= 0.f; }
+	bool IsDefeatReady() const { return bDefeatReady; }
 
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Match")
 	void FocusDefaultAction();
@@ -61,6 +65,11 @@ private:
 	TWeakObjectPtr<UButton> BTN_RestartFromBeginning;
 	TWeakObjectPtr<UButton> LastFocusedAction;
 	TWeakObjectPtr<USizeBox> VictoryLogo;
+	TWeakPtr<SAesirCampfireMenu> DefeatMenu;
+	float DefeatElapsed = 0.f;
+	float BlackoutAt = -1.f;
+	bool bDefeatReady = false;
+	void AdvanceDefeat(float DeltaSeconds);
 	float VictoryElapsed = 0.f;
 	void ShowVictory();
 	void AdvanceVictory(float DeltaSeconds);

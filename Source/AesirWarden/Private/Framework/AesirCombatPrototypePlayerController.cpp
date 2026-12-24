@@ -631,7 +631,7 @@ bool AAesirCombatPrototypePlayerController::PresentCombatResult(EAesirMatchResul
 	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
 	SetInputMode(InputMode);
 	FlushPressedKeys();
-	SetShowMouseCursor(true);
+	SetShowMouseCursor(Result != EAesirMatchResult::Defeat);
 	CombatResultWidget->FocusDefaultAction();
 	UE_LOG(LogAesirWarden, Display, TEXT("Match result UI: %s widget=%s"), *UEnum::GetValueAsString(Result), *CombatResultWidget->GetPathName());
 	return true;

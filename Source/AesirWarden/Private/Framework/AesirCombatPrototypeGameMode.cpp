@@ -12,6 +12,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "AIController.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Camera/CameraActor.h"
+#include "Components/TimelineComponent.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/Font.h"
 #include "Widgets/Layout/SBorder.h"
@@ -526,7 +528,22 @@ void AAesirCombatPrototypeGameMode::PresentMatchResult()
 {
 	UE_LOG(LogAesirWarden, Display, TEXT("Match ended once: result=%s boss=%s frame=%llu"),
 		*UEnum::GetValueAsString(MatchResult), *GetNameSafe(MatchBoss.Get()), GFrameCounter);
-	OnCombatEnded(MatchResult); // Blueprint owns the camera and time dilation. Only the controller creates the result page.
+	OnCombatEnded(MatchResult);
+	if (MatchResult == EAesirMatchResult::Defeat)
+	{
+		// The camera Blueprint drives both the shot and FadeAlpha from one unscaled timeline.
+		// Keep its end callback (pause and restore dilation) in sync with the faster fade.
+		for (TActorIterator<ACameraActor> It(GetWorld()); It; ++It)
+		{
+			if (It->GetClass()->GetFName() != TEXT("BP_AesirDeathCamera_C")) continue;
+			if (auto* Track = It->FindComponentByClass<UTimelineComponent>())
+			{
+				Track->SetPlayRate(2.f);
+				UE_LOG(LogAesirWarden, Display, TEXT("Death camera: timeline=%.2fs rate=%.1f"),
+					Track->GetTimelineLength(), Track->GetPlayRate());
+			}
+		}
+	}
 	if (auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0)))
 		PC->PresentCombatResult(MatchResult);
 	OnMatchFinished.Broadcast(MatchResult);

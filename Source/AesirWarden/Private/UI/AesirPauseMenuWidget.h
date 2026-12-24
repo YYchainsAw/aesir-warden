@@ -21,7 +21,6 @@ protected:
 	virtual void NativeDestruct() override;
 	virtual FReply NativeOnPreviewKeyDown(const FGeometry& Geometry, const FKeyEvent& Key) override;
 	virtual FReply NativeOnMouseButtonDown(const FGeometry& Geometry, const FPointerEvent& Event) override;
-	virtual void NativeTick(const FGeometry& Geometry, float DeltaSeconds) override;
 
 private:
 	UFUNCTION() void Resume();
@@ -34,6 +33,4 @@ private:
 	TObjectPtr<UAesirSettingsMenuWidget> SettingsPage;
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UButton>> Actions;
-	TWeakObjectPtr<UButton> Selected;
-	TWeakObjectPtr<UButton> LastHover;
 };
