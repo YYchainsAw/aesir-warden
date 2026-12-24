@@ -66,6 +66,14 @@ enum class EAesirAudioCue : uint8
 	UIBack,
 	UIAdjust,
 	UIReady,
+	GuardWound,
+	AliceWound,
+	BossWound,
+	GuardFall,
+	GuardAsh,
+	AliceFall,
+	PlayerFall,
+	BossFall,
 	Count
 };
 

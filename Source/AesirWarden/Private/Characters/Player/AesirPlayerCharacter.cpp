@@ -2232,6 +2232,9 @@ void AAesirPlayerCharacter::HandleAttackStateChanged(bool bIsAttacking)
 
 void AAesirPlayerCharacter::HandlePlayerDeath(AController* InstigatedBy, AActor* DamageCauser)
 {
+	if (IsLocallyControlled())
+		if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+			Audio->PlayCue(EAesirAudioCue::PlayerFall, GetActorLocation());
 	CancelBladeWindup();
 	StopActiveHitReactMontage(0.05f);
 	ClearBufferedPlayerAction();

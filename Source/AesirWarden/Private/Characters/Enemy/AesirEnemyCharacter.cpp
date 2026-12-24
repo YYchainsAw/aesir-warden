@@ -145,7 +145,11 @@ void AAesirEnemyCharacter::HandleGASHealthChanged(
 	if (bHealthDecreased && !bFatalChange && GetMesh())
 	{
 		if (auto* Anim = Cast<UAesirBossAnimInstance>(GetMesh()->GetAnimInstance()))
+		{
 			Anim->ReactToContact(false);
+			if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+				Audio->PlayCue(EAesirAudioCue::BossWound, GetActorLocation());
+		}
 	}
 
 	if (bFatalChange)
@@ -275,6 +279,7 @@ void AAesirEnemyCharacter::BeginPlay()
 
 void AAesirEnemyCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	GetWorldTimerManager().ClearTimer(SoloImpactTimer);
 	GetWorldTimerManager().ClearTimer(ExecutionFallTimer);
 	if (IsValid(CombatComponent))
 	{
@@ -656,6 +661,13 @@ bool AAesirEnemyCharacter::BeginUnpairedFall(float Duration)
 	if (!ExecutionDeath) return false;
 	ExecutionFallTime = Duration;
 	PlayExecutionFall();
+	// Only the solo fallback needs a separate impact. The paired montage has its own contact.
+	GetWorldTimerManager().SetTimer(SoloImpactTimer, FTimerDelegate::CreateWeakLambda(this, [this]()
+	{
+		if (IsDead())
+			if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+				Audio->PlayCue(EAesirAudioCue::BossFall, GetActorLocation());
+	}), Duration * .76f, false);
 	return true;
 }
 
@@ -780,6 +792,7 @@ void AAesirEnemyCharacter::PlayExecutionFall()
 
 void AAesirEnemyCharacter::FinishExecutionReaction()
 {
+	GetWorldTimerManager().ClearTimer(SoloImpactTimer);
 	GetWorldTimerManager().ClearTimer(ExecutionFallTimer);
 	if (auto* HeroAnim = ExecutionPlayerAnim.Get())
 	{

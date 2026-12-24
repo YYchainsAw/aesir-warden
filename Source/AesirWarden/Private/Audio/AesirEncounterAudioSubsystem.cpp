@@ -119,6 +119,14 @@ const TMap<EAesirAudioCue, FEncounterSound>& EncounterSounds()
 		{ECue::UIBack, {TEXT("Interface/S_Back"), 0.23f}},
 		{ECue::UIAdjust, {TEXT("Interface/S_Adjust"), 0.18f}},
 		{ECue::UIReady, {TEXT("Interface/S_Ready"), 0.33f}},
+		{ECue::GuardWound, {TEXT("Reactions/S_GuardWound"), .22f, 2}},
+		{ECue::AliceWound, {TEXT("Reactions/S_AliceWound"), .30f, 2}},
+		{ECue::BossWound, {TEXT("Reactions/S_BossWound"), .23f, 2}},
+		{ECue::GuardFall, {TEXT("Reactions/S_GuardFall"), .40f}},
+		{ECue::GuardAsh, {TEXT("Reactions/S_GuardAsh"), .22f}},
+		{ECue::AliceFall, {TEXT("Reactions/S_AliceFall"), .49f}},
+		{ECue::PlayerFall, {TEXT("Reactions/S_PlayerFall"), .57f}},
+		{ECue::BossFall, {TEXT("Reactions/S_BossFall"), .55f}},
 	};
 	return Cues;
 }
