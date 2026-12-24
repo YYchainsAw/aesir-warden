@@ -6,6 +6,7 @@
 #include "AesirLoadingScreenSubsystem.generated.h"
 
 class UFont;
+class UStaticMesh;
 class UGameViewportClient;
 struct FWorldContext;
 
@@ -28,6 +29,10 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UFont> MenuFont;
+
+	// Retain only reusable assets during a same-map restart, never actors or the outgoing world.
+	UPROPERTY(Transient)
+	TSet<TObjectPtr<UStaticMesh>> ReloadMeshes;
 
 	TWeakObjectPtr<UGameViewportClient> Viewport;
 	TSharedPtr<SWidget> Overlay;

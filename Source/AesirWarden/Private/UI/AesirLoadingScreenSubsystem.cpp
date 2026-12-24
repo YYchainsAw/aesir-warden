@@ -3,7 +3,10 @@
 #include "UI/AesirLoadingScreenSubsystem.h"
 #include "AesirWarden.h"
 #include "Engine/Engine.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/Font.h"
+#include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Fonts/FontMeasure.h"
@@ -142,6 +145,26 @@ void UAesirLoadingScreenSubsystem::BeginReload()
 void UAesirLoadingScreenSubsystem::BeforeMap(const FWorldContext& Context, const FString& Name)
 {
 	if (Context.OwningGameInstance != GetGameInstance() || !FSlateApplication::IsInitialized()) return;
+	// OpenLevel collects the old world before it loads the same map again. Keep its
+	// standalone meshes alive just across that collection so their render and collision
+	// data can be reused. Level-owned and runtime meshes must go away with the world.
+	UWorld* World = Context.World();
+	if (bLoading && World && UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) == Name)
+	{
+		for (TActorIterator<AActor> It(World); It; ++It)
+		{
+			It->ForEachComponent<UStaticMeshComponent>(false, [this](UStaticMeshComponent* Component)
+			{
+				UStaticMesh* Mesh = Component->GetStaticMesh();
+				if (IsValid(Mesh) && Mesh->IsAsset() && Mesh->GetOuter()->IsA<UPackage>() &&
+					!Mesh->HasAnyFlags(RF_Transient) && !Mesh->GetOutermost()->HasAnyPackageFlags(PKG_ContainsMap))
+				{
+					ReloadMeshes.Add(Mesh);
+				}
+			});
+		}
+		UE_LOG(LogAesirWarden, Verbose, TEXT("LOADING_SCREEN retained meshes=%d"), ReloadMeshes.Num());
+	}
 	// PIE keeps the viewport overlay. Standalone uses the threaded movie player during blocking work.
 	if (!IsMoviePlayerEnabled()) return;
 	IGameMoviePlayer* Player = GetMoviePlayer();
@@ -172,6 +195,7 @@ void UAesirLoadingScreenSubsystem::AfterMap(UWorld* Loaded)
 void UAesirLoadingScreenSubsystem::ClearOverlay()
 {
 	if (Viewport.IsValid() && Overlay) Viewport->RemoveViewportWidgetContent(Overlay.ToSharedRef());
+	ReloadMeshes.Empty();
 	Viewport.Reset();
 	Overlay.Reset();
 	bLoading = false;
