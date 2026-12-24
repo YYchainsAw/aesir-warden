@@ -943,11 +943,11 @@ private:
 
 		// Let Slate consume the focus request after the result page is attached.
 		if (!(bVictoryPage ? Return : Retry)->HasUserFocus(Controller)) { return true; }
-		// Optional extra hold for manual captures of the final layout.
+		// Keep checking the single page and focus through the delayed death-camera callback.
 		if (Stage == EStage::Result && FParse::Param(FCommandLine::Get(), TEXT("AesirResultCapture")))
 		{
 			if (FocusedAt < 0.0) FocusedAt = FPlatformTime::Seconds();
-			if (FPlatformTime::Seconds() - FocusedAt < 0.8) return true;
+			if (FPlatformTime::Seconds() - FocusedAt < (bVictoryPage ? 0.8 : 6.0)) return true;
 		}
 		if (Stage == EStage::Result)
 		{

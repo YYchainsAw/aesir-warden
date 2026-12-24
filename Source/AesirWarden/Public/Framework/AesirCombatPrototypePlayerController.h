@@ -34,7 +34,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "UI|Companion Chat")
 	void CloseCompanionChat();
 
-	/** Reuse the Blueprint-created result page, or create its native fallback. */
+	/** Own the single result page and its input bindings. */
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Match")
 	bool PresentCombatResult(EAesirMatchResult Result);
 

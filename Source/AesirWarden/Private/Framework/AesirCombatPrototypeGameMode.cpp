@@ -526,7 +526,7 @@ void AAesirCombatPrototypeGameMode::PresentMatchResult()
 {
 	UE_LOG(LogAesirWarden, Display, TEXT("Match ended once: result=%s boss=%s frame=%llu"),
 		*UEnum::GetValueAsString(MatchResult), *GetNameSafe(MatchBoss.Get()), GFrameCounter);
-	OnCombatEnded(MatchResult); // Existing Blueprint presentation remains the authored owner.
+	OnCombatEnded(MatchResult); // Blueprint owns the camera and time dilation. Only the controller creates the result page.
 	if (auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0)))
 		PC->PresentCombatResult(MatchResult);
 	OnMatchFinished.Broadcast(MatchResult);
