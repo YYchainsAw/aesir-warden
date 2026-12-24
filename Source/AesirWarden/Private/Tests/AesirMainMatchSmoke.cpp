@@ -883,10 +883,9 @@ private:
 		{
 			return Finish(TEXT("Expected exactly one result page in the viewport."));
 		}
-		if (!Controller->IsMoveInputIgnored() || !Controller->IsLookInputIgnored() ||
-			(Expected == EAesirMatchResult::Victory && !Controller->bShowMouseCursor) || Controller->IsCompanionChatOpen())
+		if (!Controller->IsMoveInputIgnored() || !Controller->IsLookInputIgnored() || Controller->IsCompanionChatOpen())
 		{
-			return Finish(TEXT("Results must lock gameplay input, close chat and show the UI cursor."));
+			return Finish(TEXT("Results must lock gameplay input and close chat."));
 		}
 		const UButton* Retry = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_Restart")));
 		const UButton* Return = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_ReturnToMenu")));
@@ -938,8 +937,16 @@ private:
 				Label->IsVisible() || Retry->IsVisible() || Retry->GetIsEnabled() || (Restart && Restart->IsVisible()) ||
 				Widget->GetWidgetFromName(TEXT("BTN_AliceReply")) || Widget->GetWidgetFromName(TEXT("TXT_AliceVictory")))
 				return Finish(TEXT("Victory must show the game logo and only the menu and quit actions."));
-			if (Logo->GetRenderOpacity() < .999f || Return->GetRenderOpacity() < .999f || Quit->GetRenderOpacity() < .999f)
+			if (Logo->GetRenderOpacity() < 1.f || Return->GetRenderOpacity() < 1.f || Quit->GetRenderOpacity() < 1.f)
+			{
+				if (Return->GetIsEnabled() || Quit->GetIsEnabled() || Controller->bShowMouseCursor)
+					return Finish(TEXT("Victory must finish fading in before accepting input."));
 				return true;
+			}
+			const auto* MenuLabel = Cast<UTextBlock>(Return->GetContent());
+			if (!Controller->bShowMouseCursor || !MenuLabel ||
+				!MenuLabel->GetText().EqualTo(NSLOCTEXT("AesirResult", "BackToMain", "返回主菜单")))
+				return Finish(TEXT("Victory must show the cursor and the standard return action."));
 		}
 		else if (!Retry->IsVisible() || !Retry->GetIsEnabled() || !Label->IsVisible() ||
 			!Label->GetText().EqualTo(NSLOCTEXT("AesirResult", "LostInValhalla", "迷失于英灵殿")))

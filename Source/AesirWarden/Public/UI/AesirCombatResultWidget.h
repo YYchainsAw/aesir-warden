@@ -63,7 +63,6 @@ protected:
 private:
 	// Owned by the runtime widget tree. Keep the serialized Blueprint layout unchanged.
 	TWeakObjectPtr<UButton> BTN_RestartFromBeginning;
-	TWeakObjectPtr<UButton> LastFocusedAction;
 	TWeakObjectPtr<USizeBox> VictoryLogo;
 	TWeakPtr<SAesirCampfireMenu> DefeatMenu;
 	float DefeatElapsed = 0.f;
@@ -73,7 +72,6 @@ private:
 	float VictoryElapsed = 0.f;
 	void ShowVictory();
 	void AdvanceVictory(float DeltaSeconds);
-	void StyleActions(UButton* FocusedButton);
 	void RefreshResult();
 	UFUNCTION()
 	void HandleRetry();

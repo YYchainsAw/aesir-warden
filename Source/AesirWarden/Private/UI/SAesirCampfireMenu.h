@@ -24,19 +24,25 @@ public:
 		SLATE_DEFAULT_SLOT(FArguments, Content)
 	SLATE_END_ARGS()
 
-	enum class ELayout { Main, Pause, Defeat };
+	enum class ELayout { Main, Pause, Defeat, Victory };
+
+	static constexpr float LogoHeight = 243.f;
+	static constexpr float LogoGap = 84.f;
+	static constexpr float ActionHeight = 86.f;
 
 	// Use the same type, target size and selection treatment as the campfire.
-	static void StyleCentered(UVerticalBox* List, UTextBlock* Heading, int32 ActionCount)
+	static void StyleCentered(UVerticalBox* List, UWidget* Heading, int32 ActionCount)
 	{
 		if (!List || !Heading) return;
+		auto* TitleText = Cast<UTextBlock>(Heading);
+		const float HeaderHeight = TitleText ? 168.f : LogoHeight + LogoGap;
 		if (auto* Panel = Cast<UCanvasPanelSlot>(List->Slot))
 		{
 			Panel->SetAutoSize(false);
 			Panel->SetAnchors(FAnchors(.5f));
 			Panel->SetAlignment(FVector2D(.5f));
-			Panel->SetPosition(FVector2D(0, -16));
-			Panel->SetSize(FVector2D(640, 168 + 86 * ActionCount));
+			Panel->SetPosition(FVector2D(0, TitleText ? -16.f : 0.f));
+			Panel->SetSize(FVector2D(640, HeaderHeight + ActionHeight * ActionCount));
 		}
 		UFont* Font = LoadObject<UFont>(nullptr, TEXT("/Game/Aesir/UI/Fonts/F_MenuSerif.F_MenuSerif"), nullptr, LOAD_NoWarn);
 		auto StyleLabel = [Font](UTextBlock* Text, bool bTitle)
@@ -52,12 +58,12 @@ public:
 			Text->SetShadowColorAndOpacity(FLinearColor(0,0,0,.78f));
 			Text->SetVisibility(ESlateVisibility::HitTestInvisible);
 		};
-		StyleLabel(Heading, true);
+		StyleLabel(TitleText, true);
 		if (auto* Row = Cast<UVerticalBoxSlot>(Heading->Slot))
 		{
 			Row->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
-			Row->SetHorizontalAlignment(HAlign_Fill);
-			Row->SetPadding(FMargin(0, 18, 0, 68));
+			Row->SetHorizontalAlignment(TitleText ? HAlign_Fill : HAlign_Center);
+			Row->SetPadding(TitleText ? FMargin(0, 18, 0, 68) : FMargin(0, 0, 0, LogoGap));
 		}
 		for (UWidget* Child : List->GetAllChildren())
 		{
@@ -97,7 +103,10 @@ public:
 				]
 			];
 			SetVisibility(EVisibility::SelfHitTestInvisible);
-			Title = Cast<UTextBlock>(Tree->FindWidget(Layout == ELayout::Pause ? TEXT("Txt_PauseTitle") : TEXT("TXT_Result")));
+			const TCHAR* Header = Layout == ELayout::Pause ? TEXT("Txt_PauseTitle") :
+				Layout == ELayout::Victory ? TEXT("VictoryLogo") : TEXT("TXT_Result");
+			Title = Tree->FindWidget(Header);
+			if (Layout == ELayout::Victory) Blackout = 1.f;
 			if (Title.IsValid())
 				if (auto* List = Cast<UVerticalBox>(Title->GetParent()))
 					for (UWidget* Child : List->GetAllChildren())
@@ -188,7 +197,7 @@ public:
 		const FVector2f Size(G.GetLocalSize());
 		const bool bCentered = Layout != ELayout::Main;
 		const float PageAlpha = Style.GetColorAndOpacityTint().A;
-		if (Layout == ELayout::Defeat && Blackout > 0.f)
+		if (Blackout > 0.f)
 			FSlateDrawElement::MakeBox(Out, Layer++, G.ToPaintGeometry(), FCoreStyle::Get().GetBrush("WhiteBrush"),
 				ESlateDrawEffect::None, FLinearColor(0,0,0,Blackout * PageAlpha));
 		const float Opacity = Title.IsValid() ? PageAlpha * Title->GetRenderOpacity() : PageAlpha;
@@ -258,7 +267,9 @@ public:
 			int32 Count = 0;
 			for (const FRow& Row : Rows)
 				if (Row.Button.IsValid() && Row.Button->IsVisible()) ++Count;
-			const FVector2f Divider = Hub + V * (27.f - Count * 43.f);
+			// Halfway between the logo or title and the first menu action.
+			const float Offset = Layout == ELayout::Victory ? LogoHeight * .5f : 27.f;
+			const FVector2f Divider = Hub + V * (Offset - Count * ActionHeight * .5f);
 			Diamond(Divider, 9, 9, .94f);
 			for (float Side : {-1.f,1.f})
 			{
@@ -327,7 +338,7 @@ private:
 	};
 	ELayout Layout = ELayout::Main;
 	float Blackout = 0.f;
-	TWeakObjectPtr<UTextBlock> Title;
+	TWeakObjectPtr<UWidget> Title;
 	TArray<FRow> Rows;
 	TWeakObjectPtr<UButton> Preset, LastHover, LastSelection;
 	TWeakObjectPtr<UWidget> Details;
