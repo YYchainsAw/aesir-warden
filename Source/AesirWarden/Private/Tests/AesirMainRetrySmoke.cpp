@@ -661,7 +661,7 @@ private:
 		const bool bBossWon = Result == EAesirMatchResult::Defeat;
 		auto* Button = Widget ? Cast<UButton>(Widget->GetWidgetFromName(bBossWon
 			? TEXT("BTN_Restart") : TEXT("BTN_ReturnToMenu"))) : nullptr;
-		if (!bBossWon && Button && Button->GetRenderOpacity() < .999f) return true;
+		if (Button && Button->GetRenderOpacity() < 1.f) return true;
 		if (!Telemetry || Telemetry->IsEpisodeActive() || ResultEvents != 1 || EventResult != Result ||
 			Director->GetFlowState() != EAesirLevelFlowState::Results ||
 			!Widget || Widget->GetDisplayedResult() != Result || !Widget->IsInViewport() ||
@@ -700,6 +700,7 @@ private:
 		auto* Widget = Controller->GetCombatResultWidget();
 		auto* Button = Widget ? Cast<UButton>(Widget->GetWidgetFromName(Round < 2
 			? TEXT("BTN_Restart") : TEXT("BTN_ReturnToMenu"))) : nullptr;
+		if (Widget && !Widget->IsDefeatReady()) return true;
 		if (Mode->GetMatchResult() != EAesirMatchResult::Defeat || ResultEvents != 1 ||
 			EventResult != EAesirMatchResult::Defeat || Director->GetFlowState() != EAesirLevelFlowState::Results ||
 			!Widget || Widget->GetDisplayedResult() != EAesirMatchResult::Defeat || !Widget->IsInViewport() ||

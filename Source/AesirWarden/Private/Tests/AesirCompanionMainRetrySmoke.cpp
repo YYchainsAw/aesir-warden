@@ -390,7 +390,7 @@ private:
 		}
 		const bool bRetry = Round < 2;
 		auto* Button = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_ReturnToMenu")));
-		if (Button && Button->GetRenderOpacity() < .999f) return true;
+		if (Button && Button->GetRenderOpacity() < 1.f) return true;
 		if (!Button || !Button->GetIsEnabled() || !Button->IsVisible())
 		{
 			return Finish(TEXT("The Victory screen did not expose its travel action."));

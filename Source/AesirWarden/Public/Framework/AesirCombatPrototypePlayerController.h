@@ -17,6 +17,7 @@ class AAesirLevelFlowDirector;
 class UAesirHealthComponent;
 class IInputProcessor;
 class UAesirCombatResultWidget;
+class UAesirPauseMenuWidget;
 
 /**
  *  Basic PlayerController class for a third person game
@@ -29,12 +30,14 @@ class AAesirCombatPrototypePlayerController : public APlayerController
 
 public:
 	bool IsCompanionChatOpen() const;
+	bool IsPauseMenuOpen() const { return PauseMenu != nullptr; }
+	void ResumeGameplay();
 	const FKey& GetCompanionPoiseBurstKey() const { return CompanionPoiseBurstKey; }
 
 	UFUNCTION(BlueprintCallable, Category = "UI|Companion Chat")
 	void CloseCompanionChat();
 
-	/** Reuse the Blueprint-created result page, or create its native fallback. */
+	/** Own the single result page and its input bindings. */
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Match")
 	bool PresentCombatResult(EAesirMatchResult Result);
 
@@ -97,7 +100,12 @@ private:
 	void InspectCompanionDiscovery();
 
 	void SetCompanionChatOpen(bool bOpen, bool bRestoreGameplay = true);
-	bool CanOpenCompanionChat() const;
+	bool CanOpenGameplayOverlay() const;
+	void OpenPauseMenu();
+	void ClosePauseMenu(bool bRestoreGameplay);
+
+	UPROPERTY(Transient)
+	TObjectPtr<UAesirPauseMenuWidget> PauseMenu;
 	void UnbindPawnHealth();
 
 	UFUNCTION()

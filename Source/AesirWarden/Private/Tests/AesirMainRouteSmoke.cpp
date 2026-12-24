@@ -685,6 +685,7 @@ private:
 		{
 			return Finish(TEXT("Defeat did not present the expected checkpoint result."));
 		}
+		if (!Widget->IsDefeatReady()) return true;
 		const auto* Telemetry = GetTelemetry();
 		if (!Telemetry || Telemetry->IsEpisodeActive() || (!bLesson &&
 			(Telemetry->GetEpisodeSummary().EpisodeId != CurrentEpisode ||
@@ -696,7 +697,13 @@ private:
 		if (Episodes.Num() <= 1)
 		{
 			if (ResultReadyAt == 0.0) { ResultReadyAt = Now; }
-			if (Now - ResultReadyAt < 0.4) { return true; }
+			// The death camera may finish several seconds after checkpoint actions first appear.
+			TArray<UUserWidget*> Pages;
+			UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World.Get(), Pages, UAesirCombatResultWidget::StaticClass(), true);
+			if (Pages.Num() != 1 || Pages[0] != Widget)
+				return Finish(TEXT("Checkpoint defeat must keep exactly one result page."));
+			const bool bHoldForDeathCamera = !bLesson && FParse::Param(FCommandLine::Get(), TEXT("AesirResultCapture"));
+			if (Now - ResultReadyAt < (bHoldForDeathCamera ? 6.0 : 0.4)) { return true; }
 			if (ScreenshotAt == 0.0)
 			{
 				FScreenshotRequest::RequestScreenshot(bLesson ? TEXT("LessonResult") : TEXT("BossResult"), true, false);

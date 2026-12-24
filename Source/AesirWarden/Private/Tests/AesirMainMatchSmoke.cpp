@@ -883,10 +883,9 @@ private:
 		{
 			return Finish(TEXT("Expected exactly one result page in the viewport."));
 		}
-		if (!Controller->IsMoveInputIgnored() || !Controller->IsLookInputIgnored() ||
-			!Controller->bShowMouseCursor || Controller->IsCompanionChatOpen())
+		if (!Controller->IsMoveInputIgnored() || !Controller->IsLookInputIgnored() || Controller->IsCompanionChatOpen())
 		{
-			return Finish(TEXT("Results must lock gameplay input, close chat and show the UI cursor."));
+			return Finish(TEXT("Results must lock gameplay input and close chat."));
 		}
 		const UButton* Retry = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_Restart")));
 		const UButton* Return = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_ReturnToMenu")));
@@ -898,6 +897,38 @@ private:
 			return Finish(TEXT("The result page is missing a control or its action group."));
 		}
 		const bool bVictoryPage = Expected == EAesirMatchResult::Victory;
+		if (!bVictoryPage)
+		{
+			const bool bBlack = Widget->HasReachedBlackout();
+			if (!bBlack && (Label->GetRenderOpacity() > 0.f || Retry->GetRenderOpacity() > 0.f))
+				return Finish(TEXT("Defeat was visible before blackout."));
+			if (!Widget->IsDefeatReady())
+			{
+				if (Controller->bShowMouseCursor || Retry->GetIsEnabled() || Return->GetIsEnabled() || Quit->GetIsEnabled())
+					return Finish(TEXT("Invisible defeat actions can receive input."));
+				if (FParse::Param(FCommandLine::Get(), TEXT("AesirDefeatFrames")))
+				{
+					if (!bBlack && !bCapturedShot)
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("DeathCamera"), true, false);
+						bCapturedShot = true;
+					}
+					else if (bBlack && !bCapturedBlack)
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("DeathBlack"), true, false);
+						bCapturedBlack = true;
+					}
+					else if (bBlack && Label->GetRenderOpacity() > .3f && !bCapturedTitle)
+					{
+						FScreenshotRequest::RequestScreenshot(TEXT("DeathTitle"), true, false);
+						bCapturedTitle = true;
+					}
+				}
+				return true;
+			}
+			if (!bBlack || !Controller->bShowMouseCursor || Retry->GetRenderOpacity() < 1.f)
+				return Finish(TEXT("Expected a visible and interactive defeat page after blackout."));
+		}
 		if (bVictoryPage)
 		{
 			const UWidget* Logo = Widget->GetWidgetFromName(TEXT("VictoryLogo"));
@@ -906,11 +937,19 @@ private:
 				Label->IsVisible() || Retry->IsVisible() || Retry->GetIsEnabled() || (Restart && Restart->IsVisible()) ||
 				Widget->GetWidgetFromName(TEXT("BTN_AliceReply")) || Widget->GetWidgetFromName(TEXT("TXT_AliceVictory")))
 				return Finish(TEXT("Victory must show the game logo and only the menu and quit actions."));
-			if (Logo->GetRenderOpacity() < .999f || Return->GetRenderOpacity() < .999f || Quit->GetRenderOpacity() < .999f)
+			if (Logo->GetRenderOpacity() < 1.f || Return->GetRenderOpacity() < 1.f || Quit->GetRenderOpacity() < 1.f)
+			{
+				if (Return->GetIsEnabled() || Quit->GetIsEnabled() || Controller->bShowMouseCursor)
+					return Finish(TEXT("Victory must finish fading in before accepting input."));
 				return true;
+			}
+			const auto* MenuLabel = Cast<UTextBlock>(Return->GetContent());
+			if (!Controller->bShowMouseCursor || !MenuLabel ||
+				!MenuLabel->GetText().EqualTo(NSLOCTEXT("AesirResult", "BackToMain", "返回主菜单")))
+				return Finish(TEXT("Victory must show the cursor and the standard return action."));
 		}
 		else if (!Retry->IsVisible() || !Retry->GetIsEnabled() || !Label->IsVisible() ||
-			!Label->GetText().EqualTo(NSLOCTEXT("AesirResult", "Defeat", "DEFEAT")))
+			!Label->GetText().EqualTo(NSLOCTEXT("AesirResult", "LostInValhalla", "迷失于英灵殿")))
 		{
 			return Finish(TEXT("Defeat must show the title and the retry action."));
 		}
@@ -943,11 +982,11 @@ private:
 
 		// Let Slate consume the focus request after the result page is attached.
 		if (!(bVictoryPage ? Return : Retry)->HasUserFocus(Controller)) { return true; }
-		// Optional extra hold for manual captures of the final layout.
+		// Keep checking the single page and focus through the delayed death-camera callback.
 		if (Stage == EStage::Result && FParse::Param(FCommandLine::Get(), TEXT("AesirResultCapture")))
 		{
 			if (FocusedAt < 0.0) FocusedAt = FPlatformTime::Seconds();
-			if (FPlatformTime::Seconds() - FocusedAt < 0.8) return true;
+			if (FPlatformTime::Seconds() - FocusedAt < (bVictoryPage ? 0.8 : 6.0)) return true;
 		}
 		if (Stage == EStage::Result)
 		{
@@ -1177,6 +1216,9 @@ private:
 	bool bProbeCounter = false;
 	bool bProbeReturnCounter = false;
 	bool bProbeHalfHealth = false;
+	bool bCapturedShot = false;
+	bool bCapturedBlack = false;
+	bool bCapturedTitle = false;
 	double FocusedAt = -1.0;
 	double LowHealthAt = -1.0;
 	double CounterReadyAt = -1.0;

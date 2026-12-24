@@ -176,7 +176,7 @@ struct FRun
 			if (!Health->IsDead() || !Mode->CanRetryBridge() || Mode->CanRetryBoss() || Mode->CanRetryTutorial() ||
 				Player->GetActorLocation().Z > 600.) return Finish(TEXT("wrong death or retry type"));
 			auto* Widget = PC->GetCombatResultWidget();
-			if (!Widget || !Widget->IsInViewport()) return true;
+			if (!Widget || !Widget->IsInViewport() || !Widget->IsDefeatReady()) return true;
 			auto* Retry = Cast<UButton>(Widget->GetWidgetFromName(TEXT("BTN_Restart")));
 			if (!Retry || !Retry->IsVisible() || !Retry->GetIsEnabled()) return Finish(TEXT("retry unavailable"));
 			Step = EStep::Retry;

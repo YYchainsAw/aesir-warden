@@ -12,6 +12,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "AIController.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Camera/CameraActor.h"
+#include "Components/TimelineComponent.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/Font.h"
 #include "Widgets/Layout/SBorder.h"
@@ -526,15 +528,36 @@ void AAesirCombatPrototypeGameMode::PresentMatchResult()
 {
 	UE_LOG(LogAesirWarden, Display, TEXT("Match ended once: result=%s boss=%s frame=%llu"),
 		*UEnum::GetValueAsString(MatchResult), *GetNameSafe(MatchBoss.Get()), GFrameCounter);
-	OnCombatEnded(MatchResult); // Existing Blueprint presentation remains the authored owner.
+	OnCombatEnded(MatchResult);
+	if (MatchResult == EAesirMatchResult::Defeat)
+	{
+		// The camera Blueprint drives both the shot and FadeAlpha from one unscaled timeline.
+		// Keep its end callback (pause and restore dilation) in sync with the faster fade.
+		for (TActorIterator<ACameraActor> It(GetWorld()); It; ++It)
+		{
+			if (It->GetClass()->GetFName() != TEXT("BP_AesirDeathCamera_C")) continue;
+			if (auto* Track = It->FindComponentByClass<UTimelineComponent>())
+			{
+				Track->SetPlayRate(2.f);
+				UE_LOG(LogAesirWarden, Display, TEXT("Death camera: timeline=%.2fs rate=%.1f"),
+					Track->GetTimelineLength(), Track->GetPlayRate());
+			}
+		}
+	}
 	if (auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0)))
 		PC->PresentCombatResult(MatchResult);
 	OnMatchFinished.Broadcast(MatchResult);
 }
 
+bool AAesirCombatPrototypeGameMode::CanLeaveFromPause() const
+{
+	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+	return PC && PC->IsPauseMenuOpen() && UGameplayStatics::IsGamePaused(this);
+}
+
 bool AAesirCombatPrototypeGameMode::RequestReload(const FString& Options)
 {
-	if (MatchResult == EAesirMatchResult::None || bTravelRequested) return false;
+	if (bTravelRequested || (MatchResult == EAesirMatchResult::None && (!Options.IsEmpty() || !CanLeaveFromPause()))) return false;
 	UWorld* World = GetWorld();
 	if (!World || !GEngine) return false;
 	const FString Level = UWorld::RemovePIEPrefix(World->GetOutermost()->GetName());
@@ -557,6 +580,9 @@ void AAesirCombatPrototypeGameMode::HandleMatchTravelFailure(
 {
 	if (FailedWorld != GetWorld() || !bTravelRequested) return;
 	bTravelRequested = false;
+	if (const auto* PC = Cast<AAesirCombatPrototypePlayerController>(UGameplayStatics::GetPlayerController(this, 0));
+		PC && PC->IsPauseMenuOpen())
+		UGameplayStatics::SetGamePaused(this, true);
 	if (auto* Loading = UGameInstance::GetSubsystem<UAesirLoadingScreenSubsystem>(GetGameInstance()))
 		Loading->ClearOverlay();
 	GEngine->OnTravelFailure().Remove(TravelFailureHandle);
@@ -583,7 +609,7 @@ bool AAesirCombatPrototypeGameMode::RequestRestartFromBeginning() { return Reque
 bool AAesirCombatPrototypeGameMode::RequestReturnToMenu() { return RequestReload(FString()); }
 bool AAesirCombatPrototypeGameMode::RequestQuitMatch()
 {
-	if (MatchResult == EAesirMatchResult::None || bTravelRequested) return false;
+	if (bTravelRequested || (MatchResult == EAesirMatchResult::None && !CanLeaveFromPause())) return false;
 	bTravelRequested = true;
 	UKismetSystemLibrary::QuitGame(this, UGameplayStatics::GetPlayerController(this, 0), EQuitPreference::Quit, false);
 	return true;

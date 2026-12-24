@@ -20,10 +20,10 @@
 
 namespace
 {
-constexpr double Width = 1640.;
+constexpr double ArenaWidth = 1640.;
 constexpr double Depth = 1800.;
 constexpr double WallThickness = 72.;
-constexpr double SideX = (Width - WallThickness) * .5;
+constexpr double SideX = (ArenaWidth - WallThickness) * .5;
 constexpr double EndY = (Depth - WallThickness) * .5;
 
 // The modular arch and coping stones have an end pivot. Align the visible center
@@ -96,15 +96,15 @@ AAesirBossArenaPlatform::AAesirBossArenaPlatform()
 	};
 
 	constexpr int32 TileCount = 4;
-	const double TileWidth = Width / TileCount;
+	const double TileWidth = ArenaWidth / TileCount;
 	const double TileDepth = Depth / TileCount;
-	AddStone(TEXT("Foundation"), FVector(0, 0, -82), FVector(Width, Depth, 164), Limestone.Object, true);
+	AddStone(TEXT("Foundation"), FVector(0, 0, -82), FVector(ArenaWidth, Depth, 164), Limestone.Object, true);
 	for (int32 Row = 0; Row < TileCount; ++Row)
 	{
 		for (int32 Column = 0; Column < TileCount; ++Column)
 		{
 			const FName TileName(*FString::Printf(TEXT("Paver_%d_%d"), Row, Column));
-			const FVector Center((Column + 0.5) * TileWidth - Width * 0.5,
+			const FVector Center((Column + 0.5) * TileWidth - ArenaWidth * 0.5,
 				(Row + 0.5) * TileDepth - Depth * 0.5, -3);
 			AddStone(TileName, Center, FVector(TileWidth - 3, TileDepth - 3, 8), Paving.Object, false);
 		}
@@ -113,8 +113,8 @@ AAesirBossArenaPlatform::AAesirBossArenaPlatform()
 	constexpr double WallHeight = 158.0;
 	AddStone(TEXT("WestWall"), FVector(-SideX, 0, WallHeight * 0.5), FVector(WallThickness, Depth, WallHeight), Limestone.Object, true);
 	AddStone(TEXT("EastWall"), FVector(SideX, 0, WallHeight * 0.5), FVector(WallThickness, Depth, WallHeight), Limestone.Object, true);
-	AddStone(TEXT("SouthWall"), FVector(0, -EndY, WallHeight * 0.5), FVector(Width, WallThickness, WallHeight), Limestone.Object, true);
-	AddStone(TEXT("NorthWall"), FVector(0, EndY, WallHeight * 0.5), FVector(Width, WallThickness, WallHeight), Limestone.Object, true);
+	AddStone(TEXT("SouthWall"), FVector(0, -EndY, WallHeight * 0.5), FVector(ArenaWidth, WallThickness, WallHeight), Limestone.Object, true);
+	AddStone(TEXT("NorthWall"), FVector(0, EndY, WallHeight * 0.5), FVector(ArenaWidth, WallThickness, WallHeight), Limestone.Object, true);
 
 	// An elevated eye can clear the parapet and put an exterior column between
 	// the camera and the duel. Extend only the camera channel above the coping.
@@ -126,7 +126,7 @@ AAesirBossArenaPlatform::AAesirBossArenaPlatform()
 		Rail->SetupAttachment(PlatformRoot);
 		Rail->SetMobility(EComponentMobility::Static);
 		Rail->SetRelativeLocationAndRotation(Facing.RotateVector(FVector(0., bSide ? SideX : EndY, 382.)), Facing);
-		Rail->InitBoxExtent(FVector((bSide ? Depth : Width) * .5, 26., 232.));
+		Rail->InitBoxExtent(FVector((bSide ? Depth : ArenaWidth) * .5, 26., 232.));
 		Rail->SetCanEverAffectNavigation(false);
 		Rail->SetGenerateOverlapEvents(false);
 		Rail->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
