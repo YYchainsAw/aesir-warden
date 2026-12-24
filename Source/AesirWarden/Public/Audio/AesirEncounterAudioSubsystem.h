@@ -55,6 +55,12 @@ enum class EAesirAudioCue : uint8
 	AliceTeam,
 	AliceRescue,
 	AliceStep,
+	Rune,
+	Chest,
+	RavenCoin,
+	CoinSpent,
+	BoardCreak,
+	Chasm,
 	Count
 };
 
@@ -67,6 +73,7 @@ class AESIRWARDEN_API UAesirEncounterAudioSubsystem : public UWorldSubsystem
 public:
 	void SetEncounterPhase(EAesirLevelFlowState Phase);
 	UAudioComponent* PlayCue(EAesirAudioCue Cue, const FVector& Location);
+	void PlayFootstep(const FVector& Location, bool bWood);
 	void PlayPlayerSwing(const FVector& Location, bool bHeavy);
 	void PlayPlayerHit(const FVector& Location, bool bHeavy);
 	void PlayGuardContact(const FVector& Location, bool bBroken);
@@ -106,6 +113,8 @@ private:
 	FTimerHandle ExplorationBedTimer;
 	EBed CurrentBed = EBed::Silent;
 	TMap<EAesirAudioCue, int32> NextVariant;
+	bool bHeardChasm = false;
+	double NextCreakAt = 0.;
 	double LastPerfectGuardAt = -1.0;
 	double LastPoiseBreakAt = -1.0;
 	bool bPlayedResult = false;

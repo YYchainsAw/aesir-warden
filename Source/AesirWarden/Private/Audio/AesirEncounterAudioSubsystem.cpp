@@ -6,6 +6,7 @@
 #include "Components/AudioComponent.h"
 #include "Engine/World.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
+#include "Framework/Flow/AesirEncounterReset.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
@@ -88,6 +89,12 @@ const TMap<EAesirAudioCue, FEncounterSound>& EncounterSounds()
 		{ECue::AliceTeam, {TEXT("Archery/S_Team"), 0.37f}},
 		{ECue::AliceRescue, {TEXT("Archery/S_Rescue"), 0.54f}},
 		{ECue::AliceStep, {TEXT("Archery/S_Sidestep"), 0.20f}},
+		{ECue::Rune, {TEXT("Exploration/S_Rune"), 0.37f}},
+		{ECue::Chest, {TEXT("Exploration/S_Chest"), 0.40f}},
+		{ECue::RavenCoin, {TEXT("Exploration/S_Raven"), 0.44f}},
+		{ECue::CoinSpent, {TEXT("Exploration/S_Spend"), 0.27f}},
+		{ECue::BoardCreak, {TEXT("Exploration/S_Creak"), 0.19f}},
+		{ECue::Chasm, {TEXT("Exploration/S_Depth"), 0.30f}},
 	};
 	return Cues;
 }
@@ -161,7 +168,9 @@ void UAesirEncounterAudioSubsystem::SetEncounterPhase(EAesirLevelFlowState Phase
 	case EAesirLevelFlowState::MainMenu:
 		if (IsValid(ResultCue)) { ResultCue->Stop(); }
 		bPlayedResult = false;
-		SwitchBed(EBed::Silent);
+		bHeardChasm = false;
+		CampAnchor.Reset();
+		SwitchBed(EBed::Campfire);
 		break;
 	case EAesirLevelFlowState::OpeningCinematic:
 		SwitchBed(EBed::Campfire);
@@ -193,6 +202,11 @@ void UAesirEncounterAudioSubsystem::UpdateExplorationBed()
 	if (!IsValid(Pawn)) { return; }
 
 	const FVector PlayerLocation = Pawn->GetActorLocation();
+	if (!bHeardChasm && AesirEncounter::InBridgeArea(PlayerLocation) && PlayerLocation.X > 8000.)
+	{
+		bHeardChasm = true;
+		PlayCue(EAesirAudioCue::Chasm, PlayerLocation - FVector(0., 0., 320.));
+	}
 	if (!CampAnchor.IsSet()) { CampAnchor = PlayerLocation; }
 	const double CampRadius = CurrentBed == EBed::Approach ? CampReturnRadius : CampExitRadius;
 	const bool bAtCamp = FVector::DistSquared2D(PlayerLocation, CampAnchor.GetValue()) <= FMath::Square(CampRadius);
@@ -250,6 +264,16 @@ UAudioComponent* UAesirEncounterAudioSubsystem::PlayCue(EAesirAudioCue Cue, cons
 	const FName Name = Sound->Variants[Index];
 	Index = (Index + 1) % Sound->Variants.Num();
 	return PlaySpatialCue(Name, Location, Sound->Gain);
+}
+
+void UAesirEncounterAudioSubsystem::PlayFootstep(const FVector& Location, bool bWood)
+{
+	PlayCue(bWood ? EAesirAudioCue::StepWood : EAesirAudioCue::StepStone, Location);
+	if (bWood && CanPlayInWorld() && GetWorld()->GetTimeSeconds() >= NextCreakAt)
+	{
+		NextCreakAt = GetWorld()->GetTimeSeconds() + 5.5;
+		PlayCue(EAesirAudioCue::BoardCreak, Location);
+	}
 }
 
 void UAesirEncounterAudioSubsystem::PlayPlayerSwing(const FVector& Location, bool bHeavy)

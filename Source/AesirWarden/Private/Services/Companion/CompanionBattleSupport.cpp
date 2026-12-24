@@ -158,7 +158,10 @@ void UCompanionCombatSubsystem::ResolveTeamHit(bool bArrowFirst)
 	const float Bonus = AI ? AI->SpendRavenCoin(Poise->GetCurrentPoise() - TeamPoiseDamage) : 0.f;
 	const bool bBroken = Poise->ApplyPoiseDamage(TeamPoiseDamage + Bonus);
 	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+	{
 		Audio->PlayCue(EAesirAudioCue::AliceTeam, Boss->GetActorLocation());
+		if (Bonus > 0.f) Audio->PlayCue(EAesirAudioCue::CoinSpent, Boss->GetActorLocation());
+	}
 	if (!bBroken && CanShowPoiseBurst())
 	{
 		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())

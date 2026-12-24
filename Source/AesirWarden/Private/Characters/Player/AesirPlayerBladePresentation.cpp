@@ -102,8 +102,7 @@ void AAesirPlayerCharacter::TickFootsteps(float DeltaSeconds)
 	const FString MeshName = Surface ? GetNameSafe(Surface->GetStaticMesh()) : FString();
 	const bool bWood = MeshName.Contains(TEXT("Wood")) || MeshName.Contains(TEXT("Plank"));
 	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
-		Audio->PlayCue(bWood ? EAesirAudioCue::StepWood : EAesirAudioCue::StepStone,
-			Floor.bBlockingHit ? FVector(Floor.ImpactPoint) : GetActorLocation());
+		Audio->PlayFootstep(Floor.bBlockingHit ? FVector(Floor.ImpactPoint) : GetActorLocation(), bWood);
 }
 
 void AAesirPlayerCharacter::TickAirAnimation(float DeltaSeconds)

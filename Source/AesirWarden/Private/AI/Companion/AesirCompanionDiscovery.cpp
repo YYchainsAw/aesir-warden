@@ -4,6 +4,7 @@
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "AI/Companion/TacticalOrderComponent.h"
 #include "AesirWarden.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "BrainComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Components/PointLightComponent.h"
@@ -364,6 +365,12 @@ bool AAesirCompanionAIController::InspectDiscovery()
 		return true;
 	}
 	Discovered.Add(DiscoveryIndex);
+	if (auto* Audio = GetWorld()->GetSubsystem<UAesirEncounterAudioSubsystem>())
+	{
+		const FVector Site = Clues[DiscoveryIndex].Anchor;
+		Audio->PlayCue(DiscoveryIndex == 0 ? EAesirAudioCue::Rune : EAesirAudioCue::Chest, Site);
+		if (HasRavenCoin()) Audio->PlayCue(EAesirAudioCue::RavenCoin, Site);
+	}
 	bSuggestedMissingClue = false;
 	LastNoticedClue = INDEX_NONE;
 	Discovery = EDiscovery::Read;
