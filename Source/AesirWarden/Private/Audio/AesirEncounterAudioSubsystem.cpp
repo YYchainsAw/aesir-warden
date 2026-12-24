@@ -82,6 +82,12 @@ const TMap<EAesirAudioCue, FEncounterSound>& EncounterSounds()
 		{ECue::ChargeRelease, {TEXT("Combat/Melee/S_Charge_Release"), 0.38f}},
 		{ECue::ArmorHit, {TEXT("Combat/Melee/S_Armor_Hit"), 0.28f, 2}},
 		{ECue::PolearmHeavy, {TEXT("Combat/Melee/S_Polearm_Heavy"), 0.48f}},
+		{ECue::AliceDraw, {TEXT("Archery/S_Draw"), 0.21f, 3}},
+		{ECue::AliceLoose, {TEXT("Archery/S_Loose"), 0.30f, 3}},
+		{ECue::AliceBurst, {TEXT("Archery/S_Burst"), 0.35f}},
+		{ECue::AliceTeam, {TEXT("Archery/S_Team"), 0.37f}},
+		{ECue::AliceRescue, {TEXT("Archery/S_Rescue"), 0.54f}},
+		{ECue::AliceStep, {TEXT("Archery/S_Sidestep"), 0.20f}},
 	};
 	return Cues;
 }

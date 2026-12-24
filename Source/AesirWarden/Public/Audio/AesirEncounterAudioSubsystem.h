@@ -49,6 +49,12 @@ enum class EAesirAudioCue : uint8
 	ChargeRelease,
 	ArmorHit,
 	PolearmHeavy,
+	AliceDraw,
+	AliceLoose,
+	AliceBurst,
+	AliceTeam,
+	AliceRescue,
+	AliceStep,
 	Count
 };
 

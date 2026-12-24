@@ -1,6 +1,7 @@
 #include "Services/Companion/CompanionCombatSubsystem.h"
 
 #include "AesirWarden.h"
+#include "Audio/AesirEncounterAudioSubsystem.h"
 #include "AI/Companion/AesirCompanionAIController.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
 #include "Animation/AnimInstance.h"
@@ -156,6 +157,8 @@ void UCompanionCombatSubsystem::ResolveTeamHit(bool bArrowFirst)
 	auto* AI = Alice ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
 	const float Bonus = AI ? AI->SpendRavenCoin(Poise->GetCurrentPoise() - TeamPoiseDamage) : 0.f;
 	const bool bBroken = Poise->ApplyPoiseDamage(TeamPoiseDamage + Bonus);
+	if (auto* Audio = World->GetSubsystem<UAesirEncounterAudioSubsystem>())
+		Audio->PlayCue(EAesirAudioCue::AliceTeam, Boss->GetActorLocation());
 	if (!bBroken && CanShowPoiseBurst())
 	{
 		if (auto* FX = World->GetSubsystem<UAesirCombatVFXSubsystem>())
