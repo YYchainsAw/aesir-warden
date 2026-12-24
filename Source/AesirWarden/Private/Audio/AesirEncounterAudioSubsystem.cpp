@@ -232,8 +232,9 @@ void UAesirEncounterAudioSubsystem::SetEncounterPhase(EAesirLevelFlowState Phase
 	case EAesirLevelFlowState::Exploration:
 		if (IsValid(ResultCue)) { ResultCue->Stop(); }
 		bPlayedResult = false;
-		Timers.SetTimer(ExplorationBedTimer, this, &ThisClass::UpdateExplorationBed, ExplorationPollSeconds, true);
-		UpdateExplorationBed();
+		// Retry moves the pawn immediately after entering exploration. Sample on the next
+		// timer tick, giving a direct boss transfer time to cancel this poll altogether.
+		Timers.SetTimer(ExplorationBedTimer, this, &ThisClass::UpdateExplorationBed, ExplorationPollSeconds, true, 0.f);
 		break;
 	case EAesirLevelFlowState::BossIntro:
 		// The falling wind owns the gap before the arena reveal.
@@ -489,9 +490,13 @@ void UAesirEncounterAudioSubsystem::PlayMatchResult(EAesirMatchResult Result)
 	const FName Name(Result == EAesirMatchResult::Victory ? TEXT("S_Encounter_Victory") : TEXT("S_Encounter_Defeat"));
 	if (USoundBase* Sound = FindSound(Name))
 	{
-		ResultCue = UGameplayStatics::SpawnSound2D(this, Sound, Result == EAesirMatchResult::Victory ? .54f : .43f);
+		const bool bVictory = Result == EAesirMatchResult::Victory;
+		ResultCue = UGameplayStatics::CreateSound2D(this, Sound, bVictory ? .54f : .43f);
 		if (IsValid(ResultCue))
 		{
+			// Defeat follows the lethal hit on the next frame. Leave room for the armor impact.
+			if (bVictory) ResultCue->Play();
+			else ResultCue->FadeIn(.4f);
 			UE_LOG(LogAesirWarden, Display, TEXT("Encounter audio cue: cue=%s"), *Name.ToString());
 		}
 	}
