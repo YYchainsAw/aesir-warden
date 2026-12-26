@@ -115,6 +115,7 @@ private:
 	UPROPERTY(Transient)
 	TMap<FName, TObjectPtr<USoundBase>> Sounds;
 	TSharedPtr<FStreamableHandle> PhaseSounds;
+	bool bPendingCombatBed = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<USoundAttenuation> SpatialAttenuation;

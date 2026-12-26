@@ -175,7 +175,11 @@ void UAesirEncounterAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		TArray<FSoftObjectPath> Paths;
 		for (FName Name : {RuinsLoop, BridgeLoop, VaultLoop, ApproachBed, CombatBed, VictoryCue, DefeatCue})
 			Paths.Emplace(AudioPath(Name));
-		PhaseSounds = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
+		PhaseSounds = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths),
+			FStreamableDelegate::CreateWeakLambda(this, [this]()
+			{
+				if (bPendingCombatBed && CanPlayInWorld()) SwitchBed(EBed::Combat);
+			}));
 
 		// Keep synchronous asset loads out of the first contact frame.
 		for (const auto& Entry : EncounterSounds())
@@ -217,6 +221,7 @@ void UAesirEncounterAudioSubsystem::Deinitialize()
 	FadingBed = nullptr;
 	ResultCue = nullptr;
 	Sounds.Reset();
+	bPendingCombatBed = false;
 	PhaseSounds.Reset();
 	Super::Deinitialize();
 }
@@ -313,6 +318,10 @@ void UAesirEncounterAudioSubsystem::SetAtmosphere(FName Name, float Gain)
 
 void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 {
+	// Direct arena entry can run before streaming finishes. Keep the transition
+	// silent until both loops are ready. Any newer phase cancels the request.
+	bPendingCombatBed = Desired == EBed::Combat && PhaseSounds && !PhaseSounds->HasLoadCompleted();
+	if (bPendingCombatBed) Desired = EBed::Silent;
 	if (CurrentBed == Desired) { return; }
 	GetWorld()->GetTimerManager().ClearTimer(CombatBedTimer);
 	CurrentBed = Desired;
@@ -521,7 +530,9 @@ USoundBase* UAesirEncounterAudioSubsystem::FindSound(FName Name)
 {
 	if (const TObjectPtr<USoundBase>* Cached = Sounds.Find(Name)) { return Cached->Get(); }
 	const FString Path = AudioPath(Name);
-	USoundBase* Sound = LoadObject<USoundBase>(nullptr, *Path);
+	USoundBase* Sound = Cast<USoundBase>(FSoftObjectPath(Path).ResolveObject());
+	if (!Sound || Sound->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad))
+		Sound = LoadObject<USoundBase>(nullptr, *Path);
 	Sounds.Add(Name, Sound);
 	return Sound;
 }
