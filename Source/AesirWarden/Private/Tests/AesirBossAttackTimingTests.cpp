@@ -210,6 +210,17 @@ bool FAesirBossAttackAssetsTest::RunTest(const FString& Parameters)
 		if (!TestNotNull(Clip, Montage))
 			continue;
 
+#if WITH_EDITOR
+		if (FCString::Strcmp(Clip, TEXT("AreaAttack")) == 0)
+		{
+			// The opener uses a deliberate trim of Recall. Refreshing the source
+			// length must never stretch the attack or its damage windows.
+			TestTrue(TEXT("Area trim stays at 2.5 seconds"), FMath::IsNearlyEqual(Montage->GetPlayLength(), 2.5f));
+			for (const auto& Slot : Montage->SlotAnimTracks)
+				for (const FAnimSegment& Segment : Slot.AnimTrack.AnimSegments)
+					TestFalse(TEXT("Area segment matches its source metadata"), Segment.IsPlayLengthOutOfDate());
+		}
+#endif
 		const float Window = AesirBossAttackTiming::FirstWindowPosition(*Montage);
 		const float End = AesirBossAttackTiming::LastWindowEnd(*Montage);
 		AddInfo(FString::Printf(TEXT("%s first window %.3fs of %.3fs last end %.3fs"),
