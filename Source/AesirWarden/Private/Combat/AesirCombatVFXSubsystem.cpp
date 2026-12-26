@@ -28,10 +28,43 @@
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "GlobalShader.h"
+#include "PipelineStateCache.h"
+#include "RenderingThread.h"
+#include "DynamicRHI.h"
 #include "UObject/ConstructorHelpers.h"
 
 namespace
 {
+	// UE 5.9's stateless Niagara dispatch uses a global compute shader. Loading the
+	// Niagara asset alone only prepares its renderer materials. Ask DX12 for the
+	// compute pipeline before the first lightning windup. Never wait for it here.
+	void PrecacheStatelessCombatFX()
+	{
+		if (!GDynamicRHI || RHIGetInterfaceType() != ERHIInterfaceType::D3D12 ||
+			!FApp::ShouldUseThreadingForPerformance()) return;
+
+		// Resolve by registered name to avoid a dependency on Niagara's internal headers.
+		FShaderType* Type = FShaderType::GetShaderTypeByName(TEXT("FSimulationShaderDefaultCS"));
+		if (!Type || Type->GetFrequency() != SF_Compute) return;
+		ENQUEUE_RENDER_COMMAND(AesirPrecacheStatelessFX)([Type](FRHICommandListImmediate&)
+		{
+			const FGlobalShaderMap* Map = GetGlobalShaderMap(GMaxRHIShaderPlatform);
+			if (!Map || !Map->HasShader(Type, 0)) return;
+			const auto Shader = Map->GetShader(Type, 0);
+			if (!Shader.IsValid()) return;
+			FPSOPrecacheRequestParams Request;
+			Request.CollectorName = TEXT("AesirStatelessFX");
+#if WITH_EDITOR
+			// In a standalone -game editor build the automatic global pass is disabled.
+			Request.bForcePrecache = !GIsEditor;
+#endif
+			const auto Result = PipelineStateCache::PrecacheComputePipelineState(
+				FComputePipelineStateInitializer(Shader.GetComputeShader()), Request);
+			UE_LOG(LogAesirWarden, Display, TEXT("COMBAT_FX_PRECACHE stateless_request=%d"), Result.IsValid());
+		});
+	}
+
 	constexpr int32 MaxActiveVisuals = 16;
 	constexpr int32 MaxTrackedNiagara = 12;
 	constexpr int32 WarmupPieces = 9;
@@ -104,6 +137,7 @@ void UAesirCombatVFXSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		return;
 	}
 
+	PrecacheStatelessCombatFX();
 	// Some example emitters own component templates that need the engine registries ready.
 	DirtImpactSystem = LoadObject<UNiagaraSystem>(nullptr,
 		TEXT("/Game/NiagaraExamples/FX_Explosions/NS_Dirt_Explosion_Small.NS_Dirt_Explosion_Small"));
