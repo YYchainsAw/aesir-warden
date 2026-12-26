@@ -204,14 +204,18 @@ UAesirBossMovementAbility::StartMovement(AActor* TargetActor)
 
 	if (bIsPursue)
 	{
-		MoveResult = ActiveController->MoveToActor(
-			TargetActor,
-			AcceptanceRadius,
-			false,
-			true,
-			true,
-			nullptr,
-			true);
+		// The action mask and direct-path fallback both use centre distance.
+		// MoveToActor(false) still adds the target capsule, ending valid short
+		// pursuits immediately and reporting a failed activation to the policy.
+		FAIMoveRequest Pursuit(TargetActor);
+		Pursuit.SetUsePathfinding(true);
+		Pursuit.SetAllowPartialPath(true);
+		Pursuit.SetNavigationFilter(ActiveController->GetDefaultNavigationFilterClass());
+		Pursuit.SetAcceptanceRadius(AcceptanceRadius);
+		Pursuit.SetReachTestIncludesAgentRadius(false);
+		Pursuit.SetReachTestIncludesGoalRadius(false);
+		Pursuit.SetCanStrafe(true);
+		MoveResult = ActiveController->MoveTo(Pursuit).Code;
 	}
 	else
 	{
