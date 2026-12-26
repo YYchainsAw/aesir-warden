@@ -43,6 +43,8 @@ public:
 	FKey GetSkipKey() const { return SkipKey; }
 	FKey GetGuardChallengeKey() const { return ChallengeKey; }
 	bool IsGuardChallengeQueued() const { return Challenge == EChallenge::Queued; }
+	/** Multiple placed guards can share the tutorial tag. Only this one advances the lesson. */
+	AAesirEnemyCharacter* GetActiveOpponent() const;
 	AAesirEnemyCharacter* GetChallengeOpponent() const;
 
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Combat Tutorial")
