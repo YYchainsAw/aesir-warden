@@ -46,6 +46,21 @@ constexpr TCHAR PlayerTarget[] = TEXT("party.player");
 
 FString NewId() { return FGuid::NewGuid().ToString(EGuidFormats::DigitsWithHyphensLower); }
 
+bool IsTransientConnectionFailure(const FHttpResponsePtr& Response, bool bSucceeded, const TSharedPtr<FJsonObject>& Root)
+{
+	if (!Response.IsValid()) return true;
+	const int32 Status = Response->GetResponseCode();
+	if (Status == 409 && Root)
+	{
+		const TSharedPtr<FJsonObject>* Detail = nullptr;
+		FString Code;
+		return Root->TryGetObjectField(TEXT("detail"), Detail) && Detail && Detail->IsValid() &&
+			(*Detail)->TryGetStringField(TEXT("code"), Code) &&
+			(Code == TEXT("SERVER_INSTANCE_CHANGED") || Code == TEXT("MEMORY_EPOCH_STALE"));
+	}
+	return Status == 408 || Status == 429 || Status >= 500 || (!bSucceeded && Status <= 0);
+}
+
 bool IsServiceUrl(const FString& Value)
 {
 	// HTTP is a development-only loopback transport. Remote credentials require HTTPS.
@@ -97,7 +112,7 @@ void UCompanionChatSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	// Unattended tests must not silently take ownership of a real player's run.
 	if (!bExplicitSave && (!FApp::IsUnattended() || FParse::Param(FCommandLine::Get(), TEXT("AesirUseCompanionProfile"))))
 	{
-		CurrentSaveId = CompanionLocalProfile::Load(CompanionLocalProfile::Path(), ServiceBaseUrl, ExpectedGameId);
+		CurrentSaveId = CompanionLocalProfile::Load(CompanionLocalProfile::Path(), ServiceBaseUrl, ExpectedGameId, &LinkedPlayerId);
 		if (!CurrentSaveId.IsEmpty())
 			UE_LOG(LogAesirWarden, Display, TEXT("Companion connection: loaded user profile."));
 	}
@@ -152,6 +167,7 @@ bool UCompanionChatSubsystem::ConfigureSession(const FString& BaseUrl, const FSt
 	ServiceBaseUrl.RemoveFromEnd(TEXT("/"));
 	ExpectedGameId = GameId;
 	bExplicitSave = true;
+	LinkedPlayerId.Reset();
 	bProfileWriteFailed = false;
 	CurrentSaveId = SaveGuid.ToString(EGuidFormats::DigitsWithHyphensLower);
 	BearerToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
@@ -187,7 +203,8 @@ void UCompanionChatSubsystem::ResetConversation()
 
 void UCompanionChatSubsystem::PrepareCombatSession()
 {
-	if (bCombatHandoff || !RefreshLocalContext() || bBindingReady || bConnecting) { return; }
+	if (bCombatHandoff || !RefreshLocalContext() || bBindingReady || bConnecting ||
+		!CanProbeConnection(FPlatformTime::Seconds())) { return; }
 	FGuid SaveGuid;
 	if (!FGuid::Parse(CurrentSaveId, SaveGuid) || !SaveGuid.IsValid() || !IsServiceUrl(ServiceBaseUrl)) { return; }
 	bReconnectRequired = false;
@@ -277,10 +294,13 @@ bool UCompanionChatSubsystem::RefreshLocalContext()
 {
 	if (bInvalidating) { return false; }
 	const FString NewToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
-	if (NewToken != BearerToken)
+	if (!NewToken.Equals(BearerToken, ESearchCase::CaseSensitive))
 	{
 		InvalidateSession(true);
 		BearerToken = NewToken;
+		// Explicit configurations are re-authorized for the new credential. A saved
+		// local link stays pinned to its owner until the user links another save.
+		if (bExplicitSave) LinkedPlayerId.Reset();
 		bReconnectRequired = false;
 	}
 	UWorld* World = GetWorld();
@@ -307,7 +327,7 @@ bool UCompanionChatSubsystem::RefreshLocalContext()
 		if (bContextActive || bConnecting || bBindingReady || !DesiredRunId.IsEmpty()) { InvalidateSession(true); }
 		return false;
 	}
-	if (bContextActive && (SessionPlayer.Get() != Player || SessionCompanion.Get() != Companion))
+	if ((bContextActive || ReconnectAttempts > 0) && (SessionPlayer.Get() != Player || SessionCompanion.Get() != Companion))
 	{
 		InvalidateSession(true);
 	}
@@ -322,6 +342,12 @@ bool UCompanionChatSubsystem::RefreshLocalContext()
 	return true;
 }
 
+bool UCompanionChatSubsystem::CanProbeConnection(double Now) const
+{
+	return !(bRequireBearer && BearerToken.IsEmpty()) &&
+		(!bReconnectRequired || (ReconnectAttempts > 0 && Now >= NextHeartbeatAt));
+}
+
 bool UCompanionChatSubsystem::TickHeartbeat(float)
 {
 	// Combat owns local context checks until its receipts and encounter close have completed.
@@ -329,17 +355,18 @@ bool UCompanionChatSubsystem::TickHeartbeat(float)
 	if (!PendingSteps.IsEmpty()) { PumpQueue(); }
 	const double Now = FPlatformTime::Seconds();
 	if (Now >= NextHeartbeatAt && !ActiveStep.IsValid() && PendingSteps.IsEmpty() &&
-		!bConnecting && !bReconnectRequired && !UncertainStep.IsValid())
+		!bConnecting && CanProbeConnection(Now) && !UncertainStep.IsValid())
 	{
+		NextHeartbeatAt = Now + HeartbeatInterval;
 		FGuid SaveGuid;
 		if (FGuid::Parse(CurrentSaveId, SaveGuid) && SaveGuid.IsValid())
 		{
+			bReconnectRequired = false;
 			auto Step = MakeShared<FPendingStep>();
 			Step->RequestId = NewId();
 			PendingSteps.Add(Step);
 			PumpQueue();
 		}
-		NextHeartbeatAt = Now + HeartbeatInterval;
 	}
 	return true;
 }
@@ -374,7 +401,7 @@ FString UCompanionChatSubsystem::GetChatStatus() const
 	if (HasPendingMessage()) return TEXT("等待回复…");
 	if (bCombatHandoff) return TEXT("战斗通讯");
 	if (bConnecting) return TEXT("连接中…");
-	if (bReconnectRequired) return TEXT("发送消息重连");
+	if (bReconnectRequired) return ReconnectAttempts > 0 ? TEXT("正在重连…") : TEXT("发送消息重连");
 	if (bProfileWriteFailed) return TEXT("仅本次连接");
 	return bBindingReady ? TEXT("已连接") : TEXT("待连接");
 }
@@ -392,6 +419,13 @@ bool UCompanionChatSubsystem::LinkLocalSave(const FString& SaveId)
 	{
 		OnRequestFailed.Broadcast(TEXT("请在探索时关联存档。已有连接或指定存档时无法切换。"));
 		return false;
+	}
+	// A manual link can interrupt background recovery. It starts a new run
+	// and must not carry the old save's transcript or pending work across.
+	if (!CurrentSaveId.IsEmpty())
+	{
+		InvalidateSession(false);
+		if (!RefreshLocalContext()) return false;
 	}
 	PendingLocalSave = Id.ToString(EGuidFormats::DigitsWithHyphensLower);
 	bReconnectRequired = false;
@@ -512,6 +546,18 @@ bool UCompanionChatSubsystem::ReadResponse(FHttpResponsePtr Response, bool bSucc
 	return true;
 }
 
+bool UCompanionChatSubsystem::CanResumeContext(const CompanionScoped::FBinding& Discovered) const
+{
+	if (!PendingLocalSave.IsEmpty()) return true; // explicit /绑定, already authorized by /context
+	if (!LinkedPlayerId.IsEmpty() && LinkedPlayerId != Discovered.PlayerId) return false;
+	if (ReconnectAttempts == 0) return true;
+	// A delayed probe cannot take over a run that another client now owns.
+	return Discovered.RunId.IsEmpty() ||
+		(Discovered.RunId == DesiredRunId && Discovered.EncounterId.IsEmpty() &&
+		 (Binding.RunBindingId.IsEmpty() || Binding.ServiceInstanceId != Discovered.ServiceInstanceId ||
+		  Binding.RunBindingId == Discovered.RunBindingId));
+}
+
 void UCompanionChatSubsystem::DiscoverContext()
 {
 	if (bRequireBearer && BearerToken.IsEmpty()) { FailSession(TEXT("队友服务缺少 Bearer 凭据。")); return; }
@@ -530,7 +576,12 @@ void UCompanionChatSubsystem::DiscoverContext()
 			if (!ReadResponse(Response, bSucceeded, Root, Error) ||
 				!CompanionScoped::ParseContext(Root, PendingLocalSave.IsEmpty() ? CurrentSaveId : PendingLocalSave, SelectedCompanionId, ExpectedGameId, Discovered, Error))
 			{
-				FailSession(Error); return;
+				FailSession(Error, IsTransientConnectionFailure(Response, bSucceeded, Root)); return;
+			}
+			if (!CanResumeContext(Discovered))
+			{
+				FailSession(TEXT("队友身份或存档会话已变化，请确认存档后重新连接。"));
+				return;
 			}
 			GetGameInstance()->GetSubsystem<UCompanionRecoverySubsystem>()->ObserveBinding(Discovered, ServiceBaseUrl);
 			if (Generation != ContextGeneration) { return; }
@@ -540,7 +591,7 @@ void UCompanionChatSubsystem::DiscoverContext()
 			}
 			else { BindRun(Discovered); }
 		});
-	if (!ActiveHttpRequest->ProcessRequest()) { ActiveHttpRequest.Reset(); FailSession(TEXT("无法发现队友服务。")); }
+	if (!ActiveHttpRequest->ProcessRequest()) { ActiveHttpRequest.Reset(); FailSession(TEXT("无法发现队友服务。"), true); }
 }
 
 void UCompanionChatSubsystem::BindRun(const CompanionScoped::FBinding& Discovered)
@@ -560,23 +611,26 @@ void UCompanionChatSubsystem::BindRun(const CompanionScoped::FBinding& Discovere
 			if (!ReadResponse(Response, bSucceeded, Root, Error) ||
 				!CompanionScoped::ParseBoundControl(Root, Discovered, ControlRequestId, NewRunId, Bound, Error))
 			{
-				FailSession(Error); return;
+				FailSession(Error, IsTransientConnectionFailure(Response, bSucceeded, Root)); return;
 			}
 			GetGameInstance()->GetSubsystem<UCompanionRecoverySubsystem>()->ObserveBinding(Bound, ServiceBaseUrl);
 			if (Generation != ContextGeneration) { return; }
 			FinishBinding(Bound);
 		});
-	if (!ActiveHttpRequest->ProcessRequest()) { ActiveHttpRequest.Reset(); FailSession(TEXT("无法绑定队友服务。")); }
+	if (!ActiveHttpRequest->ProcessRequest()) { ActiveHttpRequest.Reset(); FailSession(TEXT("无法绑定队友服务。"), true); }
 }
 
 void UCompanionChatSubsystem::FinishBinding(const CompanionScoped::FBinding& Bound)
 {
 	Binding = Bound;
-	if (!PendingLocalSave.IsEmpty())
+	const bool bPersistLink = !PendingLocalSave.IsEmpty() || (!bExplicitSave && LinkedPlayerId.IsEmpty() &&
+		(!FApp::IsUnattended() || FParse::Param(FCommandLine::Get(), TEXT("AesirUseCompanionProfile"))));
+	LinkedPlayerId = Bound.PlayerId;
+	if (bPersistLink)
 	{
 		CurrentSaveId = Bound.SaveId;
 		PendingLocalSave.Reset();
-		bProfileWriteFailed = !CompanionLocalProfile::Store(CompanionLocalProfile::Path(), ServiceBaseUrl, ExpectedGameId, CurrentSaveId);
+		bProfileWriteFailed = !CompanionLocalProfile::Store(CompanionLocalProfile::Path(), ServiceBaseUrl, ExpectedGameId, CurrentSaveId, LinkedPlayerId);
 	}
 	bBindingReady = true;
 	bConnecting = false;
@@ -710,7 +764,7 @@ void UCompanionChatSubsystem::SendAgentStep(TSharedPtr<FPendingStep> Step)
 			ActiveStep.Reset(); UncertainStep = Step;
 			ReportFailure(true, TEXT("队友请求未能发送；可重试原请求或取消。"));
 		}
-		else { FailSession(TEXT("队友心跳未能发送；发送消息时将重新连接。")); }
+		else { FailSession(TEXT("队友心跳未能发送，稍后自动重连。"), true); }
 	}
 }
 
@@ -741,7 +795,7 @@ void UCompanionChatSubsystem::HandleAgentStepResponse(FHttpRequestPtr, FHttpResp
 		if (!Step->bPlayerCommand)
 		{
 			// A failed background probe cannot monopolize the player's recovery slot.
-			FailSession(Error);
+			FailSession(Error, IsTransientConnectionFailure(Response, bSucceeded, Root));
 		}
 		else if (!bSucceeded || !Response.IsValid() || Response->GetResponseCode() >= 500 ||
 			(Response->GetResponseCode() >= 200 && Response->GetResponseCode() < 300))
@@ -749,7 +803,7 @@ void UCompanionChatSubsystem::HandleAgentStepResponse(FHttpRequestPtr, FHttpResp
 			ActiveStep.Reset(); UncertainStep = Step;
 			ReportFailure(Step->bPlayerCommand, Error + TEXT(" 可重试原请求或取消，不会自动换 ID 重做。"));
 		}
-		else { FailSession(Error); }
+		else { FailSession(Error, IsTransientConnectionFailure(Response, bSucceeded, Root)); }
 		return;
 	}
 	FCompanionChatReply Reply;
@@ -773,6 +827,7 @@ void UCompanionChatSubsystem::HandleAgentStepResponse(FHttpRequestPtr, FHttpResp
 	}
 	if (Step->Generation != ContextGeneration) { return; }
 	bHeartbeatFailureLogged = false;
+	ReconnectAttempts = 0;
 	UE_LOG(LogAesirWarden, Display, TEXT("Companion scoped response: request=%s run=%s companion=%s directive=%s elapsed_ms=%.1f origin=%s"),
 		*Step->RequestId, *Step->Binding.RunId, *Step->Binding.CompanionId, bHasDirective ? *Directive.DirectiveId : TEXT("none"),
 		(Now - Step->FirstSentAt) * 1000.0, Step->bPlayerCommand ? TEXT("player_command") : TEXT("heartbeat"));
@@ -905,24 +960,38 @@ void UCompanionChatSubsystem::InvalidateSession(bool bEndRun, bool bPreserveRun)
 	bBindingReady = false; bContextActive = false;
 	bReconnectRequired = false;
 	NextHeartbeatAt = 0.0;
+	ReconnectAttempts = 0;
 	if (bEndRun || bPreserveRun) { bHeartbeatFailureLogged = false; }
-	if (!bPreserveRun) { SessionWorld.Reset(); SessionPlayer.Reset(); }
-	SessionCompanion.Reset();
-	if (!bPreserveRun) { DesiredRunId.Empty(); }
+	if (!bPreserveRun)
+	{
+		SessionWorld.Reset();
+		SessionPlayer.Reset();
+		SessionCompanion.Reset();
+		DesiredRunId.Empty();
+	}
 	OnConversationReset.Broadcast();
 }
 
-void UCompanionChatSubsystem::FailSession(const FString& Message)
+void UCompanionChatSubsystem::FailSession(const FString& Message, bool bTransient)
 {
+	// Retries re-discover the run, never replay a queued utterance or directive.
+	const bool bProbe = bTransient && PendingLocalSave.IsEmpty() && !DesiredRunId.IsEmpty();
+	const int32 Attempts = bProbe ? FMath::Min(ReconnectAttempts + 1, 6) : 0;
 	const bool bHadPlayerMessage = !PendingLocalSave.IsEmpty() || (ActiveStep.IsValid() && ActiveStep->bPlayerCommand) ||
 		PendingSteps.ContainsByPredicate([](const TSharedPtr<FPendingStep>& Step) { return Step->bPlayerCommand; });
 	const TWeakObjectPtr<UWorld> FailedWorld = SessionWorld;
 	{
-		// Retire gameplay callbacks, but keep the unsent draft on a transport failure.
-		TGuardValue<bool> PreserveChat(bConnectionReset, true);
-		InvalidateSession(false);
+		// LinkLocalSave already cleared the old conversation. Text entered while
+		// the new link is pending belongs to this user, even if validation fails.
+		TGuardValue<bool> PreserveChat(bConnectionReset, bTransient || !PendingLocalSave.IsEmpty());
+		InvalidateSession(false, bProbe);
 	}
 	SessionWorld = FailedWorld;
+	ReconnectAttempts = Attempts;
+	if (bProbe)
+	{
+		NextHeartbeatAt = FPlatformTime::Seconds() + FMath::Min(60.0, HeartbeatInterval * (1 << (Attempts - 1)));
+	}
 	bReconnectRequired = true;
 	ReportFailure(bHadPlayerMessage, Message);
 }

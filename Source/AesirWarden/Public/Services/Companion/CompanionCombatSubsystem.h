@@ -126,6 +126,7 @@ private:
 	bool BuildWorldContext(TSharedRef<FJsonObject>& OutWorld, FString& OutSnapshotId) const;
 	FHttpRequestPtr MakeRequest(const FString& Path, const TSharedPtr<FJsonObject>& Body) const;
 	static bool ReadResponse(FHttpResponsePtr Response, bool bSucceeded, TSharedPtr<FJsonObject>& OutRoot, FString& Error);
+	bool CheckCredential();
 	bool SendControl();
 	void PumpSteps();
 	void SendStep(TSharedPtr<FStep> Step);

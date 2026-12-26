@@ -7,6 +7,6 @@ namespace CompanionLocalProfile
 {
 	// Per OS user, shared by PIE and standalone. Never stores a bearer or a run.
 	FString Path();
-	FString Load(const FString& Filename, const FString& ServiceUrl, const FString& GameId);
-	bool Store(const FString& Filename, const FString& ServiceUrl, const FString& GameId, const FString& SaveId);
+	FString Load(const FString& Filename, const FString& ServiceUrl, const FString& GameId, FString* PlayerId = nullptr);
+	bool Store(const FString& Filename, const FString& ServiceUrl, const FString& GameId, const FString& SaveId, const FString& PlayerId = FString());
 }

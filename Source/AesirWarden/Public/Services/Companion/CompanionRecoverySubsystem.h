@@ -49,6 +49,7 @@ public:
 private:
 	friend struct FCompanionRecoveryHttpAccess;
 	friend class FCompanionRecoveryLifecycleTest;
+	bool IsCurrentSession(int64 Generation);
 	bool TickRecovery(float DeltaTime);
 	void FetchState();
 	void CheckDirective(const CompanionRecovery::FOutboxItem& Item);

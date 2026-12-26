@@ -110,7 +110,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FCompanionChatInputTest,
 void FCompanionChatInputTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
 {
 	for (const TCHAR* Name : {TEXT("AliceDisplayName"), TEXT("DialogueDock"), TEXT("ReplyRows"),
-		TEXT("LocalLinkIsNotDialogue"), TEXT("FailedLinkKeepsDraft"), TEXT("HandoffPreservesDraftAndHistory"), TEXT("RejectedButtonPreservesDraft"),
+		TEXT("LocalLinkIsNotDialogue"), TEXT("FailedLinkKeepsDraft"), TEXT("IdentityFailureClearsDraft"), TEXT("HandoffPreservesDraftAndHistory"), TEXT("RejectedButtonPreservesDraft"),
 		TEXT("RejectedCombatCommandPreservesDraft"), TEXT("EnterUsesCommittedText"),
 		TEXT("AcceptedButtonQueuesOnce"), TEXT("InvalidatingSessionPreservesDraft"),
 		TEXT("BeginCombatHandoffPreservesDraft"), TEXT("ContextUnavailablePreservesDraft")})
@@ -307,6 +307,16 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Setup never enters combat or exploration chat"), Combat->PendingSteps.IsEmpty() && Chat->PendingSteps.IsEmpty());
 		TestFalse(TEXT("Never echo save IDs into chat"), Widget->TranscriptLines.ContainsByPredicate(
 			[Chat](const FString& Line) { return Line.Contains(Chat->CurrentSaveId); }));
+	}
+	else if (Parameters == TEXT("IdentityFailureClearsDraft"))
+	{
+		Chat->bCombatHandoff = false;
+		const FString OriginalLine = TEXT("private transcript");
+		Widget->TranscriptLines.Add(OriginalLine);
+		TestFalse(TEXT("Draft exists before the identity failure"), Input->GetText().IsEmpty());
+		Chat->FailSession(TEXT("身份已变更"));
+		TestTrue(TEXT("Another identity cannot inherit the previous draft"), Input->GetText().IsEmpty());
+		TestFalse(TEXT("Another identity cannot inherit the previous history"), Widget->TranscriptLines.Contains(OriginalLine));
 	}
 	else if (Parameters == TEXT("FailedLinkKeepsDraft"))
 	{

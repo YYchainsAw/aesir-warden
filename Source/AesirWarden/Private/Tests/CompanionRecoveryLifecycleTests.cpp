@@ -92,7 +92,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FCompanionRecoveryLifecycleTest,
 
 void FCompanionRecoveryLifecycleTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
 {
-	for (const TCHAR* Name : {TEXT("LiveAcknowledgementPersistsRemoval"), TEXT("SuspendCancelsTransportAndPreservesFacts"),
+	for (const TCHAR* Name : {TEXT("LiveAcknowledgementPersistsRemoval"), TEXT("SuspendCancelsTransportAndPreservesFacts"), TEXT("TokenRotationBeforeCompletion"),
 		TEXT("DetachedAcknowledgementAfterSuspend"), TEXT("DetachedAcknowledgementAfterScopeSwitch"),
 		TEXT("UnknownGenerationCannotBeUpgraded"), TEXT("ForeignScopeCannotCaptureOrAcknowledge"),
 		TEXT("CurrentEncounterDefersHistoricalArchive"), TEXT("StaleGenerationHeld"),
@@ -124,6 +124,7 @@ bool FCompanionRecoveryLifecycleTest::RunTest(const FString& Case)
 	FString Error;
 	if (!TestTrue(TEXT("Open a dedicated on-disk lifecycle partition"), Recovery->Outbox.Open(F.Directory, F.Origin, F.Binding, Error))) { return false; }
 	Recovery->bSessionActive = true;
+	Recovery->BearerToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
 
 	if (Case == TEXT("LiveAcknowledgementPersistsRemoval"))
 	{
@@ -192,7 +193,7 @@ bool FCompanionRecoveryLifecycleTest::RunTest(const FString& Case)
 			TestEqual(TEXT("The active save's journal is unchanged"), F.Read(OtherPath), OtherBytes);
 		}
 	}
-	else if (Case == TEXT("SuspendCancelsTransportAndPreservesFacts"))
+	else if (Case == TEXT("SuspendCancelsTransportAndPreservesFacts") || Case == TEXT("TokenRotationBeforeCompletion"))
 	{
 		if (!TestTrue(TEXT("Capture the receipt before shutdown"), F.Capture())) { return false; }
 		TestTrue(TEXT("Capture a stable archive operation before a possible transport loss"), Recovery->Outbox.PrepareArchive(0, 7, Error));
@@ -205,7 +206,16 @@ bool FCompanionRecoveryLifecycleTest::RunTest(const FString& Case)
 		UnsentRequest->OnProcessRequestComplete().BindLambda([&CallbackCount](FHttpRequestPtr, FHttpResponsePtr, bool) { ++CallbackCount; });
 		Recovery->ActiveRequest = UnsentRequest;
 		Recovery->BearerToken = TEXT("fixture-only-in-memory");
-		Recovery->SuspendSession();
+		if (Case == TEXT("TokenRotationBeforeCompletion"))
+		{
+			TestFalse(TEXT("Expired callback cannot reset the new session"), Recovery->IsCurrentSession(OldGeneration - 1));
+			TestTrue(TEXT("Current session remains active"), Recovery->bSessionActive);
+			TestFalse(TEXT("Changed credentials reject the current callback"), Recovery->IsCurrentSession(OldGeneration));
+		}
+		else
+		{
+			Recovery->SuspendSession();
+		}
 		TestFalse(TEXT("Suspension releases the active transport"), Recovery->ActiveRequest.IsValid());
 		TestFalse(TEXT("The obsolete callback is unbound before cancellation"), UnsentRequest->OnProcessRequestComplete().IsBound());
 		TestEqual(TEXT("Shutdown did not invoke a transport callback"), CallbackCount, 0);

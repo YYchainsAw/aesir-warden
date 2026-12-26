@@ -275,6 +275,14 @@ bool UCompanionCombatSubsystem::ReadResponse(FHttpResponsePtr Response, bool bSu
 	return true;
 }
 
+bool UCompanionCombatSubsystem::CheckCredential()
+{
+	if (BearerToken.Equals(FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN")), ESearchCase::CaseSensitive)) return true;
+	AbortCombatEncounter(TEXT("CREDENTIAL_CHANGED"));
+	ReportFailure(TEXT("队友战斗凭据已变化，当前遭遇已停止。"));
+	return false;
+}
+
 bool UCompanionCombatSubsystem::SendControl()
 {
 	if (!bHasLease || !PendingControl.IsValid() || ControlRequest.IsValid()) { return false; }
@@ -285,7 +293,7 @@ bool UCompanionCombatSubsystem::SendControl()
 	ControlRequest->OnProcessRequestComplete().BindWeakLambda(this,
 		[this, Operation, Generation](FHttpRequestPtr, FHttpResponsePtr Response, bool bSucceeded)
 		{
-			if (Generation != SessionGeneration || PendingControl != Operation) { return; }
+			if (Generation != SessionGeneration || PendingControl != Operation || !CheckCredential()) { return; }
 			ControlRequest.Reset();
 			TSharedPtr<FJsonObject> Root;
 			FString Error;
@@ -769,12 +777,7 @@ bool UCompanionCombatSubsystem::TickCombat(float)
 		AbortCombatEncounter(TEXT("WORLD_CHANGED"));
 		return true;
 	}
-	if (!bEnding && FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN")) != BearerToken)
-	{
-		AbortCombatEncounter(TEXT("CREDENTIAL_CHANGED"));
-		ReportFailure(TEXT("队友战斗凭据已变化，当前遭遇已停止。"));
-		return true;
-	}
+	if (!bEnding && !CheckCredential()) { return true; }
 	// Death reaches this ticker before the match arbiter resolves the result on the next frame.
 	if (!bEnding && !IsLocalContextUsable()) { EndCombatEncounter(); return true; }
 	if (bEnding && FPlatformTime::Seconds() >= EndingDeadlineAt)
@@ -872,6 +875,7 @@ bool UCompanionCombatSubsystem::BuildWorldContext(TSharedRef<FJsonObject>& OutWo
 
 bool UCompanionCombatSubsystem::SendCombatMessage(const FString& Text)
 {
+	if (bHasLease && !CheckCredential()) return false;
 	const FString Trimmed = Text.TrimStartAndEnd();
 	auto Reject = [this, &Trimmed](const TCHAR* Reason, const TCHAR* Message)
 	{
@@ -966,6 +970,8 @@ void UCompanionCombatSubsystem::SendStep(TSharedPtr<FStep> Step)
 		{
 			if (Generation != SessionGeneration || Step != ActiveStep || Step->Generation != ContextGeneration) { return; }
 			StepRequest.Reset();
+			// HTTP completion can run before the next credential check in TickCombat.
+			if (!CheckCredential()) { return; }
 			TSharedPtr<FJsonObject> Root;
 			FString Error;
 			if (!ReadResponse(Response, bSucceeded, Root, Error))
@@ -1042,6 +1048,7 @@ void UCompanionCombatSubsystem::CompleteStep(const TSharedPtr<FStep>& Step)
 
 bool UCompanionCombatSubsystem::RetryLastCombatRequest()
 {
+	if (bHasLease && !CheckCredential()) return false;
 	if (bControlUncertain && PendingControl.IsValid()) { return SendControl(); }
 	if (bReceiptBlocked && !PendingReceipts.IsEmpty()) { bReceiptBlocked = false; PumpReceipts(); return true; }
 	if (!bHasLease || bEnding || ActiveStep.IsValid() || !UncertainStep.IsValid()) { return false; }
