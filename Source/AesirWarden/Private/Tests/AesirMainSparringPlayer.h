@@ -16,6 +16,7 @@ class UAbilitySystemComponent;
 namespace AesirMainSparring
 {
 bool IsProfile(const FString& Profile);
+bool PlaceAlice(const AActor& Player, const AActor& Boss);
 bool PlacePlayer(AAesirPlayerCharacter* Player, const ACharacter* Boss, float& PlacementDistance);
 
 class FPlayer

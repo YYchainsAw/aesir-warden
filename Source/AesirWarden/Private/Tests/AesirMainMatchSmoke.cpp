@@ -16,8 +16,6 @@
 #include "AnimNotifies/AnimNotify_PlayMontageNotify.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "BrainComponent.h"
-#include "Characters/Companion/AesirCompanionCharacter.h"
-#include "Tests/AesirCompanionSmokeHelpers.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
@@ -538,17 +536,7 @@ private:
 			// Direct combat fixtures bypass the arena gate which normally moves both fighters.
 			if (FParse::Param(FCommandLine::Get(), TEXT("AesirTeamProbe")))
 			{
-				bool bPlacedAlice = false;
-				for (TActorIterator<AAesirCompanionCharacter> It(World.Get()); It; ++It)
-				{
-					if (It->GetCompanionId() != FName(TEXT("companion.alice")) || !It->GetController()) continue;
-					FVector Spawn;
-					bPlacedAlice = AesirCompanionSmoke::FindNavLocationAround(World.Get(), Boss->GetActorLocation(),
-						420.f, 510.f, Boss->GetActorRightVector(), It->GetCapsuleComponent()->GetScaledCapsuleHalfHeight(),
-						{*It, Boss, Player}, Spawn) && It->TeleportTo(Spawn, (Boss->GetActorLocation() - Spawn).Rotation());
-					break;
-				}
-				if (!bPlacedAlice) return Finish(TEXT("Failed to place Alice near the encounter."));
+				if (!AesirMainSparring::PlaceAlice(*Player, *Boss)) return Finish(TEXT("Failed to place Alice near the encounter."));
 				UE_LOG(LogAesirWarden, Display, TEXT("TEAM_PROBE_READY: placed Alice near Boss"));
 			}
 			DamageSourceHandle = ASC->GetGameplayAttributeValueChangeDelegate(UAesirAttributeSet::GetDamageAttribute())

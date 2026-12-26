@@ -52,6 +52,7 @@ struct FSparRound
 {
 	FString Profile;
 	int32 Seed;
+	bool bWithAlice;
 };
 
 bool ParseSparSequence(TArray<FSparRound>& Rounds)
@@ -71,13 +72,14 @@ bool ParseSparSequence(TArray<FSparRound>& Rounds)
 		if (!Entry.Split(TEXT(":"), &Profile, &SeedText) || !AesirMainSparring::IsProfile(Profile))
 			return false;
 
+		const bool bWithAlice = SeedText.RemoveFromEnd(TEXT(":Alice"), ESearchCase::IgnoreCase);
 		const TCHAR* SeedStart = *SeedText;
 		TCHAR* SeedEnd = nullptr;
 		const int64 Seed = FCString::Strtoi64(SeedStart, &SeedEnd, 10);
 		if (SeedEnd == SeedStart || *SeedEnd != 0 || Seed < MIN_int32 || Seed > MAX_int32)
 			return false;
 
-		Rounds.Add(FSparRound{ MoveTemp(Profile), static_cast<int32>(Seed) });
+		Rounds.Add(FSparRound{ MoveTemp(Profile), static_cast<int32>(Seed), bWithAlice });
 	}
 	return true;
 }
@@ -361,7 +363,8 @@ private:
 			{
 				return true;
 			}
-			if (!CaptureCheckpoint(*FString::Printf(TEXT("Retry%d"), Round))) return true;
+			if (!(IsSparSequence() && FParse::Param(FCommandLine::Get(), TEXT("AesirSkipRetryScreenshots"))) &&
+				!CaptureCheckpoint(*FString::Printf(TEXT("Retry%d"), Round))) return true;
 		}
 
 		UE_LOG(LogAesirWarden, Display,
@@ -384,22 +387,28 @@ private:
 			if (!FMath::IsNearlyEqual(PlayerHP, 150.0f) || !FMath::IsNearlyEqual(BossHP, 1000.0f))
 				return Finish(TEXT("Sparring requires the expected fresh 150 HP player and 1000 HP Boss."));
 
+			const FSparRound& Spec = SparRounds[Round];
+			if (Spec.bWithAlice && !AesirMainSparring::PlaceAlice(*Player, *Boss))
+				return Finish(TEXT("Failed to place Alice in the requested spar round."));
+
 			SparStartedAt = FPlatformTime::Seconds();
 			LastSparProgressAt = SparStartedAt;
-			const FSparRound& Spec = SparRounds[Round];
 			SparringPlayer.Begin(Spec.Profile, Spec.Seed, SparStartedAt);
 			UE_LOG(LogAesirWarden, Display,
-				TEXT("MATCH_SPAR_SEQUENCE_SETUP: round=%d profile=%s seed=%d player=%s boss=%s distance=%.1f player_hp=%.1f boss_hp=%.1f"),
+				TEXT("MATCH_SPAR_SEQUENCE_SETUP: round=%d profile=%s seed=%d player=%s boss=%s distance=%.1f player_hp=%.1f boss_hp=%.1f alice=%d"),
 				Round, *Spec.Profile, Spec.Seed, *Player->GetActorLocation().ToCompactString(),
-				*Boss->GetActorLocation().ToCompactString(), PlacementDistance, PlayerHP, BossHP);
+				*Boss->GetActorLocation().ToCompactString(), PlacementDistance, PlayerHP, BossHP, Spec.bWithAlice);
 		}
 		if (!Director->BeginBossCombat(Boss) || Director->GetFlowState() != EAesirLevelFlowState::BossCombat ||
 			Director->BeginBossCombat(Boss))
 		{
 			return Finish(TEXT("The Boss encounter could not be entered exactly once."));
 		}
+		// This delta belongs to the frame before combat, which may include the entire map reload.
+		// Record it separately and start combat sampling on the next tick.
+		UE_LOG(LogAesirWarden, Display, TEXT("MATCH_RETRY_SMOKE_ENTRY: round=%d previous_frame_ms=%.2f"),
+			Round, FApp::GetDeltaTime() * 1000.0);
 		CombatFrameTimes.Reset();
-		CombatFrameTimes.Add(FApp::GetDeltaTime());
 		CurrentBoss = Boss;
 		CurrentBossController = BossController;
 		if (IsSparSequence())
@@ -427,7 +436,7 @@ private:
 	{
 		const FSparRound& Spec = SparRounds[Round];
 		UE_LOG(LogAesirWarden, Display,
-			TEXT("MATCH_SPAR_SEQUENCE_ROUND: round=%d profile=%s seed=%d episode=%s initial_episode=%s status=%s result=%s duration_seconds=%.3f elapsed_seconds=%.3f policy_source=%s policy=%s style=%s requested_style=%s reason=%s player_attacks=%d player_guards=%d player_evades=%d"),
+			TEXT("MATCH_SPAR_SEQUENCE_ROUND: round=%d profile=%s seed=%d episode=%s initial_episode=%s status=%s result=%s duration_seconds=%.3f elapsed_seconds=%.3f policy_source=%s policy=%s style=%s requested_style=%s reason=%s player_attacks=%d player_guards=%d player_evades=%d alice=%d"),
 			Round, *Spec.Profile, Spec.Seed, *Summary.EpisodeId, *CurrentEpisode, Status,
 			*StaticEnum<EAesirBossEpisodeResult>()->GetNameStringByValue(static_cast<int64>(Summary.Result)),
 			Summary.DurationSeconds, FPlatformTime::Seconds() - SparStartedAt,
@@ -436,7 +445,7 @@ private:
 			Summary.StyleId.IsEmpty() ? TEXT("none") : *Summary.StyleId,
 			Summary.RequestedStyleId.IsEmpty() ? TEXT("none") : *Summary.RequestedStyleId,
 			Summary.StyleSelectionReason.IsEmpty() ? TEXT("none") : *Summary.StyleSelectionReason,
-			SparringPlayer.GetAttacks(), SparringPlayer.GetGuards(), SparringPlayer.GetEvades());
+			SparringPlayer.GetAttacks(), SparringPlayer.GetGuards(), SparringPlayer.GetEvades(), Spec.bWithAlice);
 	}
 
 	bool ObserveSparCombat(AAesirCombatPrototypePlayerController* Controller)
@@ -919,7 +928,9 @@ TSharedPtr<FRun> ActiveRun;
 
 FAutoConsoleCommandWithWorldAndArgs RunCommand(
 	TEXT("Aesir.Match.RetrySmoke"),
-	TEXT("Verify retries, or pass Adaptation or SparSequence to verify cross-Retry Boss style selection."),
+	TEXT("Verify retries, or pass Adaptation or SparSequence to verify cross-Retry Boss style selection. ")
+	TEXT("Pair -AesirSparSequence=SparBalanced:7,SparBalanced:7:Alice with -AesirBossStyleSelection=FixedBalanced ")
+	TEXT("for a matched comparison. -AesirSkipRetryScreenshots disables capture in SparSequence only."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		const bool bAdaptation = Args.Num() == 1 && Args[0] == TEXT("Adaptation");
@@ -937,7 +948,7 @@ FAutoConsoleCommandWithWorldAndArgs RunCommand(
 			TArray<FSparRound> Rounds;
 			if (bSparSequence && !ParseSparSequence(Rounds))
 			{
-				UE_LOG(LogAesirWarden, Error, TEXT("MATCH_RETRY_SMOKE_FAIL: SparSequence expects 2 to 12 profile:seed entries in -AesirSparSequence."));
+				UE_LOG(LogAesirWarden, Error, TEXT("MATCH_RETRY_SMOKE_FAIL: SparSequence expects 2 to 12 profile:seed[:Alice] entries in -AesirSparSequence."));
 				FPlatformMisc::RequestExitWithStatus(false, 1);
 				return;
 			}
