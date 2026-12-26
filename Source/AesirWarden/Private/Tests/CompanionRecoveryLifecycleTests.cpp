@@ -99,7 +99,7 @@ void FCompanionRecoveryLifecycleTest::GetTests(TArray<FString>& Names, TArray<FS
 		TEXT("RetentionLimitPreservesEvidence"), TEXT("FutureClockPreservesEvidence"),
 		TEXT("NewInstanceCannotRelabelOldReceipt"), TEXT("StorageFailureRemainsVisible"),
 		TEXT("BackoffPreservesUncertainBatch"), TEXT("CapacityFailureDoesNotFreezeExistingQueue"),
-		TEXT("StatusCallbackCanSuspend"), TEXT("StatusCallbackCanAcknowledge")})
+		TEXT("StatusCallbackCanSuspend"), TEXT("StatusCallbackCanAcknowledge"), TEXT("EmptyQueuePublishesReady")})
 	{
 		Names.Add(Name);
 		Commands.Add(Name);
@@ -126,7 +126,24 @@ bool FCompanionRecoveryLifecycleTest::RunTest(const FString& Case)
 	Recovery->bSessionActive = true;
 	Recovery->BearerToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
 
-	if (Case == TEXT("LiveAcknowledgementPersistsRemoval"))
+	if (Case == TEXT("EmptyQueuePublishesReady"))
+	{
+		CompanionScoped::FBinding Snapshot;
+		FString Generation;
+		Recovery->bHasState = false;
+		Recovery->PublishStatus();
+		TestFalse(TEXT("An open outbox alone is insufficient"), Recovery->ReadRecoveryForTest(Snapshot, Generation));
+		Recovery->bHasState = true;
+		Recovery->PublishStatus();
+		TestTrue(TEXT("Readiness changes even with no pending receipts"), Recovery->bLastPublishedHasState);
+		TestTrue(TEXT("A verified state is available"), Recovery->ReadRecoveryForTest(Snapshot, Generation));
+		TestEqual(TEXT("State belongs to this run"), Snapshot.RunId, F.Binding.RunId);
+		TestEqual(TEXT("Save generation retained"), Generation, F.Generation);
+		Recovery->SuspendSession();
+		TestFalse(TEXT("Travel clears published readiness"), Recovery->bLastPublishedHasState);
+		TestFalse(TEXT("Travel cannot reuse the previous state"), Recovery->ReadRecoveryForTest(Snapshot, Generation));
+	}
+	else if (Case == TEXT("LiveAcknowledgementPersistsRemoval"))
 	{
 		if (!TestTrue(TEXT("Subsystem captures actual feedback before transport"), F.Capture())) { return false; }
 		const FString Path = Recovery->Outbox.GetFilePath();

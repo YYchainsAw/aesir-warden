@@ -583,8 +583,6 @@ void UCompanionChatSubsystem::DiscoverContext()
 				FailSession(TEXT("队友身份或存档会话已变化，请确认存档后重新连接。"));
 				return;
 			}
-			GetGameInstance()->GetSubsystem<UCompanionRecoverySubsystem>()->ObserveBinding(Discovered, ServiceBaseUrl);
-			if (Generation != ContextGeneration) { return; }
 			if (Discovered.RunId == DesiredRunId && !Discovered.RunBindingId.IsEmpty() && Discovered.EncounterId.IsEmpty())
 			{
 				FinishBinding(Discovered);
@@ -613,8 +611,6 @@ void UCompanionChatSubsystem::BindRun(const CompanionScoped::FBinding& Discovere
 			{
 				FailSession(Error, IsTransientConnectionFailure(Response, bSucceeded, Root)); return;
 			}
-			GetGameInstance()->GetSubsystem<UCompanionRecoverySubsystem>()->ObserveBinding(Bound, ServiceBaseUrl);
-			if (Generation != ContextGeneration) { return; }
 			FinishBinding(Bound);
 		});
 	if (!ActiveHttpRequest->ProcessRequest()) { ActiveHttpRequest.Reset(); FailSession(TEXT("无法绑定队友服务。"), true); }
@@ -622,6 +618,11 @@ void UCompanionChatSubsystem::BindRun(const CompanionScoped::FBinding& Discovere
 
 void UCompanionChatSubsystem::FinishBinding(const CompanionScoped::FBinding& Bound)
 {
+	// On a new save the server may not have a recovery snapshot until bind completes.
+	// Start the outbox only for the accepted run, including the resume path.
+	const int64 Generation = ContextGeneration;
+	GetGameInstance()->GetSubsystem<UCompanionRecoverySubsystem>()->ObserveBinding(Bound, ServiceBaseUrl);
+	if (Generation != ContextGeneration) { return; }
 	Binding = Bound;
 	const bool bPersistLink = !PendingLocalSave.IsEmpty() || (!bExplicitSave && LinkedPlayerId.IsEmpty() &&
 		(!FApp::IsUnattended() || FParse::Param(FCommandLine::Get(), TEXT("AesirUseCompanionProfile"))));
@@ -828,6 +829,9 @@ void UCompanionChatSubsystem::HandleAgentStepResponse(FHttpRequestPtr, FHttpResp
 	if (Step->Generation != ContextGeneration) { return; }
 	bHeartbeatFailureLogged = false;
 	ReconnectAttempts = 0;
+#if WITH_DEV_AUTOMATION_TESTS
+	if (!Step->bPlayerCommand) LastHeartbeatRun = Step->Binding.RunId;
+#endif
 	UE_LOG(LogAesirWarden, Display, TEXT("Companion scoped response: request=%s run=%s companion=%s directive=%s elapsed_ms=%.1f origin=%s"),
 		*Step->RequestId, *Step->Binding.RunId, *Step->Binding.CompanionId, bHasDirective ? *Directive.DirectiveId : TEXT("none"),
 		(Now - Step->FirstSentAt) * 1000.0, Step->bPlayerCommand ? TEXT("player_command") : TEXT("heartbeat"));

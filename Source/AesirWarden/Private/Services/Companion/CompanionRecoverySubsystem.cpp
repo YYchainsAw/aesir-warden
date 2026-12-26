@@ -225,7 +225,9 @@ FString UCompanionRecoverySubsystem::GetStatusMessage() const
 void UCompanionRecoverySubsystem::PublishStatus()
 {
 	const FString Message = GetStatusMessage();
-	if (LastPublishedCount == GetPendingReceiptCount() && LastPublishedStatus == Message && LastPublishedCode == LastErrorCode) { return; }
+	if (bLastPublishedHasState == bHasState && LastPublishedCount == GetPendingReceiptCount() &&
+		LastPublishedStatus == Message && LastPublishedCode == LastErrorCode) { return; }
+	bLastPublishedHasState = bHasState;
 	LastPublishedCount = GetPendingReceiptCount();
 	LastPublishedStatus = Message;
 	LastPublishedCode = LastErrorCode;

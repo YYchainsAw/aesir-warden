@@ -123,6 +123,12 @@ public:
 	FString GetChatStatus() const;
 	bool HasPendingMessage() const;
 	bool HasUnconfirmedMessage() const;
+#if WITH_DEV_AUTOMATION_TESTS
+	bool HasConfirmedHeartbeatForTest(const FString& RunId) const
+	{
+		return bBindingReady && Binding.RunId == RunId && LastHeartbeatRun == RunId;
+	}
+#endif
 	bool IsConnectionReset() const { return bConnectionReset; }
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion Chat")
@@ -248,6 +254,9 @@ private:
 	FTSTicker::FDelegateHandle HeartbeatTickerHandle;
 	FDelegateHandle WorldTearDownHandle;
 	double NextHeartbeatAt = 0.0;
+#if WITH_DEV_AUTOMATION_TESTS
+	FString LastHeartbeatRun;
+#endif
 	int32 ReconnectAttempts = 0;
 	int64 ContextGeneration = 0;
 	bool bContextActive = false;
