@@ -48,9 +48,11 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/Guid.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "ProfilingDebugging/MiscTrace.h"
 #include "Services/Boss/AesirBossProcessSubsystem.h"
 #include "Tags/AesirGameplayTags.h"
 #include "Tests/AesirMainSparringPlayer.h"
@@ -58,6 +60,7 @@
 #include "UI/AesirCombatResultWidget.h"
 #include "UI/AesirMainMenuWidget.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
 #include "UnrealClient.h"
 
 namespace AesirMainMatchSmoke
@@ -90,6 +93,13 @@ public:
 		Screenshot = Directory / TEXT("Result.png");
 		UE_LOG(LogAesirWarden, Display, TEXT("MATCH_MAIN_SMOKE_BEGIN: case=%s screenshot=%s"), CaseName(), *Screenshot);
 
+		FCoreDelegates::OnBeginFrame.AddSP(AsShared(), &FRun::BeginFrame);
+		FWorldDelegates::OnWorldTickStart.AddSP(AsShared(), &FRun::BeginWorldTick);
+		FWorldDelegates::OnWorldTickEnd.AddSP(AsShared(), &FRun::EndWorldTick);
+		FCoreUObjectDelegates::GetPreGarbageCollectDelegate().AddSP(AsShared(), &FRun::BeginGC);
+		FCoreUObjectDelegates::GetPostGarbageCollect().AddSP(AsShared(), &FRun::EndGC);
+		FCoreDelegates::OnSyncLoadPackage.AddSP(AsShared(), &FRun::SyncPackage);
+
 		// Match presentation can pause the world. Core ticker still runs and
 		// lets us verify the Slate frame and screenshot after the transition.
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateSP(AsShared(), &FRun::Tick));
@@ -109,6 +119,67 @@ private:
 
 	const TCHAR* CaseName() const { return *RunCase; }
 
+	// FApp's clock advances just after OnBeginFrame, but this test runs in
+	// the core ticker after rendering. Report the previous interval, not
+	// the world tick that's already finished when the delta becomes visible.
+	struct FFrameSample
+	{
+		uint64 Number = 0;
+		uint64 BeginCycles = 0;
+		double Start = 0.;
+		double WorldStart = 0.;
+		double WorldEnd = 0.;
+		double GcSeconds = 0.;
+		int32 SyncLoads = 0;
+		FString LastPackage;
+	};
+
+	FFrameSample CurrentFrame;
+	FFrameSample PreviousFrame;
+	double GcStartedAt = 0.;
+
+	void StopFrameTracking()
+	{
+		FCoreDelegates::OnBeginFrame.RemoveAll(this);
+		FWorldDelegates::OnWorldTickStart.RemoveAll(this);
+		FWorldDelegates::OnWorldTickEnd.RemoveAll(this);
+		FCoreUObjectDelegates::GetPreGarbageCollectDelegate().RemoveAll(this);
+		FCoreUObjectDelegates::GetPostGarbageCollect().RemoveAll(this);
+		FCoreDelegates::OnSyncLoadPackage.RemoveAll(this);
+	}
+
+	void BeginFrame()
+	{
+		PreviousFrame = MoveTemp(CurrentFrame);
+		CurrentFrame = {};
+		CurrentFrame.Number = GFrameCounter;
+		CurrentFrame.BeginCycles = FPlatformTime::Cycles64();
+		CurrentFrame.Start = FPlatformTime::Seconds();
+	}
+
+	void BeginWorldTick(UWorld* InWorld, ELevelTick, float)
+	{
+		if (InWorld == World.Get()) CurrentFrame.WorldStart = FPlatformTime::Seconds();
+	}
+
+	void EndWorldTick(UWorld* InWorld, ELevelTick, float)
+	{
+		if (InWorld == World.Get()) CurrentFrame.WorldEnd = FPlatformTime::Seconds();
+	}
+
+	void BeginGC() { GcStartedAt = FPlatformTime::Seconds(); }
+	void EndGC()
+	{
+		if (GcStartedAt > 0.) CurrentFrame.GcSeconds += FPlatformTime::Seconds() - GcStartedAt;
+		GcStartedAt = 0.;
+	}
+
+	void SyncPackage(const FString& Package)
+	{
+		++CurrentFrame.SyncLoads;
+		CurrentFrame.LastPackage = Package;
+	}
+
 	void RecordCombatFrame()
 	{
 		// FApp reports the preceding frame. Keep all samples, including readbacks,
@@ -126,6 +197,22 @@ private:
 			UE_LOG(LogAesirWarden, Display,
 				TEXT("MATCH_MAIN_SMOKE_HITCH: case=%s sample_frame=%llu delta_ms=%.2f phase=%d last_capture_request=%llu last_capture_processed=%llu"),
 				CaseName(), GFrameCounter, Delta * 1000., bPhaseTwo ? 2 : 1, CaptureRequestFrame, CaptureProcessedFrame);
+			const auto& Frame = PreviousFrame;
+			if (Frame.Start > 0. && Frame.Number + 1 == GFrameCounter)
+			{
+				// Wall segments include the previous cap wait. FApp delta instead
+				// includes the current wait (sample_wait_ms). Post-world
+				// includes viewport rendering, frame sync and the core ticker.
+				const bool bTicked = Frame.WorldStart >= Frame.Start && Frame.WorldEnd >= Frame.WorldStart;
+				TRACE_BOOKMARK_CYCLES(Frame.BeginCycles, TEXT("Aesir hitch frame %llu (%.2f ms)"), Frame.Number, Delta * 1000.);
+				UE_LOG(LogAesirWarden, Display,
+					TEXT("MATCH_MAIN_SMOKE_HITCH_TIMING: frame=%llu wall_ms=%.2f sample_wait_ms=%.2f pre_world_ms=%.2f world_ms=%.2f post_world_ms=%.2f gc_ms=%.2f sync_loads=%d last_package=%s"),
+					Frame.Number, (CurrentFrame.Start - Frame.Start) * 1000., FApp::GetIdleTime() * 1000.,
+					bTicked ? (Frame.WorldStart - Frame.Start) * 1000. : -1.,
+					bTicked ? (Frame.WorldEnd - Frame.WorldStart) * 1000. : -1.,
+					bTicked ? (CurrentFrame.Start - Frame.WorldEnd) * 1000. : -1.,
+					Frame.GcSeconds * 1000., Frame.SyncLoads, Frame.SyncLoads ? *Frame.LastPackage : TEXT("none"));
+			}
 		}
 	}
 
@@ -210,6 +297,7 @@ private:
 			TEXT("MATCH_MAIN_SMOKE_QUIT: case=%s button=%s result_events=%d engine_exit_requested=true screenshot=%s"),
 			CaseName(), *Button->GetName(), ResultEvents, *Screenshot);
 		bFinished = true;
+		StopFrameTracking();
 		GameMode->OnMatchFinished.Remove(MatchFinishedHandle);
 		// The button's production handler owns shutdown. Returning stops only our ticker.
 		return false;
@@ -218,6 +306,7 @@ private:
 	bool Finish(const TCHAR* Error = nullptr)
 	{
 		bFinished = true;
+		StopFrameTracking();
 		if (CaptureHandle.IsValid())
 		{
 			FScreenshotRequest::OnScreenshotRequestProcessed().Remove(CaptureHandle);
