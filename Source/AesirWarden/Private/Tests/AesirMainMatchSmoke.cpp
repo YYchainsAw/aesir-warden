@@ -97,6 +97,8 @@ public:
 		FWorldDelegates::OnWorldTickStart.AddSP(AsShared(), &FRun::BeginWorldTick);
 		FWorldDelegates::OnWorldTickEnd.AddSP(AsShared(), &FRun::EndWorldTick);
 		FCoreUObjectDelegates::GetPreGarbageCollectDelegate().AddSP(AsShared(), &FRun::BeginGC);
+		FCoreUObjectDelegates::GetGarbageCollectStartedDelegate().AddSP(AsShared(), &FRun::BeginMark);
+		FCoreUObjectDelegates::PostReachabilityAnalysis.AddSP(AsShared(), &FRun::EndMark);
 		FCoreUObjectDelegates::GetPostGarbageCollect().AddSP(AsShared(), &FRun::EndGC);
 		FCoreDelegates::OnSyncLoadPackage.AddSP(AsShared(), &FRun::SyncPackage);
 
@@ -130,6 +132,8 @@ private:
 		double WorldStart = 0.;
 		double WorldEnd = 0.;
 		double GcSeconds = 0.;
+		double PreGcSeconds = 0.;
+		double MarkSeconds = 0.;
 		int32 SyncLoads = 0;
 		FString LastPackage;
 	};
@@ -137,6 +141,9 @@ private:
 	FFrameSample CurrentFrame;
 	FFrameSample PreviousFrame;
 	double GcStartedAt = 0.;
+	double MarkStartedAt = 0.;
+	uint64 GcStartFrame = 0;
+	int32 CombatSyncLoads = 0;
 
 	void StopFrameTracking()
 	{
@@ -144,6 +151,8 @@ private:
 		FWorldDelegates::OnWorldTickStart.RemoveAll(this);
 		FWorldDelegates::OnWorldTickEnd.RemoveAll(this);
 		FCoreUObjectDelegates::GetPreGarbageCollectDelegate().RemoveAll(this);
+		FCoreUObjectDelegates::GetGarbageCollectStartedDelegate().RemoveAll(this);
+		FCoreUObjectDelegates::PostReachabilityAnalysis.RemoveAll(this);
 		FCoreUObjectDelegates::GetPostGarbageCollect().RemoveAll(this);
 		FCoreDelegates::OnSyncLoadPackage.RemoveAll(this);
 	}
@@ -167,11 +176,28 @@ private:
 		if (InWorld == World.Get()) CurrentFrame.WorldEnd = FPlatformTime::Seconds();
 	}
 
-	void BeginGC() { GcStartedAt = FPlatformTime::Seconds(); }
+	void BeginGC()
+	{
+		GcStartFrame = GFrameCounter;
+		GcStartedAt = FPlatformTime::Seconds();
+	}
+	void BeginMark()
+	{
+		MarkStartedAt = FPlatformTime::Seconds();
+		if (GcStartedAt > 0. && GcStartFrame == GFrameCounter) CurrentFrame.PreGcSeconds += MarkStartedAt - GcStartedAt;
+	}
+	void EndMark()
+	{
+		if (MarkStartedAt > 0. && GcStartFrame == GFrameCounter) CurrentFrame.MarkSeconds += FPlatformTime::Seconds() - MarkStartedAt;
+		MarkStartedAt = 0.;
+	}
 	void EndGC()
 	{
-		if (GcStartedAt > 0.) CurrentFrame.GcSeconds += FPlatformTime::Seconds() - GcStartedAt;
+		// An incremental collection can span frames. Never charge its elapsed wall
+		// time (including unrelated ticks) to the frame in which it completed.
+		if (GcStartedAt > 0. && GcStartFrame == GFrameCounter) CurrentFrame.GcSeconds += FPlatformTime::Seconds() - GcStartedAt;
 		GcStartedAt = 0.;
+		MarkStartedAt = 0.;
 	}
 
 	void SyncPackage(const FString& Package)
@@ -186,6 +212,18 @@ private:
 		// and log the frame numbers so a capture can be correlated after the run.
 		const double Delta = FApp::GetDeltaTime();
 		CombatFrameTimes.Add(Delta);
+		if (PreviousFrame.Start > 0. && PreviousFrame.Number + 1 == GFrameCounter)
+		{
+			CombatSyncLoads += PreviousFrame.SyncLoads;
+			if (PreviousFrame.GcSeconds > 0.)
+			{
+				// Callback intervals include engine bookkeeping. Use Insights for exact event durations.
+				UE_LOG(LogAesirWarden, Display,
+					TEXT("MATCH_MAIN_SMOKE_GC: frame=%llu gc_ms=%.2f pre_to_start_ms=%.2f start_to_post_reachability_ms=%.2f"),
+					PreviousFrame.Number, PreviousFrame.GcSeconds * 1000., PreviousFrame.PreGcSeconds * 1000.,
+					PreviousFrame.MarkSeconds * 1000.);
+			}
+		}
 		const auto* Actions = BossController.IsValid() ? BossController->GetBossActionComponent() : nullptr;
 		const bool bPhaseTwo = Actions && Actions->IsPhaseTwo();
 		if (bPhaseTwo)
@@ -243,8 +281,8 @@ private:
 	{
 		const auto Perf = CombatFrameTimes.Summarize();
 		UE_LOG(LogAesirWarden, Display,
-			TEXT("MATCH_MAIN_SMOKE_PERF: case=%s frames=%d avg_fps=%.1f avg_frame_ms=%.2f p95_frame_ms=%.2f max_frame_ms=%.2f"),
-			CaseName(), Perf.Frames, Perf.AverageFps, Perf.AverageMs, Perf.P95Ms, Perf.MaxMs);
+			TEXT("MATCH_MAIN_SMOKE_PERF: case=%s frames=%d avg_fps=%.1f avg_frame_ms=%.2f p95_frame_ms=%.2f max_frame_ms=%.2f sync_loads=%d"),
+			CaseName(), Perf.Frames, Perf.AverageFps, Perf.AverageMs, Perf.P95Ms, Perf.MaxMs, CombatSyncLoads);
 		const auto Phase = PhaseTwoFrameTimes.Summarize();
 		if (Phase.Frames > 0)
 		{
@@ -551,6 +589,7 @@ private:
 		}
 		BossController = BossAI;
 		CombatFrameTimes.Reset();
+		CombatSyncLoads = 0;
 		PhaseTwoFrameTimes.Reset();
 		RecordCombatFrame();
 		BossName = Boss->GetPathName();
