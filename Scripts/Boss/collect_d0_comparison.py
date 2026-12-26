@@ -272,6 +272,50 @@ def optional_mean(values) -> float | None:
     return rounded(fmean(samples)) if samples else None
 
 
+ACTION_RESULTS = {
+    "Accepted", "InvalidAvatar", "InvalidTarget", "NotAuthority", "Dead", "Stunned",
+    "Busy", "MissingAbilitySystem", "NotConfigured", "AbilityNotGranted", "BlockedByGAS",
+}
+
+
+def audit_decisions(decisions: list[dict], source: str) -> dict:
+    """Compare the request-time mask with the UE outcome, never inferring a hit from activation."""
+    previous_sequence = -1
+    results, suggestions, replacements = Counter(), Counter(), []
+    for index, row in enumerate(decisions):
+        sequence, action = row["observation_sequence"], row["action_id"]
+        if (type(row["decision_index"]) is not int or row["decision_index"] != index
+                or type(sequence) is not int or sequence <= previous_sequence
+                or row["observation_schema_version"] != 4 or row["policy_source"] != source):
+            raise ValueError(f"decision {index}: inconsistent observation sequence, schema or policy")
+        previous_sequence = sequence
+        if (type(action) is not int or not 0 <= action < len(ACTION_NAMES)
+                or row["action"] != ACTION_NAMES[action] or row["action_result"] not in ACTION_RESULTS):
+            raise ValueError(f"decision {index}: invalid action identity or result")
+        features = row["observation"]
+        if (not isinstance(features, list) or len(features) != 26
+                or any(type(v) not in (float, int) or not math.isfinite(v) for v in features)
+                or any(v not in (0, 1) for v in features[17:]) or features[23] != 0 or action == 6):
+            raise ValueError(f"decision {index}: invalid schema-4 vector, mask or reserved action")
+        if source == "ReinforcementLearning":
+            # The world can change during HTTP inference. Only the model's original
+            # suggestion must match the old mask, including when UE closes distance.
+            model = row["model_action_id"]
+            if (row["observation_valid"] is not True or type(model) is not int
+                    or not 0 <= model < len(ACTION_NAMES) or row["model_action"] != ACTION_NAMES[model]
+                    or not features[17 + model]):
+                raise ValueError(f"decision {index}: invalid or masked model suggestion")
+            suggestions[row["model_action"]] += 1
+            if model != action:
+                if (model, action) != (8, 4) or row.get("policy_requested_action_id") != model:
+                    raise ValueError(f"decision {index}: unexpected UE action substitution")
+                replacements.append({"sequence": sequence, "from": row["model_action"], "to": row["action"]})
+        elif row["action_result"] == "Accepted" and not features[17 + action]:
+            raise ValueError(f"decision {index}: BT activated a masked action")
+        results[row["action_result"]] += 1
+    return {"action_results": dict(results), "model_actions": dict(suggestions), "substitutions": replacements}
+
+
 def read_episode(path: Path) -> dict:
     raw = read_json(path)
     summary, decisions = raw["episode"], raw["decisions"]
@@ -284,15 +328,16 @@ def read_episode(path: Path) -> dict:
     if (any(type(count) is not int or count < 0 for count in counts) or not isinstance(decisions, list)
             or total != len(decisions) or total != accepted + rejected):
         raise ValueError("inconsistent telemetry decision counts")
+    audit = audit_decisions(decisions, source)
+    if audit["action_results"].get("Accepted", 0) != accepted:
+        raise ValueError("accepted count differs from the actual decision results")
     actions, times = Counter(), []
     for decision in decisions:
-        action = decision["action_id"]
-        if (decision["policy_source"] != source or type(action) is not int or not 0 <= action < len(ACTION_NAMES)):
-            raise ValueError("decision action or source does not match episode telemetry")
-        actions[ACTION_NAMES[action]] += 1
+        actions[decision["action"]] += 1
         if source == "ReinforcementLearning":
             times.append(number(decision["policy_evaluation_milliseconds"]))
     return {
+        **audit,
         "id": episode_id, "source": source, "model_id": summary["policy_identifier"], "result": summary["result"],
         "style_id": summary["style_id"], "requested_style_id": summary["requested_style_id"],
         "style_selection_reason": summary["style_selection_reason"], "duration_s": number(summary["duration_seconds"]),
