@@ -15,7 +15,8 @@ inline constexpr FBody Nod{TEXT("gesture.nod"), TEXT("Nod")};
 inline constexpr FBody Agree{TEXT("gesture.enthusiastic_nod"), TEXT("Agree")};
 inline constexpr FBody Think{TEXT("gesture.think"), TEXT("Think")};
 inline constexpr FBody LookAway{TEXT("gesture.look_away"), TEXT("LookAway")};
-inline constexpr FBody Bodies[] = {Nod, Agree, Think, LookAway};
+inline constexpr FBody Wave{TEXT("gesture.small_wave"), TEXT("Wave")};
+inline constexpr FBody Bodies[] = {Nod, Agree, Think, LookAway, Wave};
 
 struct FExpression
 {
@@ -61,7 +62,6 @@ inline FString Resolve(const FString& Emotion, const FString& Face, const FStrin
 	FBody Body = Mood ? Mood->DefaultBody : (Expression ? Expression->DefaultBody : Nod);
 	for (const FBody& Candidate : Bodies)
 		if (Gesture == Candidate.Gesture) Body = Candidate;
-	if (Gesture == TEXT("gesture.small_wave")) Body = Agree;
 	if (Gesture == TEXT("gesture.fold_arms")) Body = Think;
 	if (Gesture == TEXT("gesture.step_closer")) Body = Nod;
 	return Expression ? Key(Body, *Expression) : FString(Body.Gesture);

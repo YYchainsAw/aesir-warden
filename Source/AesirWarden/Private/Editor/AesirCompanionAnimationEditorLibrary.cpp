@@ -28,6 +28,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "Misc/CommandLine.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Serialization/JsonSerializer.h"
@@ -478,20 +479,30 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceDialogueAssets()
 
 	// Seconds in the authored emote. Sample brows/lids separately from the
 	// smile so concern and focus do not inherit a grin. Never copy the stunt.
-	struct FSample { double EyesStart, EyesEnd, MouthStart, MouthEnd, Strength; };
+	// Additional lift in cm in the reference mesh. Shoulder portraits
+	// need clearer corners while the central lips retain the original jaw motion.
+	struct FSample { double EyesStart, EyesEnd, MouthStart, MouthEnd, Strength, CornerLift; };
 	const TMap<FString, FSample> Samples = {
-		{TEXT("Bright"),     {.75, 1.42, .75, 1.42, .92}},
-		{TEXT("Excited"),    {2.63, 3.55, 2.63, 3.55, 1.}},
-		{TEXT("Pleased"),    {1.08, 1.49, 1.10, 1.95, .65}},
-		{TEXT("Concerned"),  {2.70, 3.12, .00, .30, .84}},
-		{TEXT("Shy"),        {1.29, 1.96, 1.33, 1.96, .82}},
-		{TEXT("Teasing"),    {8.89, 9.49, 8.89, 9.49, .93}},
-		{TEXT("Serious"),    {8.95, 9.55, .00, .30, 1.}},
-		{TEXT("Thoughtful"), {.30, .82, .62, .81, .76}},
+		{TEXT("Bright"),     {2.75, 3.16, .92, 1.45, 1., .40}},
+		{TEXT("Excited"),    {2.72, 3.38, 2.80, 3.46, 1., .37}},
+		{TEXT("Pleased"),    {1.38, 1.94, 1.10, 1.95, .96, .26}},
+		{TEXT("Concerned"),  {2.74, 3.12, .00, .30, 1., -.21}},
+		{TEXT("Shy"),        {1.29, 1.96, 1.33, 1.96, .90, .16}},
+		{TEXT("Teasing"),    {8.89, 9.49, 8.89, 9.49, 1., .21}},
+		{TEXT("Serious"),    {8.95, 9.55, .00, .30, 1., -.12}},
+		{TEXT("Thoughtful"), {.30, .82, .62, .81, .94, -.05}},
 	};
+	const bool bRebake = FParse::Param(FCommandLine::Get(), TEXT("AesirRebakeDialogue"));
 	const FReferenceSkeleton& Ref = Mesh->GetRefSkeleton();
 	const int32 FaceRoot = Ref.FindBoneIndex(TEXT("faceAttach"));
 	if (FaceRoot == INDEX_NONE) return Fail(TEXT("Missing Sparrow face root."));
+	auto ParentRotation = [&Ref](FName Bone)
+	{
+		FQuat Rotation = FQuat::Identity;
+		for (int32 P = Ref.GetParentIndex(Ref.FindBoneIndex(Bone)); P >= 0; P = Ref.GetParentIndex(P))
+			Rotation = Ref.GetRefBonePose()[P].GetRotation() * Rotation;
+		return Rotation.GetNormalized();
+	};
 	TArray<FName> Tracks;
 	for (int32 Index = 0; Index < Ref.GetRawBoneNum(); ++Index)
 		if (Ref.BoneIsChildOf(Index, FaceRoot) && Face->IsValidBoneTrackName(Ref.GetBoneName(Index)))
@@ -511,15 +522,19 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceDialogueAssets()
 			const FSample* Sample = Samples.Find(Expression.Clip);
 			if (!Sample) return Fail(TEXT("Missing face sample range."));
 			const FString Package = AliceDialogue::Package(Body, Expression);
+			UAnimSequence* Clip = nullptr;
 			if (FPackageName::DoesPackageExist(Package))
 			{
-				const UAnimSequence* Existing = Load<UAnimSequence>(ObjectPath(Package));
-				if (!Existing || Existing->GetSkeleton() != Skeleton || Existing->HasRootMotion() ||
-					!Existing->Notifies.IsEmpty() || !FMath::IsNearlyEqual(Base->GetPlayLength(), Existing->GetPlayLength()))
+				Clip = Load<UAnimSequence>(ObjectPath(Package));
+				if (!Clip || Clip->GetSkeleton() != Skeleton || Clip->HasRootMotion() || Clip->GetOutermost()->IsDirty() ||
+					!Clip->Notifies.IsEmpty() || !Clip->GetDataModel() ||
+					Clip->GetDataModel()->GetNumberOfKeys() != Base->GetDataModel()->GetNumberOfKeys() ||
+					!FMath::IsNearlyEqual(Base->GetPlayLength(), Clip->GetPlayLength()))
 					return Fail(TEXT("Incompatible existing dialogue clip. Preserved."));
-				continue;
+				if (!bRebake) continue;
 			}
-			UAnimSequence* Clip = CopySparrowClip(Base, Package, Skeleton, Mesh);
+			const bool bNewClip = !Clip;
+			if (bNewClip) Clip = CopySparrowClip(Base, Package, Skeleton, Mesh);
 			IAnimationDataController& Control = Clip->GetController();
 			const IAnimationDataModel* Model = Base->GetDataModel();
 			{
@@ -529,6 +544,15 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceDialogueAssets()
 					const FString Label = Bone.ToString();
 					const bool bUpper = Label.Contains(TEXT("brow")) || Label.Contains(TEXT("eye"));
 					const bool bHasTrack = Model->IsValidBoneTrackName(Bone);
+					const double Lift = Label.EndsWith(TEXT("_lip_corner")) ? 1. :
+						(Label.Contains(TEXT("_lip_")) && Label.EndsWith(TEXT("_outer")) ? .45 : 0.);
+					const FQuat Parent = ParentRotation(Bone);
+					// The source emote smirks on one side. Mirror its left displacement
+					// across the face for friendly smiles, but keep the asymmetric tease.
+					const FName Left(*FString::Printf(TEXT("L%s"), *Label.Mid(1)));
+					const bool bMirror = Lift > 0. && Label.StartsWith(TEXT("R_")) &&
+						Sample->CornerLift > 0. && FStringView(Expression.Clip) != TEXT("Teasing") &&
+						Face->IsValidBoneTrackName(Left);
 					TArray<FVector> Positions, Scales;
 					TArray<FQuat> Rotations;
 					for (int32 Frame = 0; Frame < Model->GetNumberOfKeys(); ++Frame)
@@ -540,19 +564,30 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceDialogueAssets()
 							Face->GetFrameRate().AsFrameTime(Seconds), EAnimInterpolationType::Linear);
 						FTransform Key = bHasTrack ? Model->GetBoneTrackTransform(Bone, FFrameNumber(Frame))
 							: Ref.GetRefBonePose()[Ref.FindBoneIndex(Bone)];
-						const double Weight = Sample->Strength * FMath::SmoothStep(0., .20, T) * FMath::SmoothStep(0., .23, 1. - T);
-						Key.BlendWith(Pose, Weight);
+						const FVector Neutral = Key.GetTranslation();
+						const double Envelope = FMath::SmoothStep(0., .16, T) * FMath::SmoothStep(0., .20, 1. - T);
+						Key.BlendWith(Pose, Sample->Strength * Envelope);
+						if (bMirror)
+						{
+							const FVector SourceOffset = Face->EvaluateBoneTrackTransform(Left,
+								Face->GetFrameRate().AsFrameTime(Seconds), EAnimInterpolationType::Linear).GetTranslation()
+								- Face->GetBoneTrackTransform(Left, FFrameNumber(0)).GetTranslation();
+							FVector Mirrored = ParentRotation(Left).RotateVector(SourceOffset);
+							Mirrored.X *= -1.;
+							Key.SetTranslation(Neutral + Parent.UnrotateVector(Mirrored) * (Sample->Strength * Envelope));
+						}
+						Key.AddToTranslation(Parent.UnrotateVector(FVector::UpVector) * (Lift * Sample->CornerLift * Envelope));
 						Positions.Add(Key.GetTranslation());
 						Rotations.Add(Key.GetRotation());
 						Scales.Add(Key.GetScale3D());
 					}
-					if ((!bHasTrack && !Control.AddBoneCurve(Bone, false)) ||
+					if ((!Clip->GetDataModel()->IsValidBoneTrackName(Bone) && !Control.AddBoneCurve(Bone, false)) ||
 						!Control.SetBoneTrackKeys(Bone, Positions, Rotations, Scales, false))
 						return Fail(TEXT("Failed to bake an Alice facial track."));
 				}
 			}
 			Clip->PostEditChange();
-			FAssetRegistryModule::AssetCreated(Clip);
+			if (bNewClip) FAssetRegistryModule::AssetCreated(Clip);
 			if (!Save(Clip)) return Fail(TEXT("Could not save Alice dialogue clip."));
 		}
 	}
@@ -561,6 +596,58 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceDialogueAssets()
 	return false;
 #endif
 }
+
+#if WITH_EDITOR
+namespace AesirCompanionAnimationEditor
+{
+// Sparrow faces +Y. The free arm extends along local -X and curls about +Z.
+// Solve the raised pose in mesh space, then blend it into the resting local tracks.
+FQuat WaveRotation(FName Bone, FQuat Rest, FQuat ShoulderParent, double Time)
+{
+	const double Lift = FMath::SmoothStep(.08, .67, Time) * FMath::SmoothStep(0., .62, 2.28 - Time);
+	const double Pulse = FMath::Sin((Time - .68) * 2. * UE_PI / .64)
+		* FMath::SmoothStep(.42, .75, Time) * FMath::SmoothStep(0., .36, 1.93 - Time);
+	const FVector Upper = FVector(-.68, .53, -.50).GetSafeNormal();
+	const FVector Lower = FVector(.12 * Pulse, .40, 1.).GetSafeNormal();
+	const FQuat Shoulder = FRotationMatrix::MakeFromXY(-Upper, -Lower).ToQuat();
+	const FQuat Elbow(FVector::UpVector, FMath::Acos(Upper.Dot(Lower)));
+	FQuat Target;
+	if (Bone == TEXT("upperarm_r"))
+		Target = ShoulderParent.Inverse() * Shoulder;
+	else if (Bone == TEXT("lowerarm_r"))
+		Target = Elbow;
+	else if (Bone == TEXT("hand_r"))
+	{
+		// Palm toward the player. The wrist follows the forearm through two arcs.
+		const FVector Fingers(.32 * Pulse, .06, 1.);
+		const FQuat Palm = FRotationMatrix::MakeFromXY(-Fingers, FVector(.28, 1., 0.)).ToQuat();
+		Target = (Shoulder * Elbow).Inverse() * Palm;
+	}
+	else
+	{
+		const FString Name = Bone.ToString();
+		if (!Name.EndsWith(TEXT("_r"))) return Rest;
+		if (Name.StartsWith(TEXT("thumb_")))
+		{
+			if (Bone == TEXT("thumb_01_r")) return Rest;
+			Target = FQuat(FVector::UpVector, -.23);
+		}
+		else
+		{
+			double Spread;
+			if (Name.StartsWith(TEXT("index_"))) Spread = .09;
+			else if (Name.StartsWith(TEXT("middle_"))) Spread = .02;
+			else if (Name.StartsWith(TEXT("ring_"))) Spread = -.05;
+			else if (Name.StartsWith(TEXT("pinky_"))) Spread = -.14;
+			else return Rest;
+			Target = FQuat(FVector::RightVector, Name.EndsWith(TEXT("_01_r")) ? Spread : 0.)
+				* FQuat(FVector::UpVector, -.09);
+		}
+	}
+	return FQuat::Slerp(Rest, Target, Lift).GetNormalized();
+}
+}
+#endif
 
 bool UAesirCompanionAnimationEditorLibrary::CreateCompanionExplorationAssets()
 {
@@ -623,6 +710,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateCompanionExplorationAssets()
 		{ TEXT("Relaxed"), {{0}, {Idle->GetPlayLength()}} },
 		{ TEXT("Nod"), {{0}, {.21,0,3}, {.49,0,-17}, {.81,0,2}, {1.15}} },
 		{ TEXT("Agree"), {{0}, {.18,0,4}, {.41,0,-18}, {.66,0,3}, {.88,0,-11}, {1.24,0,1}, {1.51}} },
+		{ TEXT("Wave"), {{0}, {.44,4,3,-2}, {.88,2,-4,-5}, {1.53,0,1,-4}, {2.32}} },
 		{ TEXT("Think"), {{0}, {.58,-12,-8,5}, {1.38,-18,-13,8}, {1.91,-14,-11,7}, {2.61,2,1}, {2.99}} },
 		{ TEXT("LookAway"), {{0}, {.57,32,-4,-4}, {1.19,36,-6,-5}, {1.75,29,-3,-3}, {2.47}} },
 		{ TEXT("GlanceLeft"), {{0}, {.52,-48,4,-3}, {1.44,-50,2,-2}, {2.12}} },
@@ -642,6 +730,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateCompanionExplorationAssets()
 	for (const FGesture& Clip : Clips)
 	{
 		const FString Name = FString(TEXT("AS_Alice_")) + Clip.Name;
+		const bool bWave = FStringView(Clip.Name) == TEXT("Wave");
 		const FString Package = TEXT("/Game/Aesir/Animations/Companions/Alice/Exploration/") + Name;
 		if (FPackageName::DoesPackageExist(Package))
 		{
@@ -694,6 +783,19 @@ bool UAesirCompanionAnimationEditorLibrary::CreateCompanionExplorationAssets()
 							Parent = (Track ? (*Track)[Index] : Ref.GetRefBonePose()[P]).GetRotation() * Parent;
 						}
 						Local = (Parent.Inverse() * Delta * Parent * Local).GetNormalized();
+					}
+					if (bWave)
+					{
+						FQuat Parent = FQuat::Identity;
+						if (Bone == TEXT("upperarm_r"))
+						{
+							for (int32 P = Ref.GetParentIndex(Ref.FindBoneIndex(Bone)); P >= 0; P = Ref.GetParentIndex(P))
+							{
+								const auto* Track = Samples.Find(Ref.GetBoneName(P));
+								Parent = (Track ? (*Track)[Index] : Ref.GetRefBonePose()[P]).GetRotation() * Parent;
+							}
+						}
+						Local = WaveRotation(Bone, Local, Parent, Frame / Rate.AsDecimal());
 					}
 					Positions.Add(Base.GetTranslation());
 					Scales.Add(Base.GetScale3D());

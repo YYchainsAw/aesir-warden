@@ -117,6 +117,10 @@ bool FAliceDialoguePresentationTest::RunTest(const FString& Parameters)
 		AliceDialogue::Resolve(TEXT("unknown"), TEXT("/Game/Other"), TEXT("gesture.kick")), FString(TEXT("gesture.nod")));
 	TestEqual(TEXT("Step closer is an in-place cue"), AliceDialogue::Resolve(TEXT("emotion.shy"),
 		TEXT(""), TEXT("gesture.step_closer")), FString(TEXT("gesture.dialogue.Nod.Shy")));
+	TestEqual(TEXT("Wave keeps the requested expression"), AliceDialogue::Resolve(TEXT("emotion.pleased"),
+		TEXT(""), TEXT("gesture.small_wave")), FString(TEXT("gesture.dialogue.Wave.Pleased")));
+	TestEqual(TEXT("Gesture-only wave uses the neutral wave"), AliceDialogue::Resolve(TEXT(""),
+		TEXT(""), TEXT("gesture.small_wave")), FString(TEXT("gesture.small_wave")));
 	Presentation->SetStringField(TEXT("reply_text"), TEXT("Different."));
 	TestFalse(TEXT("Divergent text rejected"), Validate(Root));
 	Presentation->SetStringField(TEXT("reply_text"), TEXT("Thanks."));

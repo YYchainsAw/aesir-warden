@@ -207,10 +207,8 @@ void AAesirCompanionCharacter::LoadExplorationGestures()
 		if (auto* Clip = LoadObject<UAnimSequence>(nullptr, *Path))
 			ExplorationGestures.Emplace(Id, TStrongObjectPtr<UAnimSequence>(Clip));
 	};
-	AddGesture(TEXT("gesture.nod"), TEXT("Nod"));
-	AddGesture(TEXT("gesture.enthusiastic_nod"), TEXT("Agree"));
-	AddGesture(TEXT("gesture.think"), TEXT("Think"));
-	AddGesture(TEXT("gesture.look_away"), TEXT("LookAway"));
+	for (const auto& Body : AliceDialogue::Bodies)
+		AddGesture(Body.Gesture, Body.Clip);
 	AddGesture(TEXT("gesture.look_around"), TEXT("LookAround"));
 	AddGesture(TEXT("idle"), TEXT("Relaxed"));
 	AddGesture(TEXT("walk"), TEXT("Walk"));
@@ -335,7 +333,10 @@ bool AAesirCompanionCharacter::PlayExplorationGesture(const FString& GestureId, 
 		}
 		else if (!bGestureInterruptible || (!bReply && ExplorationClip != TEXT("idle"))) return false;
 	}
-	if (!PlayExplorationClip(GestureId, 1.f, bIdle)) return false;
+	// Give short dialogue nods enough time to read the expression past the blend-in.
+	const bool bShortReply = GestureId.StartsWith(TEXT("gesture.dialogue.Nod.")) ||
+		GestureId.StartsWith(TEXT("gesture.dialogue.Agree."));
+	if (!PlayExplorationClip(GestureId, bShortReply ? .76f : 1.f, bIdle)) return false;
 	bGestureInterruptible = bInterruptible;
 	UE_LOG(LogAesirWarden, Verbose, TEXT("Alice gesture: %s reply=%d"), *GestureId, bReply);
 	return true;
