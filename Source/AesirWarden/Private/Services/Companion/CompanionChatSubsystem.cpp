@@ -699,6 +699,8 @@ void UCompanionChatSubsystem::SendAgentStep(TSharedPtr<FPendingStep> Step)
 			*Step->RequestId, *Step->Binding.RunId, *Step->Binding.CompanionId, ElapsedMs, Step->Text.Len());
 	}
 	ActiveHttpRequest = MakeRequest(TEXT("/agent/step"), Body);
+	if (Step->bPlayerCommand)
+		ActiveHttpRequest->SetHeader(TEXT("X-Aesir-Dialogue-Presentation"), TEXT("1"));
 	ActiveHttpRequest->OnProcessRequestComplete().BindUObject(this, &UCompanionChatSubsystem::HandleAgentStepResponse, Step);
 	if (!ActiveHttpRequest->ProcessRequest())
 	{

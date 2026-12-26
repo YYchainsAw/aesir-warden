@@ -232,7 +232,7 @@ bool ValidateAgentResponse(
 		!OnlyKeys(Root, {TEXT("protocol_version"), TEXT("request_id"), TEXT("scope"),
 			TEXT("service_instance_id"), TEXT("run_id"), TEXT("run_binding_id"), TEXT("memory_epoch"),
 			TEXT("session_id"), TEXT("encounter_id"), TEXT("used_snapshot_id"), TEXT("timing"),
-			TEXT("action"), TEXT("directive"), TEXT("reply_text"), TEXT("observability")}) ||
+			TEXT("action"), TEXT("directive"), TEXT("reply_text"), TEXT("presentation"), TEXT("observability")}) ||
 		!MatchString(Root, TEXT("protocol_version"), TEXT("0.4")) ||
 		!MatchGuid(Root, TEXT("request_id"), RequestId) ||
 		!MatchGuid(Root, TEXT("service_instance_id"), Binding.ServiceInstanceId) ||
@@ -277,11 +277,16 @@ bool ValidateAgentResponse(
 	{
 		if (!Null(Root, TEXT("directive")))
 			return Fail(Error, TEXT("队友 AI 空动作响应意外包含指令。"));
+		// Older services return plain text. A dialogue presentation may only
+		// decorate that same text and must never grant an executable action.
+		if (Root->HasField(TEXT("presentation")) &&
+			(!ParsePresentation(Root, Reply) || !MatchString(Root, TEXT("reply_text"), Reply.ReplyText)))
+			return Fail(Error, TEXT("队友 AI 对话表现与回复不匹配。"));
 		OutReply = MoveTemp(Reply);
 		OutDirective = FCompanionAgentDirective();
 		return true;
 	}
-	if (Action != TEXT("directive"))
+	if (Action != TEXT("directive") || Root->HasField(TEXT("presentation")))
 		return Fail(Error, TEXT("队友 AI 响应动作类型未知。"));
 
 	TSharedPtr<FJsonObject> Directive;

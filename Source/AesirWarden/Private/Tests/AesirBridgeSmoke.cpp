@@ -4,6 +4,9 @@
 
 #include "AesirWarden.h"
 #include "AI/Companion/AesirCompanionAIController.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Components/TextBlock.h"
 #include "Components/ScrollBox.h"
@@ -49,10 +52,57 @@ struct FRun
 	FVector LastAlice = FVector::ZeroVector;
 	// Explicit opt-in only. This submits real text to the configured companion service.
 	const bool bLiveChat = FParse::Param(FCommandLine::Get(), TEXT("AesirLiveChatProbe"));
+	const bool bCheckFace = bLiveChat && FParse::Param(FCommandLine::Get(), TEXT("AesirFaceProbe"));
 	int32 Sent = 0;
 	double SentAt = 0.;
 	double ReplyAt = 0.;
 	bool bCapturedReply = false;
+	int32 Frame = 0;
+	double LastFrameTime = -1.;
+	FString DialogueClip;
+	TArray<FVector> Neutral;
+	double PeakMotion = 0.;
+
+	// Sample local transforms after the AnimBP has evaluated the mesh. Moving the
+	// head or turning toward the player cannot cause a false positive here.
+	bool SampleFace(USkeletalMeshComponent* Mesh, bool bBaseline)
+	{
+		const auto Bones = Mesh->GetBoneSpaceTransformsView();
+		int32 Index = 0;
+		for (const TCHAR* Name : {TEXT("C_brow_mid"), TEXT("L_brow_mid"), TEXT("L_lip_corner"),
+			TEXT("R_lip_corner"), TEXT("L_eye_lid_upper_mid")})
+		{
+			const int32 Bone = Mesh->GetBoneIndex(Name);
+			if (!Bones.IsValidIndex(Bone)) return false;
+			const FVector Position = Bones[Bone].GetTranslation();
+			if (bBaseline) Neutral.Add(Position);
+			else PeakMotion = FMath::Max(PeakMotion, FVector::Distance(Position, Neutral[Index]));
+			++Index;
+		}
+		return true;
+	}
+
+	const TCHAR* CheckExpression(AAesirCompanionCharacter* Alice, double Now, bool& bComplete)
+	{
+		bComplete = false;
+		auto* Mesh = Alice->GetMesh();
+		auto* Anim = Mesh->GetAnimInstance();
+		auto* Montage = Anim ? Anim->GetCurrentActiveMontage() : nullptr;
+		auto* Clip = Montage ? Montage->GetFirstAnimReference() : nullptr;
+		if (Clip && Clip->GetOutermost()->GetName().StartsWith(TEXT("/Game/Aesir/Animations/Companions/Alice/Sparrow/Dialogue/")))
+		{
+			DialogueClip = Clip->GetName();
+			if (!SampleFace(Mesh, false)) return TEXT("face bones missing during reply");
+			return Now - ReplyAt < 6. ? nullptr : TEXT("dialogue montage did not end");
+		}
+		if (DialogueClip.IsEmpty())
+			return Now - ReplyAt < 3. ? nullptr : TEXT("no expression sequence for reply");
+		if (PeakMotion < .05) return TEXT("no evaluated face movement");
+		bComplete = true;
+		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_FACE_REPLY: turn=%d clip=%s peak_cm=%.4f frame=%d"),
+			Sent, *DialogueClip, PeakMotion, Frame);
+		return nullptr;
+	}
 
 	bool CheckChat(UWorld* World, AAesirCompanionCharacter* Alice)
 	{
@@ -64,9 +114,15 @@ struct FRun
 		auto* AI = Cast<AAesirCompanionAIController>(Alice->GetController());
 		if (!Input || !Transcript || !AI) return Finish(TEXT("missing chat controls or Alice controller"));
 		const double Now = FPlatformTime::Seconds();
+		if (bCheckFace && World->GetTimeSeconds() - LastFrameTime >= 1. / 30. - 0.001)
+		{
+			LastFrameTime = World->GetTimeSeconds();
+			UE_LOG(LogAesirWarden, Verbose, TEXT("ALICE_FACE_FRAME: index=%d seconds=%.5f"), Frame, LastFrameTime);
+			FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("AliceFace%04d"), Frame++), true, false);
+		}
 		if (!Sent && !SentAt)
 		{
-			FScreenshotRequest::RequestScreenshot(TEXT("AliceOpening"), true, false);
+			if (!bCheckFace) FScreenshotRequest::RequestScreenshot(TEXT("AliceOpening"), true, false);
 			SentAt = Now;
 			return true;
 		}
@@ -82,10 +138,18 @@ struct FRun
 		}
 		if (Sent > 0)
 		{
-			// Allow the text layout, scroll position and connection label to settle.
-			if (ReplyAt == 0.) ReplyAt = Now;
-			if (Now - ReplyAt < .35) return true;
-			if (Sent == 1 && !bCapturedReply)
+			// Screenshot encoding can stall the game thread. Montage playback
+			// advances in simulation time, while the network deadline uses wall time.
+			const double PlaybackTime = bCheckFace ? World->GetTimeSeconds() : Now;
+			if (ReplyAt == 0.) ReplyAt = PlaybackTime;
+			if (bCheckFace)
+			{
+				bool bComplete = false;
+				if (const TCHAR* Failure = CheckExpression(Alice, PlaybackTime, bComplete)) return Finish(Failure);
+				if (!bComplete) return true;
+			}
+			if (PlaybackTime - ReplyAt < .35) return true;
+			if (!bCheckFace && Sent == 1 && !bCapturedReply)
 			{
 				FScreenshotRequest::RequestScreenshot(TEXT("AliceDialogue"), true, false);
 				bCapturedReply = true;
@@ -93,17 +157,30 @@ struct FRun
 			}
 			ReplyAt = 0.;
 		}
-		if (Sent == 2 && !AI->IsWaitingForPlayerCommand()) return Finish(TEXT("wait not applied"));
+		if (!bCheckFace && Sent == 2 && !AI->IsWaitingForPlayerCommand()) return Finish(TEXT("wait not applied"));
 		if (Sent == 3)
 		{
-			if (!AI->IsFollowingPlayerCommand()) return Finish(TEXT("follow not applied"));
-			FScreenshotRequest::RequestScreenshot(TEXT("AliceOnline"), true, false);
+			if (!bCheckFace)
+			{
+				if (!AI->IsFollowingPlayerCommand()) return Finish(TEXT("follow not applied"));
+				FScreenshotRequest::RequestScreenshot(TEXT("AliceOnline"), true, false);
+			}
 			Step = EStep::Resume;
 			TalkAt = World->GetTimeSeconds() - StartedFollow - 1.5;
 			return true;
 		}
 		const TCHAR* Messages[] = {TEXT("我们走到哪儿了？接下来要小心什么？"), TEXT("艾莉，原地等待"), TEXT("艾莉，跟随我")};
-		const FText Message = FText::FromString(Messages[Sent++]);
+		const TCHAR* FaceMessages[] = {TEXT("这座桥看起来好高，过桥时你最担心什么？"),
+			TEXT("艾莉，其实你笑起来特别好看。"), TEXT("等我们平安回来，一起去看极光吧！你期待吗？")};
+		if (bCheckFace)
+		{
+			Neutral.Reset();
+			DialogueClip.Reset();
+			PeakMotion = 0.;
+			if (!SampleFace(Alice->GetMesh(), true)) return Finish(TEXT("missing neutral face bones"));
+		}
+		const FText Message = FText::FromString(bCheckFace ? FaceMessages[Sent] : Messages[Sent]);
+		++Sent;
 		SentAt = Now;
 		Input->SetText(Message);
 		Input->OnTextCommitted.Broadcast(Message, ETextCommit::OnEnter);
@@ -115,6 +192,10 @@ struct FRun
 		if (Failure)
 		{
 			UE_LOG(LogAesirWarden, Error, TEXT("BRIDGE_SMOKE_FAIL: step=%d %s"), int32(Step), Failure);
+		}
+		else if (bCheckFace)
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("ALICE_FACE_SMOKE_PASS: replies=%d frames=%d"), Sent, Frame);
 		}
 		else if (bLiveChat)
 		{

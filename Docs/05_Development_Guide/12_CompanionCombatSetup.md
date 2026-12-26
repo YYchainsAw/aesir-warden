@@ -29,7 +29,7 @@ Alice 新增原生 ASC、战斗资源属性及两项真实 GAS 能力。默认�
 
 运行 `Play-Alice.cmd`，在探索中靠近 Alice，双方站定后将镜头朝向她。看到 H 提示后按键，依次触发行礼、平衡弓和踢尘。每次等当前动作结束后再按。F 查看线索、T 聊天、V 破防支援沿用原操作。移动或转开镜头即可退出互动构图。若将破防支援改绑到 H，支援优先。
 
-本地恢复时，先确保已有 Alice 的 ThirdParty 骨架、默认蒙太奇与完整的 `/Game/ParagonSparrow`。编译 AesirWardenEditor 后在 UE 的 Execute Python Script 中运行 `Scripts/Editor/setup_alice_sparrow.py`。脚本核对骨架和放箭帧，在 `/Game/Aesir/Animations/Companions/Alice/Sparrow` 生成 11 个动画序列和 5 个蒙太奇。它们由本地素材生成，Git 忽略这些文件，打包前需在打包机上生成。缺少本地轮换动作时仍可使用原蓝图默认攻击。
+本地恢复时，先确保已有 Alice 的 ThirdParty 骨架、默认蒙太奇与完整的 `/Game/ParagonSparrow`。编译 AesirWardenEditor 后在 UE 的 Execute Python Script 中运行 `Scripts/Editor/setup_alice_sparrow.py`。脚本核对骨架和放箭帧，在 `/Game/Aesir/Animations/Companions/Alice/Sparrow` 生成 12 个动画序列和 5 个蒙太奇。它们由本地素材生成，Git 忽略这些文件，打包前需在打包机上生成。缺少本地轮换动作时仍可使用原蓝图默认攻击。对话表情的生成步骤见[队友文本接入](11_CompanionTextSetup.md#alice-的探索对话表情)。
 
 | 技能 | 命中后轮换的 Sparrow 动作 | 1 倍速下的通知时间 |
 | --- | --- | --- |

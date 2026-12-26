@@ -20,5 +20,8 @@ public:
 	static bool CreateAliceSparrowAssets();
 
 	UFUNCTION(BlueprintCallable, Category="Aesir|Editor", meta=(DevelopmentOnly))
+	static bool CreateAliceDialogueAssets();
+
+	UFUNCTION(BlueprintCallable, Category="Aesir|Editor", meta=(DevelopmentOnly))
 	static bool CreateCompanionExplorationAssets();
 };
