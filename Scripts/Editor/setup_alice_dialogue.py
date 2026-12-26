@@ -1,7 +1,8 @@
 """Bake and verify Alice's local expression/gesture combinations before cooking.
 
 Run in AesirWardenEditor after setup_alice_sparrow.py and
-setup_companion_exploration.py. Existing animation packages are preserved.
+setup_companion_exploration.py. Pass -AesirRebakeDialogue to refresh the face
+tracks of compatible generated combinations. Source gestures are preserved.
 """
 import unreal
 
@@ -44,13 +45,50 @@ def verify(gesture, expression, base):
         signature.extend(round(offsets[bone], 2) for bone in FACE)
     if max(signature) < .05:
         raise RuntimeError(f"{name} has no facial motion")
+    if expression in ("Bright", "Pleased"):
+        ref, pose = sample(base, .5), sample(clip, .5)
+        for corner in ("L_lip_corner", "R_lip_corner"):
+            if (pose[corner] - ref[corner]).length() < .80:
+                raise RuntimeError(f"{name} smile is too subtle at {corner}")
     return tuple(signature)
 
 
+def verify_wave(base):
+    # Compare fingertips as well as wrist height to catch a raised but static arm.
+    def position(time, bone, space=unreal.AnimPoseSpaces.WORLD):
+        pose = unreal.AnimPoseExtensions.get_anim_pose_at_time(base, time, OPTIONS)
+        return unreal.AnimPoseExtensions.get_bone_pose(pose, bone, space).translation
+
+    for t in (.84, 1.16, 1.48):
+        if position(t, "hand_r").z < position(t, "upperarm_r").z:
+            raise RuntimeError("Wave did not lift the free hand to shoulder height")
+    a, b, c = (position(t, "middle_03_r").x for t in (.84, 1.16, 1.48))
+    if min(a - b, c - b) < 8:
+        raise RuntimeError(f"Insufficient right-hand wave travel {a}, {b}, {c}")
+    # The bow follows the breathing torso. Its grip must stay fixed in hand space.
+    for t in (0., .45, .84, 1.16, 1.48, 2., base.get_play_length()):
+        for bone in ("foot_l", "foot_r", "bow_base"):
+            space = unreal.AnimPoseSpaces.LOCAL if bone == "bow_base" else unreal.AnimPoseSpaces.WORLD
+            if (position(t, bone, space) - position(0., bone, space)).length() > .1:
+                raise RuntimeError(f"Wave displaced {bone} at {t}")
+    for bone in ("upperarm_r", "lowerarm_r", "hand_r", "middle_01_r"):
+        def rotation(t):
+            pose = unreal.AnimPoseExtensions.get_anim_pose_at_time(base, t, OPTIONS)
+            return unreal.AnimPoseExtensions.get_bone_pose(pose, bone, unreal.AnimPoseSpaces.LOCAL).rotation
+        if rotation(0.).angular_distance(rotation(base.get_play_length())) > .02:
+            raise RuntimeError(f"Wave failed to settle at {bone}")
+    unreal.log(f"ALICE_WAVE_PASS fingertip travel {a-b:.1f} / {c-b:.1f} cm")
+
+
+if not unreal.EditorAssetLibrary.does_asset_exist(ROOT + "Exploration/AS_Alice_Wave"):
+    if not unreal.AesirCompanionAnimationEditorLibrary.create_companion_exploration_assets():
+        raise RuntimeError("Could not bake the right-hand wave")
 if not unreal.AesirCompanionAnimationEditorLibrary.create_alice_dialogue_assets():
     raise RuntimeError("Alice dialogue bake failed. See the editor log.")
-for gesture in ("Nod", "Agree", "Think", "LookAway"):
+for gesture in ("Nod", "Agree", "Think", "LookAway", "Wave"):
     base = unreal.load_asset(ROOT + "Exploration/AS_Alice_" + gesture)
+    if gesture == "Wave":
+        verify_wave(base)
     if len({verify(gesture, expression, base) for expression in EXPRESSIONS}) != len(EXPRESSIONS):
         raise RuntimeError(f"Indistinguishable expressions for {gesture}")
 unreal.log("ALICE_DIALOGUE_ASSETS_PASS")
