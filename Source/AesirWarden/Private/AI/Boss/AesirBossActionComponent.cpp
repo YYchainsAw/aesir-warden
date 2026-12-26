@@ -150,7 +150,7 @@ void UAesirBossActionComponent::PlayPhaseBrace()
 	}
 	const double StartedAt = PhaseResumeAt - AesirBossAttackTiming::PhaseMaxWait;
 	const float Length = AesirBossAttackTiming::BraceDuration(Now - StartedAt);
-	PhaseResumeAt = FMath::Max(StartedAt + AesirBossAttackTiming::PhaseBreather, Now + Length + .12);
+	PhaseResumeAt = AesirBossAttackTiming::BraceResumeAt(StartedAt, Now);
 	ComboReadyAt = FMath::Max(ComboReadyAt, PhaseResumeAt + 1.85);
 	bool bPlayed = false;
 	if (bFree && Anim && PhaseBrace && Mesh->GetSkeletalMeshAsset() &&
@@ -158,6 +158,15 @@ void UAesirBossActionComponent::PlayPhaseBrace()
 	{
 		bPlayed = Anim->PlaySlotAnimationAsDynamicMontage(PhaseBrace, TEXT("DefaultSlot"), .16f, .24f,
 			PhaseBrace->GetPlayLength() / Length) != nullptr;
+	}
+	// The phase-changing hit has already resolved. Reward the next clean contact
+	// only while the new stance is visible and the boss cannot attack.
+	if (bPlayed)
+	{
+		auto* Poise = Enemy->FindComponentByClass<UAesirPoiseComponent>();
+		const float Duration = static_cast<float>(PhaseResumeAt - Now);
+		if (Poise && !Poise->IsCounterWindowOpen() && Poise->OpenCounterWindow(Duration))
+			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING recovery=PhaseBrace duration=%.2f"), Duration);
 	}
 	if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
 		VFX->SpawnBossPhaseShift(Enemy);
@@ -168,7 +177,7 @@ void UAesirBossActionComponent::PlayPhaseBrace()
 }
 
 bool UAesirBossActionComponent::PrepareFollowThrough(
-	EAesirBossAction Opener, FAesirBossComboSample& Sample) const
+	EAesirBossAction Opener, double OpenerAt, FAesirBossComboSample& Sample) const
 {
 	const auto Next = AesirBossAttackTiming::FollowUp(Opener, bStartingFollowThrough);
 	const auto* Enemy = Cast<AAesirEnemyCharacter>(GetAvatar());
@@ -187,9 +196,10 @@ bool UAesirBossActionComponent::PrepareFollowThrough(
 	Sample.CooldownRemaining = FMath::Max(0.0, ComboReadyAt - Now);
 	Sample.DistanceCm = Delta.Size();
 	Sample.Facing = FVector::DotProduct(Delta.GetSafeNormal2D(), Enemy->GetActorForwardVector());
-	if (!AesirBossAttackTiming::CanLink(bPhaseTwo, Now, ComboReadyAt, Sample.DistanceCm, Sample.Facing))
+	if (!AesirBossAttackTiming::CanLink(bPhaseTwo, OpenerAt, ComboReadyAt, Sample.DistanceCm, Sample.Facing))
 	{
-		Sample.Result = Sample.CooldownRemaining > 0.f ? TEXT("Cooldown") : TEXT("OutsideArc");
+		Sample.Result = Sample.CooldownRemaining > 0.f ? TEXT("Cooldown") :
+			OpenerAt < ComboReadyAt ? TEXT("CooldownAtOpener") : TEXT("OutsideArc");
 		return false;
 	}
 
@@ -206,10 +216,10 @@ bool UAesirBossActionComponent::PrepareFollowThrough(
 }
 
 bool UAesirBossActionComponent::StartFollowThrough(
-	EAesirBossAction Opener, FAesirBossComboSample& Sample)
+	EAesirBossAction Opener, double OpenerAt, FAesirBossComboSample& Sample)
 {
 	// CancelAttack may have fired gameplay delegates. Revalidate before committing.
-	if (!PrepareFollowThrough(Opener, Sample) || !CanExecuteAction(Sample.Candidate, GetCurrentActionTarget()))
+	if (!PrepareFollowThrough(Opener, OpenerAt, Sample) || !CanExecuteAction(Sample.Candidate, GetCurrentActionTarget()))
 		return false;
 
 	// Suppress recursion even if a hit stop or a long montage outlasts the cooldown.

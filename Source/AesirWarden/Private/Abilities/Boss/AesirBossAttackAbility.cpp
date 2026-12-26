@@ -353,8 +353,7 @@ void UAesirBossAttackAbility::ActivateAbility(
 		Actions->SetFollowThroughVariant(BladeVariant);
 	}
 	ComboPosition = -1.0f;
-	// The player can push the boss across half health during a long montage.
-	// Arm the opportunity now, evaluate the phase only at the recovery point.
+	// Keep the original start time for both the link eligibility check and telemetry.
 	OpenerStartedAt = LastProgressSeconds;
 	if (Actions && AesirBossAttackTiming::FollowUp(AttackAction, Actions->IsStartingFollowThrough()).IsSet())
 	{
@@ -483,11 +482,11 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 
 	auto* Telemetry = FacingController->GetBossTelemetryComponent();
 	FAesirBossComboSample Sample;
-	if (!Actions->PrepareFollowThrough(AttackAction, Sample))
+	if (!Actions->PrepareFollowThrough(AttackAction, OpenerStartedAt, Sample))
 	{
 		// No opening between cuts or when a valid follow-through is pending.
 		const float Duration = AesirBossAttackTiming::OpeningDuration(AttackAction, true, false,
-			Sample.Result == TEXT("Cooldown") || Sample.Result == TEXT("OutsideArc"));
+			Sample.Result == TEXT("Cooldown") || Sample.Result == TEXT("CooldownAtOpener") || Sample.Result == TEXT("OutsideArc"));
 		if (bBladeWindowStarted && Duration > 0.f)
 		{
 			AActor* Boss = ActorInfo->AvatarActor.Get();
@@ -509,7 +508,7 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 	Combat->CancelAttack();
 	if (!IsActive())
 		return;
-	bHandedOff = IsValid(Actions) && Actions->StartFollowThrough(AttackAction, Sample);
+	bHandedOff = IsValid(Actions) && Actions->StartFollowThrough(AttackAction, OpenerStartedAt, Sample);
 	if (IsValid(Telemetry))
 		Telemetry->RecordPhaseCombo(AttackAction, OpenerStartedAt, Sample);
 	K2_EndAbility();

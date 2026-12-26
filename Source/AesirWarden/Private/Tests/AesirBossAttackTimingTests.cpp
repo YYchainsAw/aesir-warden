@@ -284,6 +284,14 @@ bool FAesirBossPhaseTwoTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Side roll escapes"), CanLink(true, 3., 0., 190.f, 0.f));
 	TestFalse(TEXT("Chain cooling down"), CanLink(true, 9.99, 10., 190.f, 1.f));
 	TestTrue(TEXT("Ready in front"), CanLink(true, 10., 10., 190.f, 1.f));
+	const double Resume = BraceResumeAt(0., PhaseBraceDelay);
+	TestTrue(TEXT("Normal transition leaves a full approach and strike"), Resume >= 2.0);
+	TestTrue(TEXT("Late brace preserves a short punish after stagger"), BraceResumeAt(0., 1.5) > 1.5 + 1.4);
+	// A heavy started at 2.1s can still be swinging at 4.6s, past the first link gate.
+	TestFalse(TEXT("A committed single strike cannot turn into a chain mid-swing"),
+		CanLink(true, Resume + .05, PhaseFirstLinkDelay, 190.f, 1.f));
+	TestTrue(TEXT("Next opener can chain when the gate expires"),
+		CanLink(true, PhaseFirstLinkDelay, PhaseFirstLinkDelay, 190.f, 1.f));
 	TestTrue(TEXT("Phase two offers a longer dodge window"),
 		LockPosition(0.994f, PhaseLockLead) < LockPosition(0.994f, 0.14f));
 	return true;
@@ -324,6 +332,15 @@ bool FAesirBossCounterWindowTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("Heavy recovery holds through a delayed approach"), Poise->IsInCounterRecovery());
 		for (int32 Frame = 0; Frame < 7; ++Frame) World->Tick(LEVELTICK_TimeOnly, 0.1f);
 		TestTrue(TEXT("The bonus outlasts forced recovery"), !Poise->IsInCounterRecovery() && Poise->IsCounterWindowOpen());
+		const double BraceAt = AesirBossAttackTiming::PhaseBraceDelay;
+		const float BraceOpening = static_cast<float>(AesirBossAttackTiming::BraceResumeAt(0., BraceAt) - BraceAt);
+		Poise->ResetPoise();
+		TestTrue(TEXT("Brace permits a single punish"), Poise->OpenCounterWindow(BraceOpening));
+		for (int32 Frame = 0; Frame < 15; ++Frame) World->Tick(LEVELTICK_TimeOnly, 0.1f);
+		TestTrue(TEXT("A delayed heavy can still connect during the brace"), Poise->IsCounterWindowOpen());
+		Poise->ApplyPoiseDamage(10.f);
+		Poise->ApplyPoiseDamage(10.f);
+		TestEqual(TEXT("The brace bonus is consumed once"), Poise->GetCurrentPoise(), Max - 30.f);
 		Poise->OpenCounterWindow(0.05f);
 		World->Tick(LEVELTICK_TimeOnly, 0.1f);
 		TestFalse(TEXT("Missed opportunity expires"), Poise->IsCounterWindowOpen());

@@ -32,8 +32,8 @@ public:
 	{
 		if (bStartingFollowThrough) FollowThroughVariant = Name;
 	}
-	bool PrepareFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample) const;
-	bool StartFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample);
+	bool PrepareFollowThrough(EAesirBossAction Opener, double OpenerAt, FAesirBossComboSample& Sample) const;
+	bool StartFollowThrough(EAesirBossAction Opener, double OpenerAt, FAesirBossComboSample& Sample);
 
 	UFUNCTION(BlueprintCallable, Category = "Aesir|AI|Boss")
 	FAesirBossActionOutcome TryExecuteAction(
