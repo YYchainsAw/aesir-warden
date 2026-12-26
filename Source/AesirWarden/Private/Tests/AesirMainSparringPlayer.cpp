@@ -7,6 +7,7 @@
 #include "Abilities/AesirPlayerAttributeSet.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
+#include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatComponent.h"
@@ -15,10 +16,12 @@
 #include "Combat/AesirPoiseComponent.h"
 #include "Combat/AesirTargetingComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "EngineUtils.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "GameFramework/Character.h"
 #include "HAL/PlatformTime.h"
 #include "Tags/AesirGameplayTags.h"
+#include "Tests/AesirCompanionSmokeHelpers.h"
 
 namespace AesirMainSparring
 {
@@ -26,6 +29,21 @@ bool IsProfile(const FString& Profile)
 {
 	return Profile == TEXT("SparAggressive") || Profile == TEXT("SparBalanced") ||
 		Profile == TEXT("SparCounter") || Profile == TEXT("SparDefensive");
+}
+
+// Direct sparring skips the arena gate. Use the same navigable spawn in single and retry runs.
+bool PlaceAlice(const AActor& Player, const AActor& Boss)
+{
+	UWorld* World = Player.GetWorld();
+	for (TActorIterator<AAesirCompanionCharacter> It(World); It; ++It)
+	{
+		if (It->GetCompanionId() != FName(TEXT("companion.alice")) || !It->GetController()) continue;
+		FVector Spawn;
+		return AesirCompanionSmoke::FindNavLocationAround(World, Boss.GetActorLocation(),
+			420.f, 510.f, Boss.GetActorRightVector(), It->GetCapsuleComponent()->GetScaledCapsuleHalfHeight(),
+			{ *It, &Boss, &Player }, Spawn) && It->TeleportTo(Spawn, (Boss.GetActorLocation() - Spawn).Rotation());
+	}
+	return false;
 }
 
 bool PlacePlayer(AAesirPlayerCharacter* Player, const ACharacter* Boss, float& PlacementDistance)

@@ -18,7 +18,7 @@ class UAesirLoadingScreenSubsystem final : public UGameInstanceSubsystem
 public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
-	void BeginReload();
+	void BeginReload(bool bRetry = false);
 	void ClearOverlay();
 	bool IsShowing() const { return bLoading || Overlay.IsValid(); }
 
@@ -33,6 +33,13 @@ private:
 	// Retain only reusable assets during a same-map restart, never actors or the outgoing world.
 	UPROPERTY(Transient)
 	TSet<TObjectPtr<UStaticMesh>> ReloadMeshes;
+
+	// Bridge the GC in OpenLevel only. The replacement world acquires its own references.
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UObject>> RetryAssets;
+
+	double RetryRequestedAt = 0.;
+	double ReloadBeganAt = 0.;
 
 	TWeakObjectPtr<UGameViewportClient> Viewport;
 	TSharedPtr<SWidget> Overlay;

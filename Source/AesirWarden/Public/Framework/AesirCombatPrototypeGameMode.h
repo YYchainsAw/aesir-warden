@@ -98,7 +98,7 @@ private:
 	void FinishBossFall();
 	void PresentMatchResult();
 	bool CanLeaveFromPause() const;
-	bool RequestReload(const FString& Options);
+	bool RequestReload(const FString& Options, bool bRetry = false);
 	FName RetryGate;
 	FName RetryTutorial;
 	FName RetryBridgeLesson;

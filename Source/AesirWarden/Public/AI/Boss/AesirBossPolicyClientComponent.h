@@ -41,8 +41,12 @@ private:
 	UAesirBossProcessSubsystem* GetProcessHost() const;
 	FString ResolveUnmanagedServiceBaseUrl() const;
 	float ResolveRequestTimeoutSeconds() const;
-	static void ApplyDecisionPacing(FAesirBossObservation& Observation, bool bPhaseTwo, float RetreatAt, float AreaAt);
+	static bool UpdateExchangeClock(const FAesirBossObservation& Previous,
+		const FAesirBossObservation& Current, float& InOutExchangeTime);
+	static void ApplyDecisionPacing(FAesirBossObservation& Observation, bool bPhaseTwo, float RetreatAt, float AreaAt,
+		bool bStalledExchange = false);
 	friend class FAesirPhaseTwoPacingTest;
+	float LastExchangeAt = -1.f;
 	float RetreatReadyAt = 0.f;
 	float AreaReadyAt = 0.f;
 	void RequestDecision();

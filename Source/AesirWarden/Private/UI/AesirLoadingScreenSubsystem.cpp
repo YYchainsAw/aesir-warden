@@ -2,24 +2,52 @@
 
 #include "UI/AesirLoadingScreenSubsystem.h"
 #include "AesirWarden.h"
+#include "Animation/AnimationAsset.h"
 #include "Engine/Engine.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Font.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/StaticMesh.h"
 #include "EngineUtils.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformMemory.h"
 #include "MoviePlayer.h"
+#include "NiagaraSystem.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
+#include "Sound/SoundWave.h"
 #include "Styling/CoreStyle.h"
+#include "UObject/UObjectHash.h"
 #include "Widgets/SLeafWidget.h"
 
 #define LOCTEXT_NAMESPACE "AesirLoading"
 namespace
 {
+TAutoConsoleVariable<int32> CVarKeepRetryAssets(
+	TEXT("Aesir.Retry.KeepCombatAssets"), 1,
+	TEXT("Keep resident combat assets across same-map retry GC. 0 restores mesh-only travel."));
+
+// Use the class hash rather than traversing actor references. In particular, dynamic
+// montages and component templates may point back to the retiring world.
+int32 KeepRetryAssetsOfClass(UClass* Class, TArray<TObjectPtr<UObject>>& Assets)
+{
+	const int32 Before = Assets.Num();
+	ForEachObjectOfClass(Class, [&Assets](UObject* Asset)
+	{
+		if (!IsValid(Asset) || !Asset->HasAnyFlags(RF_WasLoaded) || !Asset->IsAsset()) return;
+		const UPackage* Package = Cast<UPackage>(Asset->GetOuter());
+		if (!Package || Package->HasAnyPackageFlags(PKG_ContainsMap | PKG_PlayInEditor) ||
+			!Package->GetName().StartsWith(TEXT("/Game/"))) return;
+		Assets.Add(Asset);
+	}, true, RF_ClassDefaultObject | RF_Transient | RF_NeedLoad | RF_NeedPostLoad |
+		RF_NeedPostLoadSubobjects | RF_BeginDestroyed | RF_FinishDestroyed, EInternalObjectFlags_AsyncLoading);
+	return Assets.Num() - Before;
+}
+
 FText LoadingHint(int32 Index)
 {
 	static const FText Tips[] = {
@@ -128,9 +156,11 @@ TSharedRef<SWidget> UAesirLoadingScreenSubsystem::BuildScreen()
 	return SNew(SAesirLoadingScreen, LoadingHint(TipIndex), Font);
 }
 
-void UAesirLoadingScreenSubsystem::BeginReload()
+void UAesirLoadingScreenSubsystem::BeginReload(bool bRetry)
 {
-	if (bLoading || !FSlateApplication::IsInitialized() || IsRunningDedicatedServer()) return;
+	if (!FSlateApplication::IsInitialized() || IsRunningDedicatedServer()) return;
+	if (bRetry && RetryRequestedAt == 0.) RetryRequestedAt = FPlatformTime::Seconds();
+	if (bLoading) return;
 	bLoading = true;
 	++TipIndex;
 	if (auto* Client = GetGameInstance()->GetGameViewportClient())
@@ -151,6 +181,7 @@ void UAesirLoadingScreenSubsystem::BeforeMap(const FWorldContext& Context, const
 	UWorld* World = Context.World();
 	if (bLoading && World && UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) == Name)
 	{
+		ReloadBeganAt = FPlatformTime::Seconds();
 		for (TActorIterator<AActor> It(World); It; ++It)
 		{
 			It->ForEachComponent<UStaticMeshComponent>(false, [this](UStaticMeshComponent* Component)
@@ -164,6 +195,23 @@ void UAesirLoadingScreenSubsystem::BeforeMap(const FWorldContext& Context, const
 			});
 		}
 		UE_LOG(LogAesirWarden, Verbose, TEXT("LOADING_SCREEN retained meshes=%d"), ReloadMeshes.Num());
+		if (RetryRequestedAt > 0. && Context.WorldType == EWorldType::Game)
+		{
+			// Retain no actors, generated classes, live effects or running animation state.
+			// Under memory pressure let GC reclaim the additional assets as usual.
+			const auto Pressure = FPlatformMemory::GetStats().GetMemoryPressureStatus();
+			using EPressure = FGenericPlatformMemoryStats::EMemoryPressureStatus;
+			const bool bKeep = CVarKeepRetryAssets.GetValueOnGameThread() != 0 &&
+				Pressure != EPressure::Warning && Pressure != EPressure::Critical;
+			const int32 Characters = bKeep ? KeepRetryAssetsOfClass(USkeletalMesh::StaticClass(), RetryAssets) : 0;
+			const int32 Animations = bKeep ? KeepRetryAssetsOfClass(UAnimationAsset::StaticClass(), RetryAssets) : 0;
+			const int32 Effects = bKeep ? KeepRetryAssetsOfClass(UNiagaraSystem::StaticClass(), RetryAssets) : 0;
+			const int32 Sounds = bKeep ? KeepRetryAssetsOfClass(USoundWave::StaticClass(), RetryAssets) : 0;
+			UE_LOG(LogAesirWarden, Display,
+				TEXT("RETRY_CACHE enabled=%d static=%d skeletal=%d anim=%d niagara=%d audio=%d collect_ms=%.2f"),
+				bKeep, ReloadMeshes.Num(), Characters, Animations, Effects, Sounds,
+				(FPlatformTime::Seconds() - ReloadBeganAt) * 1000.);
+		}
 	}
 	// PIE keeps the viewport overlay. Standalone uses the threaded movie player during blocking work.
 	if (!IsMoviePlayerEnabled()) return;
@@ -188,6 +236,13 @@ void UAesirLoadingScreenSubsystem::BeforeMap(const FWorldContext& Context, const
 void UAesirLoadingScreenSubsystem::AfterMap(UWorld* Loaded)
 {
 	if (!bLoading || (Loaded && Loaded->GetGameInstance() != GetGameInstance())) return;
+	if (RetryRequestedAt > 0. && ReloadBeganAt > 0.)
+	{
+		const double Now = FPlatformTime::Seconds();
+		UE_LOG(LogAesirWarden, Display,
+			TEXT("RETRY_LOAD success=%d assets=%d travel_ms=%.2f total_ms=%.2f"),
+			Loaded != nullptr, RetryAssets.Num(), (Now - ReloadBeganAt) * 1000., (Now - RetryRequestedAt) * 1000.);
+	}
 	UE_LOG(LogAesirWarden, Display, TEXT("LOADING_SCREEN end world=%s"), *GetNameSafe(Loaded));
 	ClearOverlay();
 }
@@ -196,6 +251,8 @@ void UAesirLoadingScreenSubsystem::ClearOverlay()
 {
 	if (Viewport.IsValid() && Overlay) Viewport->RemoveViewportWidgetContent(Overlay.ToSharedRef());
 	ReloadMeshes.Empty();
+	RetryAssets.Empty();
+	RetryRequestedAt = ReloadBeganAt = 0.;
 	Viewport.Reset();
 	Overlay.Reset();
 	bLoading = false;
