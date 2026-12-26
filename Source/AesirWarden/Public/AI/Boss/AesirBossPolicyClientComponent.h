@@ -30,6 +30,7 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|AI|Boss|Policy")
 	bool IsRunning() const;
+	bool IsWaitingForStartup() const { return StartupWaitBeganAt >= 0.0; }
 
 protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -88,5 +89,6 @@ private:
 	FString ActiveStyleId;
 	FTimerHandle DecisionTimerHandle;
 	int32 ConsecutiveFailures = 0;
+	double StartupWaitBeganAt = -1.0;
 	bool bRunning = false;
 };

@@ -4,6 +4,9 @@
 
 #include "AesirWarden.h"
 #include "AesirBossRuntimeValidation.h"
+#include "AesirBossLaunchPolicy.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Async/Async.h"
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
@@ -29,7 +32,10 @@ void UAesirBossProcessSubsystem::Initialize(FSubsystemCollectionBase& Collection
 	Super::Initialize(Collection);
 	const TCHAR* Section = TEXT("Aesir.BossProcess");
 	GConfig->GetBool(Section, TEXT("Enabled"), bEnabled, GGameIni);
-	bEnabled |= FParse::Param(FCommandLine::Get(), TEXT("AesirBossManaged"));
+	// Standalone test worlds created by editor automation must not occupy the game port.
+	const FWorldContext* Context = GetGameInstance()->GetWorldContext();
+	const bool bGameSession = !IsRunningCommandlet() && (!GIsEditor || (Context && Context->WorldType == EWorldType::PIE));
+	bEnabled = bGameSession && FAesirBossLaunchPolicy::Resolve(FCommandLine::Get(), bEnabled).bManaged;
 	if (!bEnabled) return;
 
 	GConfig->GetString(Section, TEXT("ExecutablePath"), ExecutablePath, GGameIni);

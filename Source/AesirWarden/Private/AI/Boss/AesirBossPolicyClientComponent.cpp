@@ -75,6 +75,7 @@ void UAesirBossPolicyClientComponent::Stop()
 		ActiveRequest.Reset();
 	}
 	TargetActor = nullptr;
+	StartupWaitBeganAt = -1.0;
 	RetreatReadyAt = AreaReadyAt = 0.f;
 	PendingObservation = FAesirBossObservation();
 	RequestedStyleId.Reset();
@@ -136,7 +137,8 @@ float UAesirBossPolicyClientComponent::ResolveRequestTimeoutSeconds() const
 	{
 		return OverrideTimeout;
 	}
-	return RequestTimeoutSeconds;
+	const auto* Host = GetProcessHost();
+	return Host && Host->IsEnabled() ? 0.75f : RequestTimeoutSeconds;
 }
 
 void UAesirBossPolicyClientComponent::ApplyDecisionPacing(
@@ -184,11 +186,19 @@ void UAesirBossPolicyClientComponent::RequestDecision()
 	FString DecisionBaseUrl = ResolveUnmanagedServiceBaseUrl();
 	if (UAesirBossProcessSubsystem* Host = GetProcessHost(); Host && Host->IsEnabled())
 	{
-		// The first decision is due now. Keep warming the game-instance service for
-		// the next attempt, but never leave this encounter waiting or switch it back.
+		// Wait only for a cold start. Do not capture a stale observation or extend
+		// the deadline on each poll. A failed host still falls back immediately.
 		if (Host->GetState() == EAesirBossProcessState::Starting)
 		{
-			Controller->ActivateBehaviorTreeFallback(TEXT("local_process_starting_at_decision"));
+			constexpr double StartupGraceSeconds = 2.0;
+			const double Now = FPlatformTime::Seconds();
+			if (StartupWaitBeganAt < 0.0)
+			{
+				StartupWaitBeganAt = Now;
+				UE_LOG(LogAesirWarden, Display, TEXT("Boss RL waiting for local startup."));
+			}
+			if (Now - StartupWaitBeganAt >= StartupGraceSeconds)
+				Controller->ActivateBehaviorTreeFallback(TEXT("local_process_startup_grace_expired"));
 			return;
 		}
 		if (!Host->IsReady())
@@ -196,6 +206,12 @@ void UAesirBossPolicyClientComponent::RequestDecision()
 			Stop();
 			Controller->ActivateBehaviorTreeFallback(TEXT("local_process_") + Host->GetFailureReason());
 			return;
+		}
+		if (StartupWaitBeganAt >= 0.0)
+		{
+			UE_LOG(LogAesirWarden, Display, TEXT("Boss RL startup resumed: wait_ms=%.1f"),
+				(FPlatformTime::Seconds() - StartupWaitBeganAt) * 1000.0);
+			StartupWaitBeganAt = -1.0;
 		}
 		DecisionBaseUrl = Host->GetServiceBaseUrl();
 		if (ActiveStyleId.IsEmpty())

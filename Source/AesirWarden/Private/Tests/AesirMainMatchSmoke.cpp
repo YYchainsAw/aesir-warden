@@ -677,8 +677,8 @@ private:
 						Host && Host->bHoldReadinessForSmoke)
 					{
 						const double Delay = FPlatformTime::Seconds() - CombatStartedAt;
-						if (Delay > 1.0 || Host->GetState() != EAesirBossProcessState::Starting)
-							return Finish(TEXT("Delayed readiness did not produce prompt BT control during startup."));
+						if (Delay < 1.9 || Delay > 5.0 || Host->GetState() != EAesirBossProcessState::Starting)
+							return Finish(TEXT("Expected bounded startup wait before BT takeover."));
 						Host->bHoldReadinessForSmoke = false;
 						UE_LOG(LogAesirWarden, Display, TEXT("MATCH_MAIN_SMOKE_EARLY_BT: elapsed_ms=%.1f"), Delay * 1000.0);
 					}
@@ -695,6 +695,15 @@ private:
 		}
 		else if (InitialPolicySource == EAesirBossPolicySource::ReinforcementLearning)
 		{
+			if (Policy->IsWaitingForStartup())
+			{
+				if (auto* Host = World->GetGameInstance()->GetSubsystem<UAesirBossProcessSubsystem>();
+					Host && Host->bHoldReadinessForSmoke)
+				{
+					Host->bHoldReadinessForSmoke = false;
+					UE_LOG(LogAesirWarden, Display, TEXT("MATCH_MAIN_SMOKE_EARLY_RL: releasing readiness"));
+				}
+			}
 			if (Summary.PolicySource != EAesirBossPolicySource::ReinforcementLearning || !Policy->IsRunning())
 			{
 				return Finish(TEXT("Unexpected fallback or policy stop occurred while verifying live RL combat."));
@@ -1125,12 +1134,6 @@ private:
 			UWidgetBlueprintLibrary::GetAllWidgetsOfClass(World.Get(), Menus, UAesirMainMenuWidget::StaticClass(), true);
 			const UWidget* Start = Menus.Num() == 1 ? Menus[0]->GetWidgetFromName(TEXT("Btn_Start")) : nullptr;
 			if (!Start || !Start->GetIsEnabled()) { return true; }
-			if (IsCombatRun() && RunCase != TEXT("BTCombat") && bManagedHost &&
-				ManagedHost->GetState() == EAesirBossProcessState::Starting &&
-				!ManagedHost->bHoldReadinessForSmoke)
-			{
-				return true;
-			}
 			int32 Clicks = 0;
 			if (FParse::Value(FCommandLine::Get(), TEXT("AesirPresetClicks="), Clicks))
 			{

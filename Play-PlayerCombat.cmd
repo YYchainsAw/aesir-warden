@@ -14,7 +14,8 @@ set "MAP=/Game/Main?AesirRetry=1?AesirRetryLesson=AesirCombatTutorial_UAID_B025A
 if /i "%~1"=="camp" set "MAP=/Game/Main?AesirRetry=1"
 if /i "%~1"=="journey" set "MAP=/Game/Main"
 if /i "%~1"=="boss" set "MAP=/Game/Main?AesirRetry=1?AesirRetryGate=AesirBossDropGate_UAID_B025AA7DC8C0051C03_1094068553"
-set "POLICY=-AesirBossPolicy=BT"
+set "POLICY="
+if /i "%~2"=="BT" set "POLICY=-AesirBossPolicy=BT"
 if /i "%~2"=="RL" set "POLICY=-AesirBossPolicy=RL -AesirBossManaged -AesirBossRequestTimeout=0.75"
 start "Aesir Warden - Combat" "%APP%" "%CD%\AesirWarden.uproject" "%MAP%" -game -windowed -ResX=1440 -ResY=810 -NoSplash -NoLiveCoding -NoP4 -DisablePlugins=RiderLink %POLICY% -ExecCmds="DisableAllScreenMessages,t.MaxFPS 60"
 popd
