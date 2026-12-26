@@ -53,6 +53,9 @@ struct FRun
 	// Explicit opt-in only. This submits real text to the configured companion service.
 	const bool bLiveChat = FParse::Param(FCommandLine::Get(), TEXT("AesirLiveChatProbe"));
 	const bool bCheckFace = bLiveChat && FParse::Param(FCommandLine::Get(), TEXT("AesirFaceProbe"));
+	// Preserve the quick, chat-only probe. Opt into a map reload to check the
+	// recovery path with the same live chat, camera and input state.
+	const bool bRetryAfterChat = FParse::Param(FCommandLine::Get(), TEXT("AesirBridgeRetryProbe"));
 	int32 Sent = 0;
 	double SentAt = 0.;
 	double ReplyAt = 0.;
@@ -201,7 +204,7 @@ struct FRun
 		{
 			UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_CHAT_SMOKE_PASS: replies=3 wait=1 follow=1 controls=1"));
 		}
-		else
+		if (!Failure && Step == EStep::Retry)
 		{
 			UE_LOG(LogAesirWarden, Display, TEXT("BRIDGE_SMOKE_PASS: catch_up=1 fall=1 checkpoint=1"));
 		}
@@ -246,6 +249,7 @@ struct FRun
 		{
 			const FVector Position = Player->GetActorLocation();
 			if (Phase != EAesirLevelFlowState::Exploration || !Lesson->IsComplete() || PC->IsMoveInputIgnored() ||
+				PC->IsLookInputIgnored() || PC->IsCompanionChatOpen() ||
 				Health->IsDead() || Mode->GetMatchResult() != EAesirMatchResult::None ||
 				FVector::Dist(Position, FVector(7390,405,2640)) > 170.)
 				return Finish(TEXT("retry did not restore control and completed lesson at the bridge"));
@@ -337,7 +341,7 @@ struct FRun
 			if (PC->GetViewTarget() != Player || PC->IsMoveInputIgnored() || PC->IsLookInputIgnored())
 				return Finish(TEXT("chat did not restore camera and controls"));
 			UE_LOG(LogAesirWarden, Display, TEXT("BRIDGE_CHAT_PASS: near=1 camera=1 controls=1"));
-			if (bLiveChat) return Finish();
+			if (bLiveChat && !bRetryAfterChat) return Finish();
 			if (!StartFall(*Player)) return Finish(TEXT("no clear fall beside bridge"));
 			Step = EStep::Fall;
 			return true;
@@ -374,7 +378,9 @@ struct FRun
 };
 
 FAutoConsoleCommandWithWorld Command(TEXT("Aesir.Bridge.Smoke"),
-	TEXT("Run in standalone Main to verify Alice catch-up, physical bridge death and retry. Exits when done."),
+	TEXT("Run in standalone Main to verify Alice catch-up, physical bridge death and retry. ")
+	TEXT("Add -AesirChatProbe for local chat, or -AesirLiveChatProbe to submit real messages. ")
+	TEXT("With live chat, add -AesirBridgeRetryProbe to continue through bridge death and retry."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
 	{
 		if (GIsEditor || !World || World->WorldType != EWorldType::Game ||
