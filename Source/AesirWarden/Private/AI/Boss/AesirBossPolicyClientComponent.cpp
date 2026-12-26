@@ -493,7 +493,9 @@ void UAesirBossPolicyClientComponent::HandleDecisionResponse(
 	if (!bActionable)
 		return;
 
-	AActor* Target = ResolveTarget();
+	// Execute only against the actor used to build this request. A replacement
+	// pawn must receive a fresh observation on the next decision tick.
+	AActor* Target = TargetActor.Get();
 	if (!IsValid(Target))
 		return;
 

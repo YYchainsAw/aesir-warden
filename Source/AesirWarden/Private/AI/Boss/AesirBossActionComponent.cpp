@@ -4,6 +4,7 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimSequence.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirHealthComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "TimerManager.h"
@@ -17,13 +18,22 @@
 #include "Abilities/Boss/AesirBossAttackTiming.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Tags/AesirGameplayTags.h"
-#include "Abilities/Boss/AesirBossAttackAbility.h"
+#include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "Abilities/GameplayAbility.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Engine/World.h"
 #include "GameplayAbilitySpec.h"
+
+namespace
+{
+constexpr bool IsExecutableBossAction(EAesirBossAction Action)
+{
+	// Schema v4 reserves slot 6. Older controller assets can retain stale enum keys.
+	return Action <= EAesirBossAction::UnblockableAreaSkill && Action != EAesirBossAction::UseAbility;
+}
+}
 
 UAesirBossActionComponent::UAesirBossActionComponent()
 {
@@ -248,11 +258,10 @@ FAesirBossActionOutcome UAesirBossActionComponent::TryExecuteAction(
 
 	CurrentActionTarget = Target;
 
-	// GAS reports a successful activation even when the attack ends synchronously
-	// during commit or montage startup. Don't reward or log that as an executed strike.
-	const bool bMontageAttack = (*AbilityClass)->IsChildOf(UAesirBossAttackAbility::StaticClass());
+	// All eight configured actions run over time. GAS can return true even when
+	// commit, montage startup or the initial MoveTo failed synchronously.
 	if (!AbilitySystem->TryActivateAbilityByClass(*AbilityClass) ||
-		(bMontageAttack && !IsActionActive(Action)))
+		!IsActionActive(Action))
 	{
 		CurrentActionTarget = nullptr;
 		return Resolve(EAesirBossActionResult::BlockedByGAS);
@@ -264,6 +273,7 @@ FAesirBossActionOutcome UAesirBossActionComponent::TryExecuteAction(
 bool UAesirBossActionComponent::CancelAction(
 	EAesirBossAction Action)
 {
+	if (!IsExecutableBossAction(Action)) return false;
 	const TSubclassOf<UGameplayAbility>* AbilityClass =
 		ActionAbilities.Find(Action);
 	UAbilitySystemComponent* AbilitySystem = ResolveAbilitySystem();
@@ -295,6 +305,7 @@ bool UAesirBossActionComponent::CanExecuteAction(
 bool UAesirBossActionComponent::IsActionActive(
 	EAesirBossAction Action) const
 {
+	if (!IsExecutableBossAction(Action)) return false;
 	const TSubclassOf<UGameplayAbility>* AbilityClass =
 		ActionAbilities.Find(Action);
 	UAbilitySystemComponent* AbilitySystem = ResolveAbilitySystem();
@@ -340,6 +351,19 @@ bool UAesirBossActionComponent::ActionRequiresTarget(
 		Action == EAesirBossAction::UnblockableAreaSkill;
 }
 
+bool UAesirBossActionComponent::IsDefeatedTarget(AActor* Target)
+{
+	if (!IsValid(Target)) return false;
+	if (const auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target))
+	{
+		if (ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Dead)) return true;
+		if (const auto* Attributes = ASC->GetSet<UAesirAttributeSet>())
+			return Attributes->GetMaxHealth() > 0.f && Attributes->GetHealth() <= 0.f;
+	}
+	const auto* Health = Target->FindComponentByClass<UAesirHealthComponent>();
+	return Health && Health->IsDead();
+}
+
 EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 	EAesirBossAction Action,
 	AActor* Target) const
@@ -351,11 +375,14 @@ EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 	if (!ControlledAvatar->HasAuthority())
 		return EAesirBossActionResult::NotAuthority;
 
-	// Schema v4 reserves action 6 without enabling it for any style.
-	if (Action == EAesirBossAction::UseAbility)
+	if (!IsExecutableBossAction(Action))
 		return EAesirBossActionResult::NotConfigured;
 
-	if (ActionRequiresTarget(Action) && !IsValid(Target))
+	// Defend and Dodge can run without a target, but a supplied target must
+	// still belong to this encounter when a delayed model answer arrives.
+	if ((ActionRequiresTarget(Action) || Target) &&
+		(!IsValid(Target) || Target == ControlledAvatar ||
+		 Target->GetWorld() != ControlledAvatar->GetWorld() || IsDefeatedTarget(Target)))
 		return EAesirBossActionResult::InvalidTarget;
 
 	if (const AAesirEnemyCharacter* EnemyAvatar =
@@ -399,6 +426,9 @@ EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 	if (!AbilitySpec)
 		return EAesirBossActionResult::AbilityNotGranted;
 
+	if (AbilitySpec->IsActive())
+		return EAesirBossActionResult::Busy;
+
 	if (!AbilitySpec->Ability ||
 		!AbilitySystem->AbilityActorInfo.IsValid() ||
 		!AbilitySpec->Ability->CanActivateAbility(
@@ -434,7 +464,7 @@ void UAesirBossActionComponent::GrantConfiguredAbilities()
 	for (const TPair<EAesirBossAction,
 		TSubclassOf<UGameplayAbility>>& Pair : ActionAbilities)
 	{
-		if (!Pair.Value ||
+		if (!IsExecutableBossAction(Pair.Key) || !Pair.Value ||
 			AbilitySystem->FindAbilitySpecFromClass(Pair.Value))
 		{
 			continue;

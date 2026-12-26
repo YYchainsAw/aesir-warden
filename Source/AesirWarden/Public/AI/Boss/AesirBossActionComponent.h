@@ -48,6 +48,13 @@ public:
 		EAesirBossAction Action,
 		AActor* Target) const;
 
+	/** Current rejection reason, shared by the mask, execution and decision debounce. */
+	EAesirBossActionResult ValidateAction(
+		EAesirBossAction Action,
+		AActor* Target) const;
+
+	static bool IsDefeatedTarget(AActor* Target);
+
 	UFUNCTION(BlueprintPure, Category = "Aesir|AI|Boss")
 	bool IsActionActive(EAesirBossAction Action) const;
 
@@ -77,9 +84,6 @@ private:
 	double ComboReadyAt = 0.0;
 	UAbilitySystemComponent* ResolveAbilitySystem() const;
 	bool ActionRequiresTarget(EAesirBossAction Action) const;
-	EAesirBossActionResult ValidateAction(
-		EAesirBossAction Action,
-		AActor* Target) const;
 	void GrantConfiguredAbilities();
 	FAesirBossActionOutcome MakeOutcome(
 		EAesirBossAction Action,

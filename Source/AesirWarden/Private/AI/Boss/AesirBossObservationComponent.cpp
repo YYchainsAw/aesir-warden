@@ -162,9 +162,7 @@ UAesirBossObservationComponent::CaptureObservation(AActor* Target)
 			TargetCombatComponent->IsAttacking();
 	}
 
-	Observation.bTargetDead =
-		Observation.TargetMaxHealth > 0.0f &&
-		Observation.TargetHealth <= 0.0f;
+	Observation.bTargetDead = UAesirBossActionComponent::IsDefeatedTarget(Target);
 
 	PushRecentSample(
 		RecentTargetAttackSamples,
