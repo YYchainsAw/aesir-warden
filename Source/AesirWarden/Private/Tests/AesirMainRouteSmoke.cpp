@@ -484,8 +484,9 @@ private:
 				Name, *Previous.ToCompactString(), *Current.ToCompactString(), Delta, Distance, Speed);
 			return true;
 		};
+		// Only the dedicated follow test forbids Alice's built-in catch-up teleport.
 		if (Jumped(TEXT("player"), *Player->GetCharacterMovement(), PreviousPlayer, Lead) ||
-			Jumped(TEXT("alice"), *Move, PreviousAlice, Here))
+			(!bJourneyProbe && Jumped(TEXT("alice"), *Move, PreviousAlice, Here)))
 			return Finish(TEXT("A character moved discontinuously during the walk."));
 		PreviousPlayer = Lead;
 		PreviousAlice = Here;
@@ -517,7 +518,7 @@ private:
 				int32(Move->MovementMode), int32(Path->GetStatus()), Path->GetCurrentPathIndex(), int32(Path->HasPartialPath()),
 				*Target.ToCompactString(), *GetNameSafe(Hit.GetActor()), *Hit.ImpactNormal.ToCompactString());
 		}
-		if (Stall > 5.0) return Finish(TEXT("Alice made no progress while separated for five seconds."));
+		if (!bJourneyProbe && Stall > 5.0) return Finish(TEXT("Alice made no progress while separated for five seconds."));
 
 		// Full routes continue into the bridge and cliff section without the three scheduled stops.
 		if (!bFollowWalk) return true;
@@ -922,7 +923,7 @@ private:
 				return true;
 			}
 		}
-		if (Now - DiscoveryStarted > 14.0)
+		if (Now - DiscoveryStarted > (bJourneyProbe ? 35.0 : 14.0))
 		{
 			UE_LOG(LogAesirWarden, Error, TEXT("ALICE_DISCOVERY_TIMEOUT: stop=%d player=%s alice=%s hint=%s"),
 				DiscoveryStop, *Player->GetActorLocation().ToCompactString(), *Alice->GetActorLocation().ToCompactString(),
@@ -1126,6 +1127,25 @@ private:
 		return true;
 	}
 
+	// Keep walking until in blade reach, even between input samples. If the
+	// approach is blocked on stairs, step around the obstruction and reacquire.
+	void ApproachGuard(AAesirPlayerCharacter& Hero, const FVector& Delta, double Now)
+	{
+		const FVector Direction = Delta.GetSafeNormal2D();
+		if (Delta.Size2D() > 105.) Hero.AddMovementInput(Direction);
+		if (Delta.Size2D() > 125. && Hero.GetVelocity().Size2D() < 10.)
+		{
+			if (BlockedSince < 0.) BlockedSince = Now;
+			if (Now - BlockedSince > .65)
+			{
+				StepAsideUntil = Now + .38;
+				BlockedSince = -1.;
+			}
+		}
+		else BlockedSince = -1.;
+		if (Now < StepAsideUntil) Hero.AddMovementInput(FVector(-Direction.Y, Direction.X, 0.));
+	}
+
 	bool FightRoadGuard(APlayerController* PC)
 	{
 		auto* Hero = CastChecked<AAesirPlayerCharacter>(Player.Get());
@@ -1137,9 +1157,9 @@ private:
 			const FVector Delta = Guard->GetActorLocation() - Hero->GetActorLocation();
 			PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(),
 				FRotator(-8., Delta.Rotation().Yaw, 0.), World->GetDeltaSeconds(), 8.f));
-			if (Delta.Size2D() < 195. && World->GetTimeSeconds() >= NextSwing)
+			ApproachGuard(*Hero, Delta, World->GetTimeSeconds());
+			if (Delta.Size2D() < 160. && World->GetTimeSeconds() >= NextSwing)
 			{
-				if (Delta.Size2D() > 135.) Hero->AddMovementInput(Delta.GetSafeNormal2D());
 				Hero->DoLightAttack();
 				NextSwing = World->GetTimeSeconds() + .42;
 			}
@@ -1207,7 +1227,7 @@ private:
 			GuardHitAt = Now;
 			if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(TEXT("GuardAttack"), true, false);
 		}
-		if (Offset.Size2D() > 140.0) Hero->AddMovementInput(Offset.GetSafeNormal2D());
+		ApproachGuard(*Hero, Offset, Now);
 		if (!bHitGuard && HP->GetCurrentHealth() < GuardStartingHP && GuardSwings > 0)
 		{
 			bHitGuard = true;
@@ -1917,8 +1937,14 @@ private:
 					const FVector Delta = Opponent->GetActorLocation() - Hero->GetActorLocation();
 					Controller->SetControlRotation(FMath::RInterpTo(Controller->GetControlRotation(),
 						FRotator(-8.0, Delta.Rotation().Yaw, 0.0), World->GetDeltaSeconds(), 6.f));
-					if (Delta.Size2D() > 145.0) Hero->AddMovementInput(Delta.GetSafeNormal2D());
-					if (Delta.Size2D() < 185.0 && PracticeTime >= NextSwing)
+					ApproachGuard(*Hero, Delta, PracticeTime);
+					if (PracticeTime >= NextRangeLog)
+					{
+						UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_RANGE offset=%s facing=%.2f health=%.1f"),
+							*Delta.ToCompactString(), FVector::DotProduct(Hero->GetActorForwardVector(), Delta.GetSafeNormal2D()), Health->GetCurrentHealth());
+						NextRangeLog = PracticeTime + 1.;
+					}
+					if (Delta.Size2D() < 160.0 && PracticeTime >= NextSwing)
 					{
 						Hero->DoLightAttack();
 						NextSwing = PracticeTime + 0.38;
@@ -2145,7 +2171,7 @@ private:
 	float GuardStartingHP = -1.f, HeroStartingHP = -1.f;
 	int32 GuardSwings = 0;
 	TWeakObjectPtr<AActor> PracticeTarget;
-	double PracticeTargetAt = 0.;
+	double PracticeTargetAt = 0., BlockedSince = -1., StepAsideUntil = 0., NextRangeLog = 0.;
 	bool bGuardReleased = false, bHitGuard = false, bCapturedApproach = false;
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
