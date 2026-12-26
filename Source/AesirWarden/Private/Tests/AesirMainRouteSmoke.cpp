@@ -50,6 +50,7 @@
 #include "Framework/Flow/AesirBossEntrance.h"
 #include "Framework/Flow/AesirCampfireStart.h"
 #include "Framework/Flow/AesirCombatTutorial.h"
+#include "Framework/Flow/AesirEncounterReset.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
@@ -112,6 +113,12 @@ public:
 
 	void Begin()
 	{
+		if (bJourneyProbe && (bFollowWalk || bAudioProbe || bCheckpoints ||
+			FParse::Param(FCommandLine::Get(), TEXT("AesirFallProbe"))))
+		{
+			Finish(TEXT("Journey requires a continuous camp-to-arena run without short routes or staged deaths."));
+			return;
+		}
 		if (bFollowWalk)
 		{
 			UE_LOG(LogAesirWarden, Display, TEXT("FOLLOW_WALK_BEGIN: campfire to tutorial, no assisted movement."));
@@ -423,6 +430,13 @@ private:
 		const FVector Offset = Lead - Here;
 		const double Gap = Offset.Size();
 		const double Time = World->GetTimeSeconds();
+		if (bJourneyProbe && !bBridgeCrossed && AesirEncounter::InBridgeArea(Lead) &&
+			AesirEncounter::InBridgeArea(Here) && Player->GetCharacterMovement()->IsMovingOnGround() && Move->IsMovingOnGround())
+		{
+			bBridgeCrossed = true;
+			UE_LOG(LogAesirWarden, Display, TEXT("JOURNEY_BRIDGE: player=%s alice=%s gap_cm=%.1f"),
+				*Lead.ToCompactString(), *Here.ToCompactString(), Gap);
+		}
 		if (PreviousSampleAt < 0.0)
 		{
 			if (FVector::DistSquared(Here, StartArea) > FMath::Square(680.0))
@@ -470,8 +484,9 @@ private:
 				Name, *Previous.ToCompactString(), *Current.ToCompactString(), Delta, Distance, Speed);
 			return true;
 		};
+		// Only the dedicated follow test forbids Alice's built-in catch-up teleport.
 		if (Jumped(TEXT("player"), *Player->GetCharacterMovement(), PreviousPlayer, Lead) ||
-			Jumped(TEXT("alice"), *Move, PreviousAlice, Here))
+			(!bJourneyProbe && Jumped(TEXT("alice"), *Move, PreviousAlice, Here)))
 			return Finish(TEXT("A character moved discontinuously during the walk."));
 		PreviousPlayer = Lead;
 		PreviousAlice = Here;
@@ -503,7 +518,7 @@ private:
 				int32(Move->MovementMode), int32(Path->GetStatus()), Path->GetCurrentPathIndex(), int32(Path->HasPartialPath()),
 				*Target.ToCompactString(), *GetNameSafe(Hit.GetActor()), *Hit.ImpactNormal.ToCompactString());
 		}
-		if (Stall > 5.0) return Finish(TEXT("Alice made no progress while separated for five seconds."));
+		if (!bJourneyProbe && Stall > 5.0) return Finish(TEXT("Alice made no progress while separated for five seconds."));
 
 		// Full routes continue into the bridge and cliff section without the three scheduled stops.
 		if (!bFollowWalk) return true;
@@ -660,6 +675,16 @@ private:
 			Episodes.Contains(Summary.EpisodeId)) { return Finish(TEXT("Missing or reused Boss episode.")); }
 		CurrentEpisode = Summary.EpisodeId;
 		Episodes.Add(CurrentEpisode);
+		if (bJourneyProbe)
+		{
+			const auto* AliceAI = Cast<AAesirCompanionAIController>(Alice->GetController());
+			if (!bBridgeCrossed || !AliceAI || AliceAI->GetDiscoveryCount() != UE_ARRAY_COUNT(DiscoveryStops))
+				return Finish(TEXT("The party missed the bridge or lost a discovery on arena entry."));
+			UE_LOG(LogAesirWarden, Display,
+				TEXT("JOURNEY_PASS: discoveries=%d duel=%d road_kills=%d bridge=1 max_gap_cm=%.1f max_stall_s=%.2f overhead=%d fade=%d episode=%s"),
+				AliceAI->GetDiscoveryCount(), bHitGuard, RoadKills, MaxGap, MaxStall, bOverhead, bDarkened, *CurrentEpisode);
+			return Finish();
+		}
 		UE_LOG(LogAesirWarden, Display, TEXT("CHECKPOINT_SMOKE_READY: target=boss retry=%d click_to_control_s=%.3f episode=%s player=%s alice=%s"),
 			Episodes.Num() - 1, Episodes.Num() == 1 ? 0.0 : FPlatformTime::Seconds() - ClickedAt, *CurrentEpisode,
 			*Player->GetActorLocation().ToCompactString(), *Alice->GetActorLocation().ToCompactString());
@@ -898,7 +923,7 @@ private:
 				return true;
 			}
 		}
-		if (Now - DiscoveryStarted > 14.0)
+		if (Now - DiscoveryStarted > (bJourneyProbe ? 35.0 : 14.0))
 		{
 			UE_LOG(LogAesirWarden, Error, TEXT("ALICE_DISCOVERY_TIMEOUT: stop=%d player=%s alice=%s hint=%s"),
 				DiscoveryStop, *Player->GetActorLocation().ToCompactString(), *Alice->GetActorLocation().ToCompactString(),
@@ -912,7 +937,7 @@ private:
 			if (Now - DiscoveryReady < 1.0) return true;
 			if (!bCapturedPrompt)
 			{
-				FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RunePrompt") : TEXT("ChestPrompt"), true, false);
+				if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RunePrompt") : TEXT("ChestPrompt"), true, false);
 				bCapturedPrompt = true;
 			}
 			if (Now - DiscoveryReady < 3.5) return true;
@@ -930,12 +955,12 @@ private:
 			return Finish(TEXT("Inspection did not register exactly once."));
 		if (!bCapturedFinding)
 		{
-			FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneRead") : TEXT("ChestRead"), true, false);
+			if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneRead") : TEXT("ChestRead"), true, false);
 			bCapturedFinding = true;
 		}
 		if (!bCapturedReaction && Now - DiscoveryPressed >= 3.0)
 		{
-			FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneReaction") : TEXT("ChestReaction"), true, false);
+			if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(DiscoveryStop == 0 ? TEXT("RuneReaction") : TEXT("ChestReaction"), true, false);
 			bCapturedReaction = true;
 		}
 		if (Now - DiscoveryPressed < 3.8) return true;
@@ -1102,6 +1127,25 @@ private:
 		return true;
 	}
 
+	// Keep walking until in blade reach, even between input samples. If the
+	// approach is blocked on stairs, step around the obstruction and reacquire.
+	void ApproachGuard(AAesirPlayerCharacter& Hero, const FVector& Delta, double Now)
+	{
+		const FVector Direction = Delta.GetSafeNormal2D();
+		if (Delta.Size2D() > 105.) Hero.AddMovementInput(Direction);
+		if (Delta.Size2D() > 125. && Hero.GetVelocity().Size2D() < 10.)
+		{
+			if (BlockedSince < 0.) BlockedSince = Now;
+			if (Now - BlockedSince > .65)
+			{
+				StepAsideUntil = Now + .38;
+				BlockedSince = -1.;
+			}
+		}
+		else BlockedSince = -1.;
+		if (Now < StepAsideUntil) Hero.AddMovementInput(FVector(-Direction.Y, Direction.X, 0.));
+	}
+
 	bool FightRoadGuard(APlayerController* PC)
 	{
 		auto* Hero = CastChecked<AAesirPlayerCharacter>(Player.Get());
@@ -1113,9 +1157,9 @@ private:
 			const FVector Delta = Guard->GetActorLocation() - Hero->GetActorLocation();
 			PC->SetControlRotation(FMath::RInterpTo(PC->GetControlRotation(),
 				FRotator(-8., Delta.Rotation().Yaw, 0.), World->GetDeltaSeconds(), 8.f));
-			if (Delta.Size2D() < 195. && World->GetTimeSeconds() >= NextSwing)
+			ApproachGuard(*Hero, Delta, World->GetTimeSeconds());
+			if (Delta.Size2D() < 160. && World->GetTimeSeconds() >= NextSwing)
 			{
-				if (Delta.Size2D() > 135.) Hero->AddMovementInput(Delta.GetSafeNormal2D());
 				Hero->DoLightAttack();
 				NextSwing = World->GetTimeSeconds() + .42;
 			}
@@ -1131,7 +1175,7 @@ private:
 	bool FightGuard(APlayerController* PC)
 	{
 		const double Now = World->GetTimeSeconds();
-		if (Now - GuardQueuedAt > 32.0) return Finish(TEXT("Timed out fighting the second guard."));
+		if (Now - FMath::Max(PracticeTargetAt, GuardQueuedAt) > 32.0) return Finish(TEXT("Timed out fighting the second guard."));
 		const auto* Enemy = Tutorial->GetChallengeOpponent();
 		if (!IsValid(Enemy)) return true;
 		const auto* HP = Enemy->FindComponentByClass<UAesirHealthComponent>();
@@ -1171,7 +1215,7 @@ private:
 			if (Now - GuardQueuedAt > 6.0 && !bCapturedApproach)
 			{
 				bCapturedApproach = true;
-				FScreenshotRequest::RequestScreenshot(TEXT("GuardApproach"), true, false);
+				if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(TEXT("GuardApproach"), true, false);
 				UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_APPROACH offset=%s mode=%d attacking=%d stunned=%d"),
 					*Offset.ToCompactString(), int32(Enemy->GetCharacterMovement()->MovementMode),
 					Enemy->IsAttacking(), Enemy->IsStunned());
@@ -1181,13 +1225,13 @@ private:
 		if (GuardHitAt < 0.0)
 		{
 			GuardHitAt = Now;
-			FScreenshotRequest::RequestScreenshot(TEXT("GuardAttack"), true, false);
+			if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(TEXT("GuardAttack"), true, false);
 		}
-		if (Offset.Size2D() > 140.0) Hero->AddMovementInput(Offset.GetSafeNormal2D());
+		ApproachGuard(*Hero, Offset, Now);
 		if (!bHitGuard && HP->GetCurrentHealth() < GuardStartingHP && GuardSwings > 0)
 		{
 			bHitGuard = true;
-			FScreenshotRequest::RequestScreenshot(TEXT("GuardFight"), true, false);
+			if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(TEXT("GuardFight"), true, false);
 			UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_HIT enemy=%.1f player=%.1f"),
 				HP->GetCurrentHealth(), HeroHP->GetCurrentHealth());
 		}
@@ -1553,7 +1597,7 @@ private:
 					if (Drop > 650. && Controller->PlayerCameraManager && Controller->PlayerCameraManager->FadeAmount > .8f)
 						bDarkened = true;
 				}
-				if (!bCapturedStrike && (bDiscoverySmoke || bVaultProbe))
+				if (!bJourneyProbe && !bCapturedStrike && (bDiscoverySmoke || bVaultProbe))
 				{
 					auto* Enemy = Cast<ACharacter>(Boss.Get());
 					auto* Anim = Enemy && Enemy->GetMesh() ? Enemy->GetMesh()->GetAnimInstance() : nullptr;
@@ -1599,7 +1643,7 @@ private:
 				Stage = EStage::FallProbe;
 				return true;
 			}
-			return bCheckpoints ? CheckArena() : Finish();
+			return (bCheckpoints || bJourneyProbe) ? CheckArena() : Finish();
 		}
 		if (Stage == EStage::Cliff && Phase == EAesirLevelFlowState::BossIntro)
 		{
@@ -1616,6 +1660,13 @@ private:
 		if (Phase != EAesirLevelFlowState::Exploration || Flow->GetActiveEncounterBoss() || IsBossBrainRunning())
 		{
 			return Finish(TEXT("Boss combat started early, or the route changed phase before the cliff."));
+		}
+
+		if (bJourneyProbe && (Stage == EStage::TutorialWalking || Stage == EStage::CliffWalking))
+		{
+			if (!Boss.IsValid() || !Boss->IsHidden()) return Finish(TEXT("Boss missing or exposed before the drop."));
+			bool bHold = false;
+			if (!CheckFollow(bHold)) return false;
 		}
 
 		switch (Stage)
@@ -1706,7 +1757,7 @@ private:
 				FScreenshotRequest::RequestScreenshot(TEXT("AliceRoute"), true, false);
 				RouteCaptureAt = 0.0;
 			}
-			if (bFollowWalk || bPresenceSmoke)
+			if (bFollowWalk || (bPresenceSmoke && !bJourneyProbe))
 			{
 				const auto* AI = Alice.IsValid() ? Cast<AAesirCompanionAIController>(Alice->GetController()) : nullptr;
 				if (bFollowCommand && (!AI || !AI->IsFollowingPlayerCommand()))
@@ -1802,7 +1853,7 @@ private:
 						return World->GetTimeSeconds() - GuardQueuedAt < 1.0 ? true : Finish(TEXT("Guard key was ignored."));
 					Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, Key, IE_Released, 0));
 					bGuardReleased = true;
-					FScreenshotRequest::RequestScreenshot(TEXT("GuardQueued"), true, false);
+					if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(TEXT("GuardQueued"), true, false);
 				}
 				if (World->GetTimeSeconds() - GuardQueuedAt < 0.75) return true;
 			}
@@ -1847,10 +1898,22 @@ private:
 				return true;
 			}
 			if (bCheckpoints && !bRetriedLesson) { return DefeatPlayer(); }
-			for (TActorIterator<AActor> It(World.Get()); It; ++It)
+			if (AActor* Opponent = Tutorial->GetActiveOpponent())
 			{
-				if (!It->ActorHasTag(TutorialOpponentTag)) { continue; }
-				AActor* Opponent = *It;
+				// Clear nearby practice guards first, then follow the lesson owner.
+				// Cave and Cave2 share a tag even while their corpses dissolve.
+				if (bGuardProbe)
+				{
+					for (TActorIterator<AAesirFengMaoGuard> It(World.Get()); It; ++It)
+					{
+						if (*It != Opponent && It->ActorHasTag(TutorialOpponentTag) && !It->IsDead() &&
+							!It->IsHidden() && It->GetDistanceTo(Opponent) < 850.f)
+						{
+							Opponent = *It;
+							break;
+						}
+					}
+				}
 				UAbilitySystemComponent* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Opponent);
 				const UAesirHealthComponent* Health = Opponent->FindComponentByClass<UAesirHealthComponent>();
 				if (Opponent == Boss.Get() || !ASC || !Health || Health->IsDead() || Health->IsInvulnerable() ||
@@ -1862,13 +1925,26 @@ private:
 				{
 					// Walk up to the trainer and defeat both rounds through player input.
 					const double PracticeTime = World->GetTimeSeconds();
-					if (PracticeTime - GuardQueuedAt > 16.0) return Finish(TEXT("Could not defeat the trainer with light attacks."));
+					if (PracticeTarget.Get() != Opponent)
+					{
+						PracticeTarget = Opponent;
+						PracticeTargetAt = PracticeTime;
+						UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_TARGET actor=%s trainer=%d health=%.1f"),
+							*Opponent->GetName(), Opponent == Tutorial->GetActiveOpponent(), Health->GetCurrentHealth());
+					}
+					if (PracticeTime - PracticeTargetAt > 16.0) return Finish(TEXT("Could not defeat the trainer with light attacks."));
 					auto* Hero = CastChecked<AAesirPlayerCharacter>(Player.Get());
 					const FVector Delta = Opponent->GetActorLocation() - Hero->GetActorLocation();
 					Controller->SetControlRotation(FMath::RInterpTo(Controller->GetControlRotation(),
 						FRotator(-8.0, Delta.Rotation().Yaw, 0.0), World->GetDeltaSeconds(), 6.f));
-					if (Delta.Size2D() > 145.0) Hero->AddMovementInput(Delta.GetSafeNormal2D());
-					if (Delta.Size2D() < 185.0 && PracticeTime >= NextSwing)
+					ApproachGuard(*Hero, Delta, PracticeTime);
+					if (PracticeTime >= NextRangeLog)
+					{
+						UE_LOG(LogAesirWarden, Display, TEXT("GUARD_PROBE_RANGE offset=%s facing=%.2f health=%.1f"),
+							*Delta.ToCompactString(), FVector::DotProduct(Hero->GetActorForwardVector(), Delta.GetSafeNormal2D()), Health->GetCurrentHealth());
+						NextRangeLog = PracticeTime + 1.;
+					}
+					if (Delta.Size2D() < 160.0 && PracticeTime >= NextSwing)
 					{
 						Hero->DoLightAttack();
 						NextSwing = PracticeTime + 0.38;
@@ -1928,17 +2004,17 @@ private:
 			if (!RoadGuard.IsExplicitlyNull()) return FightRoadGuard(Controller);
 			for (TActorIterator<AAesirFengMaoGuard> It(World.Get()); It; ++It)
 			{
-				if (It->IsDead() || It->GetDistanceTo(Player.Get()) > 410.f) continue;
+				if (It->ActorHasTag(TutorialOpponentTag) || It->IsDead() || It->GetDistanceTo(Player.Get()) > 410.f) continue;
 				if (!It->IsReady()) return Finish(TEXT("Road guard has no active behavior tree or attacks."));
 				RoadGuard = *It;
 				RoadFightAt = World->GetTimeSeconds();
 				Player->GetCharacterMovement()->StopMovementImmediately();
 				UE_LOG(LogAesirWarden, Display, TEXT("ROAD_GUARD_ENGAGE location=%s"), *It->GetActorLocation().ToCompactString());
-				FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("RoadGuard%d"), RoadKills + 1), true, false);
+				if (!bJourneyProbe) FScreenshotRequest::RequestScreenshot(FString::Printf(TEXT("RoadGuard%d"), RoadKills + 1), true, false);
 				return true;
 			}
 			bool bHold = false;
-			if (bPresenceSmoke && !CheckFollow(bHold)) return false;
+			if (bPresenceSmoke && !bJourneyProbe && !CheckFollow(bHold)) return false;
 			const EWalkStatus Status = FollowWalk();
 			if (Status == EWalkStatus::Stalled) { return Finish(TEXT("The player stalled during the walk to the cliff.")); }
 			if (Status == EWalkStatus::Arrived)
@@ -2013,7 +2089,9 @@ private:
 	double CampPressed = -1.0;
 	const bool bGuideProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuideProbe"));
 	const bool bAudioProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirAudioProbe"));
-	const bool bDiscoverySmoke = bAudioProbe || bGuideProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
+	const bool bJourneyProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirJourneyProbe"));
+	bool bBridgeCrossed = false;
+	const bool bDiscoverySmoke = bJourneyProbe || bAudioProbe || bGuideProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoverySmoke"));
 	double GuideWaitAt = -1., GuideReadyAt = -1., GuidePressedAt = -1.;
 	bool bReleasedGuide = false, bGuideAccepted = false;
 	const bool bCheckDiscoveryInterruption = FParse::Param(FCommandLine::Get(), TEXT("AesirDiscoveryInterrupt"));
@@ -2056,7 +2134,7 @@ private:
 	bool bSentFollow = false;
 	double WaitStartedAt = -1.0;
 	FVector WaitPosition = FVector::ZeroVector;
-	const bool bRoadProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirRoadProbe"));
+	const bool bRoadProbe = bJourneyProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirRoadProbe"));
 	TWeakObjectPtr<AAesirFengMaoGuard> RoadGuard;
 	double RoadFightAt = 0.;
 	int32 RoadKills = 0;
@@ -2086,12 +2164,14 @@ private:
 	bool bRehearsePressed = false;
 	bool bSkipPressed = false;
 	const bool bGuardComboProbe = FParse::Param(FCommandLine::Get(), TEXT("AesirGuardComboProbe"));
-	const bool bGuardProbe = bGuardComboProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirGuardProbe"));
+	const bool bGuardProbe = bJourneyProbe || bGuardComboProbe || FParse::Param(FCommandLine::Get(), TEXT("AesirGuardProbe"));
 	int32 GuardStep = 0;
 	float UltimateStartHP = 0.f;
 	double GuardQueuedAt = -1.0, GuardHitAt = -1.0, NextSwing = 0.0;
 	float GuardStartingHP = -1.f, HeroStartingHP = -1.f;
 	int32 GuardSwings = 0;
+	TWeakObjectPtr<AActor> PracticeTarget;
+	double PracticeTargetAt = 0., BlockedSince = -1., StepAsideUntil = 0., NextRangeLog = 0.;
 	bool bGuardReleased = false, bHitGuard = false, bCapturedApproach = false;
 	double PracticeInputAt = 0.0;
 	EStage Stage = EStage::Menu;
@@ -2122,7 +2202,9 @@ private:
 TSharedPtr<FRun> ActiveRun;
 FAutoConsoleCommandWithWorld RunCommand(
 	TEXT("Aesir.MainRoute.Smoke"),
-	TEXT("Verify Main tutorial and falling-only transfer. Add -AesirMainRouteWalk for the full walk, ")
+	TEXT("Verify Main tutorial and falling-only transfer. Add -AesirJourneyProbe to walk with Alice, investigate both clues, ")
+	TEXT("fight both lessons and all three road guards, then verify the bridge, drop and fresh Boss episode. ")
+	TEXT("Use -AesirMainRouteWalk for the full walk without requiring the investigations or duels, ")
 	TEXT("-AesirFollowWalk to check Alice through the tutorial entrance, ")
 	TEXT("-AesirCampProbe to check the optional campfire farewell, ")
 	TEXT("-AesirAudioProbe to check both discoveries from the rune checkpoint and walk through the bridge, ")

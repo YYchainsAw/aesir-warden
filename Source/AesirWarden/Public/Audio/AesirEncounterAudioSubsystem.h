@@ -11,6 +11,7 @@ class AAesirCombatPrototypeGameMode;
 class UAudioComponent;
 class USoundAttenuation;
 class USoundBase;
+struct FStreamableHandle;
 
 enum class EAesirMatchResult : uint8;
 
@@ -113,6 +114,8 @@ private:
 
 	UPROPERTY(Transient)
 	TMap<FName, TObjectPtr<USoundBase>> Sounds;
+	TSharedPtr<FStreamableHandle> PhaseSounds;
+	bool bPendingCombatBed = false;
 
 	UPROPERTY(Transient)
 	TObjectPtr<USoundAttenuation> SpatialAttenuation;

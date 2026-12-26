@@ -212,6 +212,11 @@ float AAesirCombatTutorial::GetRoundHealth() const
 	return Challenge == EChallenge::Fighting ? GuardHealth : OpponentHealth;
 }
 
+AAesirEnemyCharacter* AAesirCombatTutorial::GetActiveOpponent() const
+{
+	return IsActive() ? Opponent.Get() : nullptr;
+}
+
 AAesirEnemyCharacter* AAesirCombatTutorial::GetChallengeOpponent() const
 {
 	return Challenge == EChallenge::Fighting ? Opponent.Get() : nullptr;

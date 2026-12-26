@@ -37,6 +37,9 @@ public class AesirWarden : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[] {
 			"AnimGraphRuntime",
 			"Niagara",
+			"NiagaraShader",
+			"RenderCore",
+			"RHI",
 			"NavigationSystem",
 			"LevelSequence",
 			"MovieScene",

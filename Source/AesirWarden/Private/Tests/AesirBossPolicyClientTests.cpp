@@ -3,6 +3,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "AI/Boss/AesirBossAIController.h"
+#include "AI/Boss/AesirBossActionComponent.h"
+#include "AI/Boss/AesirBossObservationComponent.h"
+#include "Combat/AesirHealthComponent.h"
 #include "AI/Boss/AesirBossAdaptationSubsystem.h"
 #include "AI/Boss/AesirBossPolicyClientComponent.h"
 #include "AI/Boss/AesirBossTelemetryComponent.h"
@@ -237,6 +240,51 @@ struct FFixture
 			Telemetry->GetEpisodeSummary().PolicySource == EAesirBossPolicySource::Fallback;
 	}
 };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossTargetGatesTest,
+	"Aesir.Boss.ActionRules.TargetGates", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirBossTargetGatesTest::RunTest(const FString&)
+{
+	BossPolicyClientTests::FFixture Fixture;
+	if (!TestTrue(TEXT("Boss fixture initialized"), Fixture.bReady)) return false;
+	auto* Actions = Fixture.Controller->GetBossActionComponent();
+	auto* Observations = Fixture.Controller->GetBossObservationComponent();
+	auto* Health = NewObject<UAesirHealthComponent>(Fixture.Target);
+	Health->RegisterComponent();
+	Health->SynchronizeHealthFromGAS(100.f, 100.f);
+	TestFalse(TEXT("A living target is observed"), Observations->CaptureObservation(Fixture.Target).bTargetDead);
+	for (int32 Id : {6, 9, 255})
+	{
+		const auto Invalid = static_cast<EAesirBossAction>(Id);
+		TestEqual(TEXT("Reserved and stale blueprint keys cannot activate a mapped ability"),
+			Actions->ValidateAction(Invalid, Fixture.Target), EAesirBossActionResult::NotConfigured);
+		TestFalse(TEXT("Invalid keys cannot cancel a mapped ability"), Actions->CancelAction(Invalid));
+		TestFalse(TEXT("Invalid keys cannot report an active ability"), Actions->IsActionActive(Invalid));
+	}
+	Health->SynchronizeHealthFromGAS(0.f, 100.f);
+	const auto Observation = Observations->CaptureObservation(Fixture.Target);
+	TestTrue(TEXT("Health-only death is visible to the model"), Observation.bTargetDead);
+	const auto Features = Observation.ToFeatureVector();
+	for (int32 Id = 0; Id < 9; ++Id)
+	{
+		const auto Action = static_cast<EAesirBossAction>(Id);
+		const auto Expected = Action == EAesirBossAction::UseAbility
+			? EAesirBossActionResult::NotConfigured : EAesirBossActionResult::InvalidTarget;
+		TestEqual(TEXT("No action can target a defeated pawn"), Actions->ValidateAction(Action, Fixture.Target), Expected);
+		TestEqual(TEXT("An action cannot target the boss itself"), Actions->ValidateAction(Action, Fixture.Avatar), Expected);
+		TestEqual(TEXT("The observation masks the same action"), Features[17 + Id], 0.f);
+	}
+	TestEqual(TEXT("The controller rejects a dead target"),
+		Fixture.Controller->ExecuteBossDecision(EAesirBossAction::LightAttack, Fixture.Target).Result,
+		EAesirBossActionResult::InvalidTarget);
+	Health->SynchronizeHealthFromGAS(50.f, 100.f);
+	TestFalse(TEXT("Health recovery clears the defeat flag"), Observations->CaptureObservation(Fixture.Target).bTargetDead);
+	TestEqual(TEXT("A valid target reaches the ability gate even within the debounce interval"),
+		Fixture.Controller->ExecuteBossDecision(EAesirBossAction::LightAttack, Fixture.Target).Result,
+		EAesirBossActionResult::MissingAbilitySystem);
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossStyleSelectionTest,

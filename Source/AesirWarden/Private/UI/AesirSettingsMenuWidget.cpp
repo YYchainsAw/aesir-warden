@@ -469,6 +469,8 @@ FReply UAesirSettingsMenuWidget::NativeOnPreviewKeyDown(const FGeometry& Geometr
 {
 	if (Event.GetKey() == EKeys::Escape || Event.GetKey() == EKeys::Gamepad_FaceButton_Right)
 	{
+		// One physical press may enter or leave a confirmation dialog, never both.
+		if (Event.IsRepeat()) return FReply::Handled();
 		if (bAwaitingDiscard) ContinueEditing(); else RequestClose();
 		return FReply::Handled();
 	}

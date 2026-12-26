@@ -64,7 +64,7 @@ private:
 	// Owned by the runtime widget tree. Keep the serialized Blueprint layout unchanged.
 	TWeakObjectPtr<UButton> BTN_RestartFromBeginning;
 	TWeakObjectPtr<USizeBox> VictoryLogo;
-	TWeakPtr<SAesirCampfireMenu> DefeatMenu;
+	TWeakPtr<SAesirCampfireMenu> ResultMenu;
 	float DefeatElapsed = 0.f;
 	float BlackoutAt = -1.f;
 	bool bDefeatReady = false;

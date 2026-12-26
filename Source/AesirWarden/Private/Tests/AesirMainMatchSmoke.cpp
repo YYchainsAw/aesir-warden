@@ -48,9 +48,11 @@
 #include "HAL/PlatformTime.h"
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/Guid.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "ProfilingDebugging/MiscTrace.h"
 #include "Services/Boss/AesirBossProcessSubsystem.h"
 #include "Tags/AesirGameplayTags.h"
 #include "Tests/AesirMainSparringPlayer.h"
@@ -58,6 +60,7 @@
 #include "UI/AesirCombatResultWidget.h"
 #include "UI/AesirMainMenuWidget.h"
 #include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
 #include "UnrealClient.h"
 
 namespace AesirMainMatchSmoke
@@ -90,6 +93,15 @@ public:
 		Screenshot = Directory / TEXT("Result.png");
 		UE_LOG(LogAesirWarden, Display, TEXT("MATCH_MAIN_SMOKE_BEGIN: case=%s screenshot=%s"), CaseName(), *Screenshot);
 
+		FCoreDelegates::OnBeginFrame.AddSP(AsShared(), &FRun::BeginFrame);
+		FWorldDelegates::OnWorldTickStart.AddSP(AsShared(), &FRun::BeginWorldTick);
+		FWorldDelegates::OnWorldTickEnd.AddSP(AsShared(), &FRun::EndWorldTick);
+		FCoreUObjectDelegates::GetPreGarbageCollectDelegate().AddSP(AsShared(), &FRun::BeginGC);
+		FCoreUObjectDelegates::GetGarbageCollectStartedDelegate().AddSP(AsShared(), &FRun::BeginMark);
+		FCoreUObjectDelegates::PostReachabilityAnalysis.AddSP(AsShared(), &FRun::EndMark);
+		FCoreUObjectDelegates::GetPostGarbageCollect().AddSP(AsShared(), &FRun::EndGC);
+		FCoreDelegates::OnSyncLoadPackage.AddSP(AsShared(), &FRun::SyncPackage);
+
 		// Match presentation can pause the world. Core ticker still runs and
 		// lets us verify the Slate frame and screenshot after the transition.
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateSP(AsShared(), &FRun::Tick));
@@ -109,12 +121,175 @@ private:
 
 	const TCHAR* CaseName() const { return *RunCase; }
 
+	// FApp's clock advances just after OnBeginFrame, but this test runs in
+	// the core ticker after rendering. Report the previous interval, not
+	// the world tick that's already finished when the delta becomes visible.
+	struct FFrameSample
+	{
+		uint64 Number = 0;
+		uint64 BeginCycles = 0;
+		double Start = 0.;
+		double WorldStart = 0.;
+		double WorldEnd = 0.;
+		double GcSeconds = 0.;
+		double PreGcSeconds = 0.;
+		double MarkSeconds = 0.;
+		int32 SyncLoads = 0;
+		FString LastPackage;
+	};
+
+	FFrameSample CurrentFrame;
+	FFrameSample PreviousFrame;
+	double GcStartedAt = 0.;
+	double MarkStartedAt = 0.;
+	uint64 GcStartFrame = 0;
+	int32 CombatSyncLoads = 0;
+
+	void StopFrameTracking()
+	{
+		FCoreDelegates::OnBeginFrame.RemoveAll(this);
+		FWorldDelegates::OnWorldTickStart.RemoveAll(this);
+		FWorldDelegates::OnWorldTickEnd.RemoveAll(this);
+		FCoreUObjectDelegates::GetPreGarbageCollectDelegate().RemoveAll(this);
+		FCoreUObjectDelegates::GetGarbageCollectStartedDelegate().RemoveAll(this);
+		FCoreUObjectDelegates::PostReachabilityAnalysis.RemoveAll(this);
+		FCoreUObjectDelegates::GetPostGarbageCollect().RemoveAll(this);
+		FCoreDelegates::OnSyncLoadPackage.RemoveAll(this);
+	}
+
+	void BeginFrame()
+	{
+		PreviousFrame = MoveTemp(CurrentFrame);
+		CurrentFrame = {};
+		CurrentFrame.Number = GFrameCounter;
+		CurrentFrame.BeginCycles = FPlatformTime::Cycles64();
+		CurrentFrame.Start = FPlatformTime::Seconds();
+	}
+
+	void BeginWorldTick(UWorld* InWorld, ELevelTick, float)
+	{
+		if (InWorld == World.Get()) CurrentFrame.WorldStart = FPlatformTime::Seconds();
+	}
+
+	void EndWorldTick(UWorld* InWorld, ELevelTick, float)
+	{
+		if (InWorld == World.Get()) CurrentFrame.WorldEnd = FPlatformTime::Seconds();
+	}
+
+	void BeginGC()
+	{
+		GcStartFrame = GFrameCounter;
+		GcStartedAt = FPlatformTime::Seconds();
+	}
+	void BeginMark()
+	{
+		MarkStartedAt = FPlatformTime::Seconds();
+		if (GcStartedAt > 0. && GcStartFrame == GFrameCounter) CurrentFrame.PreGcSeconds += MarkStartedAt - GcStartedAt;
+	}
+	void EndMark()
+	{
+		if (MarkStartedAt > 0. && GcStartFrame == GFrameCounter) CurrentFrame.MarkSeconds += FPlatformTime::Seconds() - MarkStartedAt;
+		MarkStartedAt = 0.;
+	}
+	void EndGC()
+	{
+		// An incremental collection can span frames. Never charge its elapsed wall
+		// time (including unrelated ticks) to the frame in which it completed.
+		if (GcStartedAt > 0. && GcStartFrame == GFrameCounter) CurrentFrame.GcSeconds += FPlatformTime::Seconds() - GcStartedAt;
+		GcStartedAt = 0.;
+		MarkStartedAt = 0.;
+	}
+
+	void SyncPackage(const FString& Package)
+	{
+		++CurrentFrame.SyncLoads;
+		CurrentFrame.LastPackage = Package;
+	}
+
+	void RecordCombatFrame()
+	{
+		// FApp reports the preceding frame. Keep all samples, including readbacks,
+		// and log the frame numbers so a capture can be correlated after the run.
+		const double Delta = FApp::GetDeltaTime();
+		CombatFrameTimes.Add(Delta);
+		if (PreviousFrame.Start > 0. && PreviousFrame.Number + 1 == GFrameCounter)
+		{
+			CombatSyncLoads += PreviousFrame.SyncLoads;
+			if (PreviousFrame.GcSeconds > 0.)
+			{
+				// Callback intervals include engine bookkeeping. Use Insights for exact event durations.
+				UE_LOG(LogAesirWarden, Display,
+					TEXT("MATCH_MAIN_SMOKE_GC: frame=%llu gc_ms=%.2f pre_to_start_ms=%.2f start_to_post_reachability_ms=%.2f"),
+					PreviousFrame.Number, PreviousFrame.GcSeconds * 1000., PreviousFrame.PreGcSeconds * 1000.,
+					PreviousFrame.MarkSeconds * 1000.);
+			}
+		}
+		const auto* Actions = BossController.IsValid() ? BossController->GetBossActionComponent() : nullptr;
+		const bool bPhaseTwo = Actions && Actions->IsPhaseTwo();
+		if (bPhaseTwo)
+		{
+			PhaseTwoFrameTimes.Add(Delta);
+		}
+		if (Delta >= 0.050)
+		{
+			UE_LOG(LogAesirWarden, Display,
+				TEXT("MATCH_MAIN_SMOKE_HITCH: case=%s sample_frame=%llu delta_ms=%.2f phase=%d last_capture_request=%llu last_capture_processed=%llu"),
+				CaseName(), GFrameCounter, Delta * 1000., bPhaseTwo ? 2 : 1, CaptureRequestFrame, CaptureProcessedFrame);
+			const auto& Frame = PreviousFrame;
+			if (Frame.Start > 0. && Frame.Number + 1 == GFrameCounter)
+			{
+				// Wall segments include the previous cap wait. FApp delta instead
+				// includes the current wait (sample_wait_ms). Post-world
+				// includes viewport rendering, frame sync and the core ticker.
+				const bool bTicked = Frame.WorldStart >= Frame.Start && Frame.WorldEnd >= Frame.WorldStart;
+				TRACE_BOOKMARK_CYCLES(Frame.BeginCycles, TEXT("Aesir hitch frame %llu (%.2f ms)"), Frame.Number, Delta * 1000.);
+				UE_LOG(LogAesirWarden, Display,
+					TEXT("MATCH_MAIN_SMOKE_HITCH_TIMING: frame=%llu wall_ms=%.2f sample_wait_ms=%.2f pre_world_ms=%.2f world_ms=%.2f post_world_ms=%.2f gc_ms=%.2f sync_loads=%d last_package=%s"),
+					Frame.Number, (CurrentFrame.Start - Frame.Start) * 1000., FApp::GetIdleTime() * 1000.,
+					bTicked ? (Frame.WorldStart - Frame.Start) * 1000. : -1.,
+					bTicked ? (Frame.WorldEnd - Frame.WorldStart) * 1000. : -1.,
+					bTicked ? (CurrentFrame.Start - Frame.WorldEnd) * 1000. : -1.,
+					Frame.GcSeconds * 1000., Frame.SyncLoads, Frame.SyncLoads ? *Frame.LastPackage : TEXT("none"));
+			}
+		}
+	}
+
+	void RequestCombatScreenshot(const FString& Path)
+	{
+		CaptureRequestFrame = GFrameCounter;
+		CaptureProcessedFrame = 0;
+		CaptureStartedAt = FPlatformTime::Seconds();
+		// UE has one pending screenshot slot even when two probes request the same frame.
+		if (!CaptureHandle.IsValid())
+		{
+			CaptureHandle = FScreenshotRequest::OnScreenshotRequestProcessed().AddSP(AsShared(), &FRun::OnCaptureProcessed);
+		}
+		FScreenshotRequest::RequestScreenshot(Path, true, false);
+	}
+
+	void OnCaptureProcessed()
+	{
+		CaptureProcessedFrame = GFrameCounter;
+		FScreenshotRequest::OnScreenshotRequestProcessed().Remove(CaptureHandle);
+		CaptureHandle.Reset();
+		UE_LOG(LogAesirWarden, Display,
+			TEXT("MATCH_MAIN_SMOKE_CAPTURE: case=%s request_frame=%llu processed_frame=%llu request_to_processed_ms=%.2f"),
+			CaseName(), CaptureRequestFrame, CaptureProcessedFrame, (FPlatformTime::Seconds() - CaptureStartedAt) * 1000.);
+	}
+
 	void ReportCombatPerformance()
 	{
 		const auto Perf = CombatFrameTimes.Summarize();
 		UE_LOG(LogAesirWarden, Display,
-			TEXT("MATCH_MAIN_SMOKE_PERF: case=%s frames=%d avg_fps=%.1f avg_frame_ms=%.2f p95_frame_ms=%.2f max_frame_ms=%.2f"),
-			CaseName(), Perf.Frames, Perf.AverageFps, Perf.AverageMs, Perf.P95Ms, Perf.MaxMs);
+			TEXT("MATCH_MAIN_SMOKE_PERF: case=%s frames=%d avg_fps=%.1f avg_frame_ms=%.2f p95_frame_ms=%.2f max_frame_ms=%.2f sync_loads=%d"),
+			CaseName(), Perf.Frames, Perf.AverageFps, Perf.AverageMs, Perf.P95Ms, Perf.MaxMs, CombatSyncLoads);
+		const auto Phase = PhaseTwoFrameTimes.Summarize();
+		if (Phase.Frames > 0)
+		{
+			UE_LOG(LogAesirWarden, Display,
+				TEXT("MATCH_MAIN_SMOKE_PHASE_TWO: case=%s frames=%d avg_frame_ms=%.2f p95_frame_ms=%.2f max_frame_ms=%.2f phase_capture=%d"),
+				CaseName(), Phase.Frames, Phase.AverageMs, Phase.P95Ms, Phase.MaxMs, bCapturedPhase ? 1 : 0);
+		}
 	}
 
 	bool IsSparRun() const
@@ -160,6 +335,7 @@ private:
 			TEXT("MATCH_MAIN_SMOKE_QUIT: case=%s button=%s result_events=%d engine_exit_requested=true screenshot=%s"),
 			CaseName(), *Button->GetName(), ResultEvents, *Screenshot);
 		bFinished = true;
+		StopFrameTracking();
 		GameMode->OnMatchFinished.Remove(MatchFinishedHandle);
 		// The button's production handler owns shutdown. Returning stops only our ticker.
 		return false;
@@ -168,6 +344,12 @@ private:
 	bool Finish(const TCHAR* Error = nullptr)
 	{
 		bFinished = true;
+		StopFrameTracking();
+		if (CaptureHandle.IsValid())
+		{
+			FScreenshotRequest::OnScreenshotRequestProcessed().Remove(CaptureHandle);
+			CaptureHandle.Reset();
+		}
 		SparringPlayer.ReleaseGuard();
 		if (UAbilitySystemComponent* ASC = ObservedPlayerASC.Get())
 		{
@@ -405,10 +587,11 @@ private:
 			Event.ImpactType = EAesirCombatImpactType::GuardBroken;
 			Feedback->TriggerCombatImpact(Event);
 		}
-		CombatFrameTimes.Reset();
-		CombatFrameTimes.Add(FApp::GetDeltaTime());
-
 		BossController = BossAI;
+		CombatFrameTimes.Reset();
+		CombatSyncLoads = 0;
+		PhaseTwoFrameTimes.Reset();
+		RecordCombatFrame();
 		BossName = Boss->GetPathName();
 		EpisodeId = Telemetry->GetEpisodeSummary().EpisodeId;
 		InitialEpisodeId = EpisodeId;
@@ -567,7 +750,7 @@ private:
 					bGuardInterrupted = Enemy && Enemy->IsStunned() && !Enemy->IsAttacking();
 				}
 				CounterReadyAt = World->GetTimeSeconds();
-				FScreenshotRequest::RequestScreenshot(bProbeEvade ? TEXT("EvadeCounter") : TEXT("GuardCounter"), true, false);
+				RequestCombatScreenshot(bProbeEvade ? TEXT("EvadeCounter") : TEXT("GuardCounter"));
 			}
 			if (World->GetTimeSeconds() - CounterReadyAt < (bProbeEvade ? 0.1 : 0.24)) return;
 			CounterStartHP = BossHP;
@@ -637,7 +820,8 @@ private:
 			ProbeCounter(*CastChecked<AAesirPlayerCharacter>(Controller->GetPawn()),
 				*CastChecked<ACharacter>(Boss), BossHealth->GetCurrentHealth());
 		}
-		if (bCaptureFinisher && !bCapturedPhase && BossAI->GetBossActionComponent() && BossAI->GetBossActionComponent()->IsPhaseTwo())
+		if (bCapturePhase && !bCapturedPhase && BossAI->GetBossActionComponent() &&
+			BossAI->GetBossActionComponent()->IsPhaseTwo())
 		{
 			if (PhaseCaptureAt < 0.) PhaseCaptureAt = World->GetTimeSeconds() + .6;
 			else if (World->GetTimeSeconds() >= PhaseCaptureAt)
@@ -647,17 +831,20 @@ private:
 					PhaseCaptureAt = World->GetTimeSeconds() + .38;
 				else
 				{
-					CaptureFinisherFrame(TEXT("PhaseTwo"));
+					RequestCombatScreenshot(FPaths::GetPath(Screenshot) / TEXT("PhaseTwo.png"));
 					bCapturedPhase = true;
 				}
 			}
 		}
-		if (bProbeHalfHealth && PlayerHealth->GetCurrentHealth() > 0.f && PlayerHealth->GetCurrentHealth() <= InitialPlayerHealth * 0.30f)
+		// Preserve the dedicated half-health probe's low-HP image when run on its own.
+		if (bProbeHalfHealth && !bCapturePhase && PlayerHealth->GetCurrentHealth() > 0.f &&
+			PlayerHealth->GetCurrentHealth() <= InitialPlayerHealth * 0.30f)
 		{
 			if (LowHealthAt < 0.0) LowHealthAt = World->GetTimeSeconds();
 			if (World->GetTimeSeconds() - LowHealthAt > 0.35)
 			{
-				FScreenshotRequest::RequestScreenshot(TEXT("PhaseTwo"), true, false);
+				RequestCombatScreenshot(TEXT("PhaseTwo"));
+				bCapturedPhase = true;
 				bProbeHalfHealth = false;
 			}
 		}
@@ -761,7 +948,7 @@ private:
 			if (!Poise) return Finish(TEXT("Boss is missing poise for the follow-up test."));
 			if (PunishPressedAt < 0.0 && Poise->IsCounterWindowOpen())
 			{
-				FScreenshotRequest::RequestScreenshot(TEXT("BladeOpening"), true, false);
+				RequestCombatScreenshot(TEXT("BladeOpening"));
 				PunishPressedAt = World->GetTimeSeconds();
 				PunishHealth = BossHealth->GetCurrentHealth();
 				CastChecked<AAesirPlayerCharacter>(Controller->GetPawn())->DoLightAttack();
@@ -1186,7 +1373,7 @@ private:
 		{
 			if (Phase == EAesirLevelFlowState::BossCombat)
 			{
-				CombatFrameTimes.Add(FApp::GetDeltaTime());
+				RecordCombatFrame();
 			}
 			return ObserveCombat(GameMode, Controller);
 		}
@@ -1235,6 +1422,8 @@ private:
 	double PromptAt = -1.;
 	bool bProbeExecution = false;
 	bool bCaptureFinisher = false;
+	// The finisher is post-combat. Its capture must not add a GPU readback to the fight.
+	const bool bCapturePhase = FParse::Param(FCommandLine::Get(), TEXT("AesirCapturePhase"));
 	bool bCapturedPhase = false;
 	double PhaseCaptureAt = -1.;
 	bool bExecutionPressed = false;
@@ -1259,6 +1448,11 @@ private:
 	EStage Stage = EStage::Menu;
 	AesirMainSparring::FPlayer SparringPlayer;
 	FAesirSmokeFrameTimes CombatFrameTimes;
+	FAesirSmokeFrameTimes PhaseTwoFrameTimes;
+	FDelegateHandle CaptureHandle;
+	double CaptureStartedAt = 0.;
+	uint64 CaptureRequestFrame = 0;
+	uint64 CaptureProcessedFrame = 0;
 	double StartedAt;
 	double CombatStartedAt = 0.0;
 	double LastCombatReportAt = 0.0;
@@ -1278,7 +1472,8 @@ TSharedPtr<FRun> ActiveRun;
 
 FAutoConsoleCommandWithWorldAndArgs RunCommand(
 	TEXT("Aesir.Match.Smoke"),
-	TEXT("Aesir.Match.Smoke Victory|Defeat|MenuQuit|VictoryQuit|DefeatQuit|BTCombat|RLCombat|RLFallback|RLReengage|SparAggressive|SparBalanced|SparCounter|SparDefensive. Verify Main results, Quit buttons or Boss combat."),
+	TEXT("Aesir.Match.Smoke Victory|Defeat|MenuQuit|VictoryQuit|DefeatQuit|BTCombat|RLCombat|RLFallback|RLReengage|SparAggressive|SparBalanced|SparCounter|SparDefensive. Verify Main results, Quit buttons or Boss combat. ")
+	TEXT("Add -AesirCapturePhase to include a phase-two screenshot, or -AesirCaptureFinisher for the post-combat execution."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (GIsEditor || !World || World->WorldType != EWorldType::Game)

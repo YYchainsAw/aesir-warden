@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "TimerManager.h"
 #include "AesirCombatVFXSubsystem.generated.h"
 
 class AActor;
@@ -59,6 +60,12 @@ protected:
 	virtual bool DoesSupportWorldType(EWorldType::Type WorldType) const override;
 
 private:
+	void PrepareCombatPipelines();
+#if WITH_EDITORONLY_DATA
+	FTimerHandle PipelineTimer;
+	int32 PipelineChecksLeft = 40;
+#endif
+
 	enum class EEffect : uint8
 	{
 		PoiseBreak,

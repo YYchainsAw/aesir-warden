@@ -22,18 +22,26 @@ namespace AesirBossAttackTiming
 	};
 
 	const FBladeMove* SelectBladeMove(EAesirBossAction Action, bool bPhaseTwo, bool bFollow, bool bAlternate = false);
-	UAnimSequence* LoadBladeSequence(const FBladeMove& Move);
+	FSoftObjectPath BladePath(const FBladeMove& Move);
+	FSoftObjectPath PhaseBracePath();
+	TArray<FSoftObjectPath> BladePaths();
 	inline constexpr float ComboPause = 0.35f;
 	inline constexpr float ComboCooldown = 7.0f;
 	inline constexpr float PhaseLockLead = 0.28f;
-	inline constexpr float PhaseBreather = 1.65f;
+	inline constexpr float PhaseBreather = 2.05f;
 	inline constexpr float PhaseBraceDelay = 0.12f;
 	inline constexpr float PhaseMaxWait = 2.75f;
 	inline constexpr float BraceDuration(double Wait)
 	{
 		return Wait > .4 ? .88f : 1.25f;
 	}
-	inline constexpr float PhaseFirstLinkDelay = 3.5f;
+	inline constexpr float PhaseFirstLinkDelay = PhaseBreather + 1.85f;
+
+	// Even a late, shorter brace needs enough time for one heavy retaliation.
+	inline double BraceResumeAt(double PhaseStart, double BraceStart)
+	{
+		return FMath::Max(PhaseStart + PhaseBreather, BraceStart + BraceDuration(BraceStart - PhaseStart) + .55);
+	}
 	static_assert(PhaseBraceDelay + BraceDuration(PhaseBraceDelay) < PhaseBreather && PhaseBreather < PhaseFirstLinkDelay);
 
 	// Count actual HP hits in this clip, not notify windows. A missed or
@@ -82,9 +90,11 @@ namespace AesirBossAttackTiming
 		return Opener == EAesirBossAction::HeavyAttack ? 0.55f : ComboPause;
 	}
 
-	inline bool CanLink(bool bPhaseTwo, double Now, double ReadyAt, float Distance, float Facing)
+	// Eligibility is locked at the start of the opener. Sample range and facing
+	// at the end so a successful dodge can still avoid a follow-through.
+	inline bool CanLink(bool bPhaseTwo, double OpenerAt, double ReadyAt, float Distance, float Facing)
 	{
-		return bPhaseTwo && Now >= ReadyAt && Distance <= 330.0f && Facing >= 0.5f;
+		return bPhaseTwo && OpenerAt >= ReadyAt && Distance <= 330.0f && Facing >= 0.5f;
 	}
 
 	UAnimMontage* BladeMontage(const UAnimMontage& Opener, UAnimSequence* Sequence, TConstArrayView<FContact> Contacts);

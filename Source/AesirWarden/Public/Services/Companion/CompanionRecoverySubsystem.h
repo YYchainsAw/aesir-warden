@@ -43,12 +43,26 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Companion Recovery")
 	void RetrySynchronization();
 
+#if WITH_DEV_AUTOMATION_TESTS
+	// Require the state response and a bound run. Discovery alone cannot pass a travel check.
+	bool ReadRecoveryForTest(CompanionScoped::FBinding& OutBinding, FString& OutGeneration) const
+	{
+		if (!bSessionActive || !bHasState || bUnavailable || bStorageFailure || !LastErrorCode.IsEmpty() ||
+			CurrentBinding.RunId.IsEmpty() || CurrentBinding.RunBindingId.IsEmpty() || CaptureSaveGeneration.IsEmpty())
+			return false;
+		OutBinding = CurrentBinding;
+		OutGeneration = CaptureSaveGeneration;
+		return true;
+	}
+#endif
+
 	UPROPERTY(BlueprintAssignable, Category = "Aesir|Companion Recovery")
 	FOnCompanionRecoveryStatusChanged OnStatusChanged;
 
 private:
 	friend struct FCompanionRecoveryHttpAccess;
 	friend class FCompanionRecoveryLifecycleTest;
+	bool IsCurrentSession(int64 Generation);
 	bool TickRecovery(float DeltaTime);
 	void FetchState();
 	void CheckDirective(const CompanionRecovery::FOutboxItem& Item);
@@ -83,6 +97,7 @@ private:
 	int64 ContextGeneration = 0;
 	int32 Failures = 0;
 	int32 LastPublishedCount = -1;
+	bool bLastPublishedHasState = false;
 	double NextAttemptAt = 0.0;
 	bool bEnabled = true;
 	bool bSessionActive = false;

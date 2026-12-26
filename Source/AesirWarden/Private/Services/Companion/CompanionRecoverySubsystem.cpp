@@ -21,6 +21,17 @@ FString QueryScope(const CompanionScoped::FBinding& Binding)
 	return FString::Printf(TEXT("save_id=%s&companion_id=%s"),
 		*FGenericPlatformHttp::UrlEncode(Binding.SaveId), *FGenericPlatformHttp::UrlEncode(Binding.CompanionId));
 }
+bool IsAuthFailure(const FHttpResponsePtr& Response)
+{
+	return Response.IsValid() && (Response->GetResponseCode() == 401 || Response->GetResponseCode() == 403);
+}
+
+bool ShouldHoldReceipt(const FHttpResponsePtr& Response)
+{
+	const int32 Status = Response.IsValid() ? Response->GetResponseCode() : 0;
+	return Status >= 400 && Status < 500 && Status != 408 && Status != 429 && !IsAuthFailure(Response);
+}
+
 FString EncounterKey(const CompanionScoped::FBinding& Binding)
 {
 	return Binding.RunId + TEXT("/") + Binding.EncounterId;
@@ -99,7 +110,11 @@ void UCompanionRecoverySubsystem::ObserveBinding(const CompanionScoped::FBinding
 	FString NormalizedOrigin = Origin;
 	NormalizedOrigin.RemoveFromEnd(TEXT("/"));
 	const bool bSamePartition = bSessionActive && SameScope(CurrentBinding, Binding) && ServiceOrigin == NormalizedOrigin;
-	if (bSamePartition && CurrentBinding.ServiceInstanceId == Binding.ServiceInstanceId)
+	const FString Token = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
+	// A memory reset need not restart the service. Retire the previous fetch
+	// and verified directives before accepting any captures for the new epoch.
+	if (bSamePartition && CurrentBinding.ServiceInstanceId == Binding.ServiceInstanceId &&
+		CurrentBinding.MemoryEpoch == Binding.MemoryEpoch && BearerToken.Equals(Token, ESearchCase::CaseSensitive))
 	{
 		CurrentBinding = Binding;
 		return;
@@ -107,7 +122,7 @@ void UCompanionRecoverySubsystem::ObserveBinding(const CompanionScoped::FBinding
 	ResetSession();
 	CurrentBinding = Binding;
 	ServiceOrigin = NormalizedOrigin;
-	BearerToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
+	BearerToken = Token;
 	FString Error;
 	if (StorageRoot.IsEmpty() || !Outbox.Open(StorageRoot, ServiceOrigin, Binding, Error))
 	{
@@ -210,7 +225,9 @@ FString UCompanionRecoverySubsystem::GetStatusMessage() const
 void UCompanionRecoverySubsystem::PublishStatus()
 {
 	const FString Message = GetStatusMessage();
-	if (LastPublishedCount == GetPendingReceiptCount() && LastPublishedStatus == Message && LastPublishedCode == LastErrorCode) { return; }
+	if (bLastPublishedHasState == bHasState && LastPublishedCount == GetPendingReceiptCount() &&
+		LastPublishedStatus == Message && LastPublishedCode == LastErrorCode) { return; }
+	bLastPublishedHasState = bHasState;
 	LastPublishedCount = GetPendingReceiptCount();
 	LastPublishedStatus = Message;
 	LastPublishedCode = LastErrorCode;
@@ -311,7 +328,7 @@ void UCompanionRecoverySubsystem::FetchState()
 	ActiveRequest->OnProcessRequestComplete().BindWeakLambda(this,
 		[this, Generation, Expected](FHttpRequestPtr, FHttpResponsePtr Response, bool bSucceeded)
 		{
-			if (Generation != ContextGeneration || !bSessionActive) { return; }
+			if (!IsCurrentSession(Generation)) { return; }
 			ActiveRequest.Reset();
 			TSharedPtr<FJsonObject> Root;
 			FString Code;
@@ -319,7 +336,7 @@ void UCompanionRecoverySubsystem::FetchState()
 			if (!ReadResponse(Response, bSucceeded, Root, Code))
 			{
 				Failed(Code, Code == TEXT("RECOVERY_UNAVAILABLE") || Code == TEXT("PERSISTENCE_REQUIRED") ||
-					(Response.IsValid() && (Response->GetResponseCode() == 401 || Response->GetResponseCode() == 403)));
+					IsAuthFailure(Response));
 				return;
 			}
 			if (!CompanionRecovery::ParseState(Root, Expected, Parsed, Code)) { Failed(TEXT("RECOVERY_STATE_MISMATCH"), true); return; }
@@ -354,9 +371,18 @@ bool UCompanionRecoverySubsystem::CanArchive(const CompanionRecovery::FOutboxIte
 		(Item.Binding.RunId != CurrentBinding.RunId || ReleasedEncounters.Contains(EncounterKey(Item.Binding)));
 }
 
+bool UCompanionRecoverySubsystem::IsCurrentSession(int64 Generation)
+{
+	if (!bSessionActive || Generation != ContextGeneration) return false;
+	if (BearerToken.Equals(FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN")), ESearchCase::CaseSensitive)) return true;
+	// The HTTP callback may precede the next ticker after a credential change.
+	SuspendSession();
+	return false;
+}
+
 bool UCompanionRecoverySubsystem::TickRecovery(float)
 {
-	if (!bSessionActive || bUnavailable || bStorageFailure || ActiveRequest.IsValid() || FPlatformTime::Seconds() < NextAttemptAt) { return true; }
+	if (!IsCurrentSession(ContextGeneration) || bUnavailable || bStorageFailure || ActiveRequest.IsValid() || FPlatformTime::Seconds() < NextAttemptAt) { return true; }
 	if (!bHasState) { FetchState(); return true; }
 	for (const CompanionRecovery::FOutboxItem& Candidate : Outbox.GetItems())
 	{
@@ -390,18 +416,18 @@ void UCompanionRecoverySubsystem::CheckDirective(const CompanionRecovery::FOutbo
 	ActiveRequest->OnProcessRequestComplete().BindWeakLambda(this,
 		[this, Generation, Item](FHttpRequestPtr, FHttpResponsePtr Response, bool bSucceeded)
 		{
-			if (Generation != ContextGeneration || !bSessionActive) { return; }
+			if (!IsCurrentSession(Generation)) { return; }
 			ActiveRequest.Reset();
 			if (FindItem(Item) == INDEX_NONE) { return; }
 			TSharedPtr<FJsonObject> Root;
 			FString Code;
 			if (!ReadResponse(Response, bSucceeded, Root, Code))
 			{
-				if (Response.IsValid() && Response->GetResponseCode() >= 400 && Response->GetResponseCode() < 500 && Response->GetResponseCode() != 429)
+				if (ShouldHoldReceipt(Response))
 				{
 					HeldItems.Add(ItemKey(Item));
 				}
-				Failed(Code);
+				Failed(Code, IsAuthFailure(Response));
 				return;
 			}
 			if (!CompanionRecovery::ValidateHistoricalDirective(Root, Item.Binding, Item.Receipt, Code))
@@ -434,7 +460,7 @@ void UCompanionRecoverySubsystem::ArchiveReceipt(const CompanionRecovery::FOutbo
 	ActiveRequest->OnProcessRequestComplete().BindWeakLambda(this,
 		[this, Captured, Generation](FHttpRequestPtr, FHttpResponsePtr Response, bool bSucceeded)
 		{
-			if (Generation != ContextGeneration || !bSessionActive) { return; }
+			if (!IsCurrentSession(Generation)) { return; }
 			ActiveRequest.Reset();
 			const int32 CurrentIndex = FindItem(Captured);
 			if (CurrentIndex == INDEX_NONE) { return; }
@@ -448,10 +474,10 @@ void UCompanionRecoverySubsystem::ArchiveReceipt(const CompanionRecovery::FOutbo
 					if (!Outbox.ResetArchive(CurrentIndex, DiskError)) { bStorageFailure = true; Failed(TEXT("OUTBOX_ARCHIVE_WRITE_FAILED")); return; }
 					bHasState = false;
 				}
-				else if ((Response.IsValid() && Response->GetResponseCode() >= 400 && Response->GetResponseCode() < 500 && Response->GetResponseCode() != 429) ||
+				else if (ShouldHoldReceipt(Response) ||
 					Code == TEXT("REQUEST_OUTCOME_UNKNOWN")) { HeldItems.Add(ItemKey(Captured)); }
 				// Transport loss preserves the original archive ID, version, timestamp and receipt.
-				Failed(Code);
+				Failed(Code, IsAuthFailure(Response));
 				return;
 			}
 			int64 ConfirmedVersion = 0;

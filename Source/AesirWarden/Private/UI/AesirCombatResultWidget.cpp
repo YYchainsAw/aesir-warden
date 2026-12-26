@@ -86,12 +86,10 @@ TSharedRef<SWidget> UAesirCombatResultWidget::RebuildWidget()
 		}
 	}
 	auto Contents = Super::RebuildWidget();
-	if (!IsDesignTime() && DisplayedResult != EAesirMatchResult::None)
+	if (!IsDesignTime() && WidgetTree)
 	{
-		const bool bVictory = DisplayedResult == EAesirMatchResult::Victory;
-		const auto Layout = bVictory ? SAesirCampfireMenu::ELayout::Victory : SAesirCampfireMenu::ELayout::Defeat;
-		auto Menu = SNew(SAesirCampfireMenu, WidgetTree.Get(), Layout)[Contents];
-		if (!bVictory) DefeatMenu = Menu;
+		auto Menu = SNew(SAesirCampfireMenu, WidgetTree.Get(), SAesirCampfireMenu::ELayout::PendingResult)[Contents];
+		ResultMenu = Menu;
 		return Menu;
 	}
 	return Contents;
@@ -159,12 +157,18 @@ void UAesirCombatResultWidget::SetMatchResult(EAesirMatchResult Result)
 
 void UAesirCombatResultWidget::RefreshResult()
 {
+	// Both SetMatchResult -> AddToViewport and AddToViewport -> SetMatchResult
+	// must reach the same frame, even when the level created the page first.
+	const auto Menu = ResultMenu.Pin();
+	if (!Menu || DisplayedResult == EAesirMatchResult::None) return;
 	if (DisplayedResult == EAesirMatchResult::Victory)
 	{
+		Menu->SetCenteredLayout(WidgetTree.Get(), SAesirCampfireMenu::ELayout::Victory);
 		ShowVictory();
 		return;
 	}
-	if (DisplayedResult != EAesirMatchResult::Defeat || !TXT_Result || !BTN_Restart || !DefeatMenu.IsValid()) return;
+	if (DisplayedResult != EAesirMatchResult::Defeat || !TXT_Result || !BTN_Restart) return;
+	Menu->SetCenteredLayout(WidgetTree.Get(), SAesirCampfireMenu::ELayout::Defeat);
 	StopAllAnimations();
 	if (auto* Background = GetWidgetFromName(TEXT("Border_Background")))
 		Background->SetVisibility(ESlateVisibility::Collapsed);
@@ -198,7 +202,7 @@ void UAesirCombatResultWidget::RefreshResult()
 void UAesirCombatResultWidget::AdvanceDefeat(float DeltaSeconds)
 {
 	if (bDefeatReady || !TXT_Result || !BTN_Restart) return;
-	const auto Menu = DefeatMenu.Pin();
+	const auto Menu = ResultMenu.Pin();
 	if (!Menu) return;
 	DefeatElapsed += DeltaSeconds;
 	if (BlackoutAt < 0.f)

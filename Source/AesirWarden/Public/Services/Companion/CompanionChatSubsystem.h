@@ -123,6 +123,12 @@ public:
 	FString GetChatStatus() const;
 	bool HasPendingMessage() const;
 	bool HasUnconfirmedMessage() const;
+#if WITH_DEV_AUTOMATION_TESTS
+	bool HasConfirmedHeartbeatForTest(const FString& RunId) const
+	{
+		return bBindingReady && Binding.RunId == RunId && LastHeartbeatRun == RunId;
+	}
+#endif
 	bool IsConnectionReset() const { return bConnectionReset; }
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|Companion Chat")
@@ -205,7 +211,9 @@ private:
 	bool IsExplorationActive() const;
 	bool IsCombatFlowActive() const;
 	void InvalidateSession(bool bEndRun, bool bPreserveRun = false);
-	void FailSession(const FString& Message);
+	void FailSession(const FString& Message, bool bTransient = false);
+	bool CanResumeContext(const CompanionScoped::FBinding& Discovered) const;
+	bool CanProbeConnection(double Now) const;
 	void HandleWorldBeginTearDown(UWorld* World);
 	void CancelExplorationSteps();
 	FHttpRequestPtr MakeRequest(const FString& Path, const TSharedPtr<FJsonObject>& Body = nullptr);
@@ -228,6 +236,7 @@ private:
 	FString ExpectedGameId = TEXT("aesir");
 	FString CurrentSaveId;
 	FString PendingLocalSave;
+	FString LinkedPlayerId;
 	bool bExplicitSave = false;
 	bool bProfileWriteFailed = false;
 	FString SelectedCompanionId = TEXT("companion.alice");
@@ -245,6 +254,10 @@ private:
 	FTSTicker::FDelegateHandle HeartbeatTickerHandle;
 	FDelegateHandle WorldTearDownHandle;
 	double NextHeartbeatAt = 0.0;
+#if WITH_DEV_AUTOMATION_TESTS
+	FString LastHeartbeatRun;
+#endif
+	int32 ReconnectAttempts = 0;
 	int64 ContextGeneration = 0;
 	bool bContextActive = false;
 	bool bBindingReady = false;

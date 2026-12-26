@@ -35,6 +35,7 @@
 #include "Misc/ScopeExit.h"
 #include "Slate/SceneViewport.h"
 #include "UI/AesirMainMenuWidget.h"
+#include "UI/AesirCombatResultWidget.h"
 #include "UI/AesirSettingsMenuWidget.h"
 #include "UObject/UnrealType.h"
 #include "Widgets/SViewport.h"
@@ -205,8 +206,9 @@ class FExerciseMenuFlow final : public IAutomationLatentCommand
 {
 public:
 	FExerciseMenuFlow(FAutomationTestBase* InTest, TSharedPtr<FMenuWorld> InFixture,
-		AAesirCampfireStart* InDirector, const bool bInDestroyFromMenu)
-		: Test(InTest), Fixture(MoveTemp(InFixture)), Director(InDirector), bDestroyFromMenu(bInDestroyFromMenu)
+		AAesirCampfireStart* InDirector, const FString& Mode)
+		: Test(InTest), Fixture(MoveTemp(InFixture)), Director(InDirector),
+		  bDestroyFromMenu(Mode == TEXT("Destroy")), bLosePawn(Mode == TEXT("LosePawn"))
 	{
 	}
 
@@ -218,6 +220,24 @@ public:
 		{
 			Test->AddError(TEXT("The transient campfire flow did not reach its expected state within 60 ticks."));
 			return true;
+		}
+
+		if (bLosePawn && bStarted)
+		{
+			if (!Fixture->Controller->GetPawn())
+			{
+				Fixture->Controller->Possess(Fixture->Pawn);
+				return false;
+			}
+			if (Director->GetFlowState() != EAesirLevelFlowState::MainMenu) return false;
+			Test->TestTrue(TEXT("Possession recovery restores the menu"), Menu->IsInViewport());
+			// ClientRestart clears input counters on re-possession. Establish a fresh
+			// independent lock to check that the second handoff releases only its own.
+			Fixture->Controller->SetIgnoreMoveInput(true);
+			Fixture->Controller->SetIgnoreLookInput(true);
+			bLosePawn = false;
+			Test->TestTrue(TEXT("The player can start again after recovery"), Director->RequestStartGame());
+			return false;
 		}
 
 		if (!bStarted)
@@ -268,6 +288,7 @@ public:
 			Test->TestFalse(TEXT("Start removes the menu"), Menu->IsInViewport());
 			Test->TestTrue(TEXT("Opening still blocks gameplay input"), Fixture->Viewport->IgnoreInput());
 			Test->TestFalse(TEXT("Double Start is rejected"), Director->RequestStartGame());
+			if (bLosePawn) Fixture->Controller->UnPossess();
 			bStarted = true;
 			return false;
 		}
@@ -297,6 +318,7 @@ private:
 	AAesirCampfireStart* Director;
 	UAesirMainMenuWidget* Menu = nullptr;
 	bool bDestroyFromMenu;
+	bool bLosePawn;
 	bool bStarted = false;
 	int32 Frames = 0;
 };
@@ -857,6 +879,8 @@ void FAesirCampfireMenuFlowTest::GetTests(TArray<FString>& OutBeautifiedNames, T
 	OutTestCommands.Add(TEXT("Blueprint"));
 	OutBeautifiedNames.Add(TEXT("DestroyDuringMenu"));
 	OutTestCommands.Add(TEXT("Destroy"));
+	OutBeautifiedNames.Add(TEXT("OpeningPossession"));
+	OutTestCommands.Add(TEXT("LosePawn"));
 }
 
 bool FAesirCampfireMenuFlowTest::RunTest(const FString& Parameters)
@@ -907,7 +931,40 @@ bool FAesirCampfireMenuFlowTest::RunTest(const FString& Parameters)
 	Fixture->Controller->SetIgnoreMoveInput(true);
 	Fixture->Controller->SetIgnoreLookInput(true);
 	Director->DispatchBeginPlay();
-	AddCommand(new FExerciseMenuFlow(this, Fixture, Director, Parameters == TEXT("Destroy")));
+	AddCommand(new FExerciseMenuFlow(this, Fixture, Director, Parameters));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirDeferredResultTest, "Aesir.Menu.DeferredResult",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirDeferredResultTest::RunTest(const FString&)
+{
+	AesirMenuTests::FMenuWorld Fixture;
+	auto* PageClass = LoadClass<UAesirCombatResultWidget>(nullptr,
+		TEXT("/Game/Aesir/UI/Results/WBP_CombatResult.WBP_CombatResult_C"));
+	if (!TestNotNull(TEXT("Result blueprint available"), PageClass)) return false;
+	for (const auto Result : {EAesirMatchResult::Defeat, EAesirMatchResult::Victory})
+	{
+		auto* Page = CreateWidget<UAesirCombatResultWidget>(Fixture.Controller, PageClass);
+		if (!TestNotNull(TEXT("Result widget created"), Page)) return false;
+		Page->AddToViewport();
+		auto* Retry = Cast<UButton>(Page->GetWidgetFromName(TEXT("BTN_Restart")));
+		if (!TestNotNull(TEXT("Retry button available"), Retry)) return false;
+		Page->SetMatchResult(Result);
+		if (Result == EAesirMatchResult::Defeat)
+		{
+			TestFalse(TEXT("Retry must wait for the blackout"), Retry->GetIsEnabled());
+			auto* Title = Cast<UTextBlock>(Page->GetWidgetFromName(TEXT("TXT_Result")));
+			if (!TestNotNull(TEXT("Result title available"), Title)) return false;
+			TestEqual(TEXT("The legacy label stays hidden during the fade"), Title->GetRenderOpacity(), 0.f);
+		}
+		else
+		{
+			TestTrue(TEXT("Victory hides retry"), Retry->GetVisibility() == ESlateVisibility::Collapsed);
+		}
+		Page->RemoveFromParent();
+	}
 	return true;
 }
 

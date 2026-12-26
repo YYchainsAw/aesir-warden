@@ -5,7 +5,7 @@
 #include "AI/Boss/AesirBossDecisionTypes.h"
 #include "AesirBossActionComponent.generated.h"
 
-class UAnimSequence;
+struct FStreamableHandle;
 class UAbilitySystemComponent;
 class UGameplayAbility;
 class APawn;
@@ -32,8 +32,8 @@ public:
 	{
 		if (bStartingFollowThrough) FollowThroughVariant = Name;
 	}
-	bool PrepareFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample) const;
-	bool StartFollowThrough(EAesirBossAction Opener, FAesirBossComboSample& Sample);
+	bool PrepareFollowThrough(EAesirBossAction Opener, double OpenerAt, FAesirBossComboSample& Sample) const;
+	bool StartFollowThrough(EAesirBossAction Opener, double OpenerAt, FAesirBossComboSample& Sample);
 
 	UFUNCTION(BlueprintCallable, Category = "Aesir|AI|Boss")
 	FAesirBossActionOutcome TryExecuteAction(
@@ -47,6 +47,13 @@ public:
 	bool CanExecuteAction(
 		EAesirBossAction Action,
 		AActor* Target) const;
+
+	/** Current rejection reason, shared by the mask, execution and decision debounce. */
+	EAesirBossActionResult ValidateAction(
+		EAesirBossAction Action,
+		AActor* Target) const;
+
+	static bool IsDefeatedTarget(AActor* Target);
 
 	UFUNCTION(BlueprintPure, Category = "Aesir|AI|Boss")
 	bool IsActionActive(EAesirBossAction Action) const;
@@ -65,9 +72,8 @@ private:
 	void RefreshPhase();
 	void PlayPhaseBrace();
 	FTimerHandle PhaseBraceTimer;
+	TSharedPtr<FStreamableHandle> BladeClips;
 	double PhaseResumeAt = 0.;
-	UPROPERTY(Transient)
-	TObjectPtr<UAnimSequence> PhaseBrace;
 	FDelegateHandle PhaseHealthHandle;
 	bool bPhaseTwo = false;
 	bool bAlternateLight = false;
@@ -77,9 +83,6 @@ private:
 	double ComboReadyAt = 0.0;
 	UAbilitySystemComponent* ResolveAbilitySystem() const;
 	bool ActionRequiresTarget(EAesirBossAction Action) const;
-	EAesirBossActionResult ValidateAction(
-		EAesirBossAction Action,
-		AActor* Target) const;
 	void GrantConfiguredAbilities();
 	FAesirBossActionOutcome MakeOutcome(
 		EAesirBossAction Action,

@@ -10,6 +10,7 @@
 #include "Animation/Skeleton.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "Components/BoxComponent.h"
 #include "Components/ChildActorComponent.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "Components/PointLightComponent.h"
@@ -24,6 +25,35 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "LevelSequenceActor.h"
 #include "UObject/ConstructorHelpers.h"
+
+namespace
+{
+// Main's two stair collision meshes leave a gap between the rubble and the
+// upper limestone slab. Join their walking surfaces without blocking traces.
+void BridgeUpperStairGap(AAesirCampfireStart& Camp)
+{
+	if (UWorld::RemovePIEPrefix(Camp.GetWorld()->GetOutermost()->GetName()) != TEXT("/Game/Main"))
+	{
+		return;
+	}
+
+	const FVector Lower(1005., 630., 1354.);
+	const FVector Upper(1005., 310., 1510.);
+	const FVector Rise = Upper - Lower;
+	const FQuat Rotation = Rise.Rotation().Quaternion();
+	constexpr double HalfThickness = 8.;
+	auto* Ramp = NewObject<UBoxComponent>(&Camp, TEXT("UpperStairWalkSurface"));
+	Ramp->InitBoxExtent(FVector(Rise.Size() * 0.5, 75., HalfThickness));
+	Ramp->SetWorldLocationAndRotation((Lower + Upper) * 0.5 - Rotation.GetUpVector() * HalfThickness, Rotation);
+	Ramp->SetCanEverAffectNavigation(false);
+	Ramp->SetGenerateOverlapEvents(false);
+	Ramp->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	Ramp->SetCollisionObjectType(ECC_WorldStatic);
+	Ramp->SetCollisionResponseToAllChannels(ECR_Ignore);
+	Ramp->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	Ramp->RegisterComponent();
+}
+}
 
 AAesirCampfireStart::AAesirCampfireStart()
 {
@@ -186,6 +216,7 @@ void AAesirCampfireStart::BeginPlay()
 	OpeningCamera->OnTransitionFailed.AddUObject(this, &AAesirCampfireStart::HandleOpeningCameraFailed);
 	RefreshMenuCamera();
 	Super::BeginPlay();
+	BridgeUpperStairGap(*this);
 	SetActorTickEnabled(bAnimateFirelight && IsValid(Firelight));
 }
 

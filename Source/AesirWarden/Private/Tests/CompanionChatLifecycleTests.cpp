@@ -212,6 +212,38 @@ bool FCompanionChatLifecycleTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Exploration resumes the existing run after a confirmed encounter end"), Chat->Binding.RunId, RunId);
 	Chat->ApplyCombatBinding(WrongCombatBinding);
 	TestTrue(TEXT("Late combat updates outside a handoff are ignored"), Chat->Binding.EncounterId.IsEmpty());
+	Chat->LinkedPlayerId = TEXT("22222222-2222-4222-8222-222222222222");
+	Chat->Binding.PlayerId = Chat->LinkedPlayerId;
+	Chat->DesiredRunId = RunId;
+	auto SameOwner = Chat->Binding;
+	Chat->PendingSteps.Add(MakeShared<UCompanionChatSubsystem::FPendingStep>());
+	Chat->FailSession(TEXT("offline"), true);
+	TestTrue(TEXT("Reconnect discards queued messages"), Chat->PendingSteps.IsEmpty());
+	TestEqual(TEXT("Reconnect preserves the original run"), Chat->DesiredRunId, RunId);
+	TestFalse(TEXT("No immediate retry loop"), Chat->CanProbeConnection(Chat->NextHeartbeatAt - 0.1));
+	TestTrue(TEXT("Heartbeat retries automatically"), Chat->CanProbeConnection(Chat->NextHeartbeatAt));
+	TestTrue(TEXT("Same scope can reconnect"), Chat->CanResumeContext(SameOwner));
+	auto Replaced = SameOwner;
+	Replaced.RunBindingId = SaveId;
+	TestFalse(TEXT("Another binding on the same server cannot be replaced"), Chat->CanResumeContext(Replaced));
+	Replaced = SameOwner;
+	Replaced.EncounterId = SaveId;
+	TestFalse(TEXT("An active encounter cannot be taken over"), Chat->CanResumeContext(Replaced));
+	auto Other = SameOwner;
+	Other.PlayerId = SaveId;
+	TestFalse(TEXT("Same save does not authorize a different player"), Chat->CanResumeContext(Other));
+	Other = SameOwner;
+	Other.RunId = SaveId;
+	TestFalse(TEXT("Background reconnect cannot replace another run"), Chat->CanResumeContext(Other));
+	Other.RunId.Reset();
+	Other.RunBindingId.Reset();
+	Other.ServiceInstanceId = SaveId;
+	TestTrue(TEXT("Server restart permits fresh binding"), Chat->CanResumeContext(Other));
+	Chat->FailSession(TEXT("offline"), true);
+	TestEqual(TEXT("Backoff survives discovery failures"), Chat->ReconnectAttempts, 2);
+	Chat->FailSession(TEXT("forbidden"));
+	TestFalse(TEXT("Authorization failure stops background probes"), Chat->CanProbeConnection(1.e12));
+	TestFalse(TEXT("Authorization failure retires the run"), !Chat->DesiredRunId.IsEmpty());
 	return true;
 }
 

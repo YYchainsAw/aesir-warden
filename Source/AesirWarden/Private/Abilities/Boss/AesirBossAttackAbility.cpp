@@ -5,7 +5,7 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
-#include "Misc/PackageName.h"
+#include "UObject/SoftObjectPath.h"
 #include "AnimNotifies/AnimNotify_PlayMontageNotify.h"
 #include "Engine/World.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
@@ -82,13 +82,37 @@ const AesirBossAttackTiming::FBladeMove* AesirBossAttackTiming::SelectBladeMove(
 	}
 }
 
-UAnimSequence* AesirBossAttackTiming::LoadBladeSequence(const FBladeMove& Move)
+FSoftObjectPath AesirBossAttackTiming::BladePath(const FBladeMove& Move)
 {
 	const FString Asset = FString::Printf(TEXT("A_GreatSwordCombatAnimationV1_AttackCombo%s_IP"), Move.Clip);
 	const FString Package = (Move.bCombatFolder ? TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Attack/")
 		: TEXT("/Game/Aesir/Animations/Enemies/Boss/Library/IP/")) + Asset;
-	return FPackageName::DoesPackageExist(Package) ?
-		LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset)) : nullptr;
+	return FSoftObjectPath(Package + TEXT(".") + Asset);
+}
+
+FSoftObjectPath AesirBossAttackTiming::PhaseBracePath()
+{
+	return FSoftObjectPath(TEXT("/Game/Aesir/Animations/Enemies/Boss/Library/IP/A_GreatSwordCombatAnimationV1_Defence_IP.A_GreatSwordCombatAnimationV1_Defence_IP"));
+}
+
+TArray<FSoftObjectPath> AesirBossAttackTiming::BladePaths()
+{
+	TArray<FSoftObjectPath> Paths;
+	for (const auto Action : {EAesirBossAction::LightAttack, EAesirBossAction::HeavyAttack, EAesirBossAction::UnblockableAreaSkill})
+	{
+		for (bool bPhaseTwo : {false, true})
+		{
+			for (bool bAlternate : {false, true})
+			{
+				if (const auto* Move = SelectBladeMove(Action, bPhaseTwo, false, bAlternate))
+					Paths.AddUnique(BladePath(*Move));
+			}
+		}
+		if (const auto* Follow = SelectBladeMove(Action, true, true))
+			Paths.AddUnique(BladePath(*Follow));
+	}
+	Paths.Add(PhaseBracePath());
+	return Paths;
 }
 
 UAnimMontage* AesirBossAttackTiming::BladeMontage(
@@ -270,7 +294,9 @@ void UAesirBossAttackAbility::ActivateAbility(
 	{
 		const EAesirAttackType Type = ResolveAttackType(AttackAction);
 		const auto* Opener = ActiveCombatComponent->GetAttackOpener(Type);
-		auto* Sequence = AesirBossAttackTiming::LoadBladeSequence(*Move);
+		// Never wait on disk mid-swing. The authored opener below covers a late or missing clip.
+		auto* Sequence = Cast<UAnimSequence>(AesirBossAttackTiming::BladePath(*Move).ResolveObject());
+		if (Sequence && Sequence->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad)) Sequence = nullptr;
 		auto* Variant = Opener ? AesirBossAttackTiming::BladeMontage(*Opener, Sequence, Move->Contacts) : nullptr;
 		bCustom = Variant && ActiveCombatComponent->TryAttackVariant(Type, Variant);
 		if (!IsActive() || !IsValid(ActiveCombatComponent)) return;
@@ -353,8 +379,7 @@ void UAesirBossAttackAbility::ActivateAbility(
 		Actions->SetFollowThroughVariant(BladeVariant);
 	}
 	ComboPosition = -1.0f;
-	// The player can push the boss across half health during a long montage.
-	// Arm the opportunity now, evaluate the phase only at the recovery point.
+	// Keep the original start time for both the link eligibility check and telemetry.
 	OpenerStartedAt = LastProgressSeconds;
 	if (Actions && AesirBossAttackTiming::FollowUp(AttackAction, Actions->IsStartingFollowThrough()).IsSet())
 	{
@@ -483,11 +508,11 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 
 	auto* Telemetry = FacingController->GetBossTelemetryComponent();
 	FAesirBossComboSample Sample;
-	if (!Actions->PrepareFollowThrough(AttackAction, Sample))
+	if (!Actions->PrepareFollowThrough(AttackAction, OpenerStartedAt, Sample))
 	{
 		// No opening between cuts or when a valid follow-through is pending.
 		const float Duration = AesirBossAttackTiming::OpeningDuration(AttackAction, true, false,
-			Sample.Result == TEXT("Cooldown") || Sample.Result == TEXT("OutsideArc"));
+			Sample.Result == TEXT("Cooldown") || Sample.Result == TEXT("CooldownAtOpener") || Sample.Result == TEXT("OutsideArc"));
 		if (bBladeWindowStarted && Duration > 0.f)
 		{
 			AActor* Boss = ActorInfo->AvatarActor.Get();
@@ -509,7 +534,7 @@ void UAesirBossAttackAbility::CheckAttackPlayback()
 	Combat->CancelAttack();
 	if (!IsActive())
 		return;
-	bHandedOff = IsValid(Actions) && Actions->StartFollowThrough(AttackAction, Sample);
+	bHandedOff = IsValid(Actions) && Actions->StartFollowThrough(AttackAction, OpenerStartedAt, Sample);
 	if (IsValid(Telemetry))
 		Telemetry->RecordPhaseCombo(AttackAction, OpenerStartedAt, Sample);
 	K2_EndAbility();

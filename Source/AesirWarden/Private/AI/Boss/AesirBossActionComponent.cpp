@@ -4,8 +4,11 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimSequence.h"
 #include "Combat/AesirCombatComponent.h"
+#include "Combat/AesirHealthComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "TimerManager.h"
 #include "AI/Boss/AesirBossAdaptationSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -17,13 +20,22 @@
 #include "Abilities/Boss/AesirBossAttackTiming.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Tags/AesirGameplayTags.h"
-#include "Abilities/Boss/AesirBossAttackAbility.h"
+#include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "AbilitySystemInterface.h"
 #include "Abilities/GameplayAbility.h"
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Engine/World.h"
 #include "GameplayAbilitySpec.h"
+
+namespace
+{
+constexpr bool IsExecutableBossAction(EAesirBossAction Action)
+{
+	// Schema v4 reserves slot 6. Older controller assets can retain stale enum keys.
+	return Action <= EAesirBossAction::UnblockableAreaSkill && Action != EAesirBossAction::UseAbility;
+}
+}
 
 UAesirBossActionComponent::UAesirBossActionComponent()
 {
@@ -34,6 +46,11 @@ void UAesirBossActionComponent::InitializeForAvatar(APawn* InAvatar)
 {
 	EndEncounter();
 	Avatar = InAvatar;
+	// Keep both phases resident across resets, including the rarely used follow-throughs.
+	if (InAvatar && !BladeClips)
+	{
+		BladeClips = UAssetManager::GetStreamableManager().RequestAsyncLoad(AesirBossAttackTiming::BladePaths());
+	}
 	CurrentActionTarget = nullptr;
 
 	if (UAbilitySystemComponent* AbilitySystem = ResolveAbilitySystem())
@@ -49,9 +66,6 @@ void UAesirBossActionComponent::BeginEncounter()
 	EndEncounter();
 	if (UAbilitySystemComponent* ASC = ResolveAbilitySystem())
 	{
-		// Resolve before combat so the threshold hit never has to stream an animation.
-		PhaseBrace = LoadObject<UAnimSequence>(nullptr,
-			TEXT("/Game/Aesir/Animations/Enemies/Boss/Library/IP/A_GreatSwordCombatAnimationV1_Defence_IP.A_GreatSwordCombatAnimationV1_Defence_IP"));
 		PhaseHealthHandle = ASC->GetGameplayAttributeValueChangeDelegate(
 			UAesirAttributeSet::GetHealthAttribute()).AddUObject(this, &ThisClass::HandlePhaseHealth);
 		RefreshPhase();
@@ -68,7 +82,6 @@ void UAesirBossActionComponent::EndEncounter()
 		PhaseHealthHandle.Reset();
 	}
 	if (UWorld* World = GetWorld()) World->GetTimerManager().ClearTimer(PhaseBraceTimer);
-	PhaseBrace = nullptr;
 	PhaseResumeAt = 0.;
 	bPhaseTwo = false;
 	bAlternateLight = false;
@@ -133,14 +146,19 @@ void UAesirBossActionComponent::PlayPhaseBrace()
 		!Enemy->IsExecutingMovementAction() && !Enemy->IsAttacking();
 	const double Now = GetWorld()->GetTimeSeconds();
 	constexpr float Retry = .08f;
-	if (!bFree && Now + Retry < PhaseResumeAt)
+	// BladeClips retains this sequence across retries. Never flush async loading on
+	// encounter entry or on the threshold hit, even on an immediate arena transfer.
+	auto* PhaseBrace = Cast<UAnimSequence>(AesirBossAttackTiming::PhaseBracePath().ResolveObject());
+	if (PhaseBrace && PhaseBrace->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad)) PhaseBrace = nullptr;
+	const bool bStreaming = !PhaseBrace && BladeClips && !BladeClips->HasLoadCompleted();
+	if ((!bFree || bStreaming) && Now + Retry < PhaseResumeAt)
 	{
 		GetWorld()->GetTimerManager().SetTimer(PhaseBraceTimer, this, &ThisClass::PlayPhaseBrace, Retry, false);
 		return;
 	}
 	const double StartedAt = PhaseResumeAt - AesirBossAttackTiming::PhaseMaxWait;
 	const float Length = AesirBossAttackTiming::BraceDuration(Now - StartedAt);
-	PhaseResumeAt = FMath::Max(StartedAt + AesirBossAttackTiming::PhaseBreather, Now + Length + .12);
+	PhaseResumeAt = AesirBossAttackTiming::BraceResumeAt(StartedAt, Now);
 	ComboReadyAt = FMath::Max(ComboReadyAt, PhaseResumeAt + 1.85);
 	bool bPlayed = false;
 	if (bFree && Anim && PhaseBrace && Mesh->GetSkeletalMeshAsset() &&
@@ -148,6 +166,15 @@ void UAesirBossActionComponent::PlayPhaseBrace()
 	{
 		bPlayed = Anim->PlaySlotAnimationAsDynamicMontage(PhaseBrace, TEXT("DefaultSlot"), .16f, .24f,
 			PhaseBrace->GetPlayLength() / Length) != nullptr;
+	}
+	// The phase-changing hit has already resolved. Reward the next clean contact
+	// only while the new stance is visible and the boss cannot attack.
+	if (bPlayed)
+	{
+		auto* Poise = Enemy->FindComponentByClass<UAesirPoiseComponent>();
+		const float Duration = static_cast<float>(PhaseResumeAt - Now);
+		if (Poise && !Poise->IsCounterWindowOpen() && Poise->OpenCounterWindow(Duration))
+			UE_LOG(LogAesirWarden, Display, TEXT("BOSS_BLADE_OPENING recovery=PhaseBrace duration=%.2f"), Duration);
 	}
 	if (auto* VFX = GetWorld()->GetSubsystem<UAesirCombatVFXSubsystem>())
 		VFX->SpawnBossPhaseShift(Enemy);
@@ -158,7 +185,7 @@ void UAesirBossActionComponent::PlayPhaseBrace()
 }
 
 bool UAesirBossActionComponent::PrepareFollowThrough(
-	EAesirBossAction Opener, FAesirBossComboSample& Sample) const
+	EAesirBossAction Opener, double OpenerAt, FAesirBossComboSample& Sample) const
 {
 	const auto Next = AesirBossAttackTiming::FollowUp(Opener, bStartingFollowThrough);
 	const auto* Enemy = Cast<AAesirEnemyCharacter>(GetAvatar());
@@ -177,9 +204,10 @@ bool UAesirBossActionComponent::PrepareFollowThrough(
 	Sample.CooldownRemaining = FMath::Max(0.0, ComboReadyAt - Now);
 	Sample.DistanceCm = Delta.Size();
 	Sample.Facing = FVector::DotProduct(Delta.GetSafeNormal2D(), Enemy->GetActorForwardVector());
-	if (!AesirBossAttackTiming::CanLink(bPhaseTwo, Now, ComboReadyAt, Sample.DistanceCm, Sample.Facing))
+	if (!AesirBossAttackTiming::CanLink(bPhaseTwo, OpenerAt, ComboReadyAt, Sample.DistanceCm, Sample.Facing))
 	{
-		Sample.Result = Sample.CooldownRemaining > 0.f ? TEXT("Cooldown") : TEXT("OutsideArc");
+		Sample.Result = Sample.CooldownRemaining > 0.f ? TEXT("Cooldown") :
+			OpenerAt < ComboReadyAt ? TEXT("CooldownAtOpener") : TEXT("OutsideArc");
 		return false;
 	}
 
@@ -196,10 +224,10 @@ bool UAesirBossActionComponent::PrepareFollowThrough(
 }
 
 bool UAesirBossActionComponent::StartFollowThrough(
-	EAesirBossAction Opener, FAesirBossComboSample& Sample)
+	EAesirBossAction Opener, double OpenerAt, FAesirBossComboSample& Sample)
 {
 	// CancelAttack may have fired gameplay delegates. Revalidate before committing.
-	if (!PrepareFollowThrough(Opener, Sample) || !CanExecuteAction(Sample.Candidate, GetCurrentActionTarget()))
+	if (!PrepareFollowThrough(Opener, OpenerAt, Sample) || !CanExecuteAction(Sample.Candidate, GetCurrentActionTarget()))
 		return false;
 
 	// Suppress recursion even if a hit stop or a long montage outlasts the cooldown.
@@ -248,11 +276,10 @@ FAesirBossActionOutcome UAesirBossActionComponent::TryExecuteAction(
 
 	CurrentActionTarget = Target;
 
-	// GAS reports a successful activation even when the attack ends synchronously
-	// during commit or montage startup. Don't reward or log that as an executed strike.
-	const bool bMontageAttack = (*AbilityClass)->IsChildOf(UAesirBossAttackAbility::StaticClass());
+	// All eight configured actions run over time. GAS can return true even when
+	// commit, montage startup or the initial MoveTo failed synchronously.
 	if (!AbilitySystem->TryActivateAbilityByClass(*AbilityClass) ||
-		(bMontageAttack && !IsActionActive(Action)))
+		!IsActionActive(Action))
 	{
 		CurrentActionTarget = nullptr;
 		return Resolve(EAesirBossActionResult::BlockedByGAS);
@@ -264,6 +291,7 @@ FAesirBossActionOutcome UAesirBossActionComponent::TryExecuteAction(
 bool UAesirBossActionComponent::CancelAction(
 	EAesirBossAction Action)
 {
+	if (!IsExecutableBossAction(Action)) return false;
 	const TSubclassOf<UGameplayAbility>* AbilityClass =
 		ActionAbilities.Find(Action);
 	UAbilitySystemComponent* AbilitySystem = ResolveAbilitySystem();
@@ -295,6 +323,7 @@ bool UAesirBossActionComponent::CanExecuteAction(
 bool UAesirBossActionComponent::IsActionActive(
 	EAesirBossAction Action) const
 {
+	if (!IsExecutableBossAction(Action)) return false;
 	const TSubclassOf<UGameplayAbility>* AbilityClass =
 		ActionAbilities.Find(Action);
 	UAbilitySystemComponent* AbilitySystem = ResolveAbilitySystem();
@@ -340,6 +369,19 @@ bool UAesirBossActionComponent::ActionRequiresTarget(
 		Action == EAesirBossAction::UnblockableAreaSkill;
 }
 
+bool UAesirBossActionComponent::IsDefeatedTarget(AActor* Target)
+{
+	if (!IsValid(Target)) return false;
+	if (const auto* ASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Target))
+	{
+		if (ASC->HasMatchingGameplayTag(AesirGameplayTags::State_Dead)) return true;
+		if (const auto* Attributes = ASC->GetSet<UAesirAttributeSet>())
+			return Attributes->GetMaxHealth() > 0.f && Attributes->GetHealth() <= 0.f;
+	}
+	const auto* Health = Target->FindComponentByClass<UAesirHealthComponent>();
+	return Health && Health->IsDead();
+}
+
 EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 	EAesirBossAction Action,
 	AActor* Target) const
@@ -351,11 +393,14 @@ EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 	if (!ControlledAvatar->HasAuthority())
 		return EAesirBossActionResult::NotAuthority;
 
-	// Schema v4 reserves action 6 without enabling it for any style.
-	if (Action == EAesirBossAction::UseAbility)
+	if (!IsExecutableBossAction(Action))
 		return EAesirBossActionResult::NotConfigured;
 
-	if (ActionRequiresTarget(Action) && !IsValid(Target))
+	// Defend and Dodge can run without a target, but a supplied target must
+	// still belong to this encounter when a delayed model answer arrives.
+	if ((ActionRequiresTarget(Action) || Target) &&
+		(!IsValid(Target) || Target == ControlledAvatar ||
+		 Target->GetWorld() != ControlledAvatar->GetWorld() || IsDefeatedTarget(Target)))
 		return EAesirBossActionResult::InvalidTarget;
 
 	if (const AAesirEnemyCharacter* EnemyAvatar =
@@ -399,6 +444,9 @@ EAesirBossActionResult UAesirBossActionComponent::ValidateAction(
 	if (!AbilitySpec)
 		return EAesirBossActionResult::AbilityNotGranted;
 
+	if (AbilitySpec->IsActive())
+		return EAesirBossActionResult::Busy;
+
 	if (!AbilitySpec->Ability ||
 		!AbilitySystem->AbilityActorInfo.IsValid() ||
 		!AbilitySpec->Ability->CanActivateAbility(
@@ -434,7 +482,7 @@ void UAesirBossActionComponent::GrantConfiguredAbilities()
 	for (const TPair<EAesirBossAction,
 		TSubclassOf<UGameplayAbility>>& Pair : ActionAbilities)
 	{
-		if (!Pair.Value ||
+		if (!IsExecutableBossAction(Pair.Key) || !Pair.Value ||
 			AbilitySystem->FindAbilitySpecFromClass(Pair.Value))
 		{
 			continue;

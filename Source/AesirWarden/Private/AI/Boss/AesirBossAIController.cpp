@@ -145,7 +145,8 @@ FAesirBossActionOutcome AAesirBossAIController::ExecuteBossDecisionInternal(
 	{
 		FAesirBossActionOutcome SuppressedOutcome;
 		SuppressedOutcome.Action = Action;
-		SuppressedOutcome.Result = LastDecisionResult;
+		SuppressedOutcome.Result = LastDecisionResult == EAesirBossActionResult::Accepted
+			? EAesirBossActionResult::Busy : LastDecisionResult;
 		SuppressedOutcome.Target = Target;
 		SuppressedOutcome.WorldTimeSeconds =
 			LastDecisionWorldTimeSeconds;
@@ -275,15 +276,12 @@ bool AAesirBossAIController::ShouldSuppressRepeatedDecision(
 		return false;
 	}
 
-	// A late policy reply may have arrived during the previous strike. Do not
-	// reuse a transient refusal after the montage or hit reaction has finished.
-	if ((LastDecisionResult == EAesirBossActionResult::Busy ||
-		 LastDecisionResult == EAesirBossActionResult::Stunned) &&
-		IsValid(BossActionComponent) && BossActionComponent->CanExecuteAction(Action, Target))
-	{
-		return false;
-	}
-	return true;
+	// Distance, cooldown and hit state can change inside one decision interval.
+	// Suppress identical failures only while the same rejection still applies.
+	if (!IsValid(BossActionComponent)) return false;
+	if (LastDecisionResult == EAesirBossActionResult::Accepted)
+		return BossActionComponent->IsActionActive(Action);
+	return BossActionComponent->ValidateAction(Action, Target) == LastDecisionResult;
 }
 
 void AAesirBossAIController::RememberDecisionRequest(
