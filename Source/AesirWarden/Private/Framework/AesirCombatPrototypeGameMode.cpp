@@ -555,7 +555,7 @@ bool AAesirCombatPrototypeGameMode::CanLeaveFromPause() const
 	return PC && PC->IsPauseMenuOpen() && UGameplayStatics::IsGamePaused(this);
 }
 
-bool AAesirCombatPrototypeGameMode::RequestReload(const FString& Options)
+bool AAesirCombatPrototypeGameMode::RequestReload(const FString& Options, bool bRetry)
 {
 	if (bTravelRequested || (MatchResult == EAesirMatchResult::None && (!Options.IsEmpty() || !CanLeaveFromPause()))) return false;
 	UWorld* World = GetWorld();
@@ -570,7 +570,7 @@ bool AAesirCombatPrototypeGameMode::RequestReload(const FString& Options)
 	TravelFailureHandle = GEngine->OnTravelFailure().AddUObject(this, &ThisClass::HandleMatchTravelFailure);
 	UGameplayStatics::SetGamePaused(this, false);
 	if (auto* Loading = UGameInstance::GetSubsystem<UAesirLoadingScreenSubsystem>(GetGameInstance()))
-		Loading->BeginReload();
+		Loading->BeginReload(bRetry);
 	UGameplayStatics::OpenLevel(this, FName(*Level), true, Options);
 	return true;
 }
@@ -602,7 +602,7 @@ bool AAesirCombatPrototypeGameMode::RequestRetryMatch()
 		for (TActorIterator<AAesirCompanionAIController> It(GetWorld()); It; ++It)
 			It->AppendDiscoveryCheckpoint(Options);
 	}
-	return RequestReload(Options);
+	return RequestReload(Options, true);
 }
 
 bool AAesirCombatPrototypeGameMode::RequestRestartFromBeginning() { return RequestReload(TEXT("AesirRetry=1")); }
