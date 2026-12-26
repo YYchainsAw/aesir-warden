@@ -4,12 +4,15 @@
 
 #include "AesirWarden.h"
 #include "Components/AudioComponent.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Engine/World.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
 #include "Framework/Flow/AesirEncounterReset.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/App.h"
 #include "Misc/Paths.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
@@ -25,6 +28,10 @@ const FName ShoreLoop(TEXT("Atmosphere/S_Shore"));
 const FName RuinsLoop(TEXT("Atmosphere/S_Ruins"));
 const FName BridgeLoop(TEXT("Atmosphere/S_Bridge"));
 const FName VaultLoop(TEXT("Atmosphere/S_Vault"));
+const FName ApproachBed(TEXT("S_Encounter_Approach"));
+const FName CombatBed(TEXT("S_Encounter_Combat"));
+const FName VictoryCue(TEXT("S_Encounter_Victory"));
+const FName DefeatCue(TEXT("S_Encounter_Defeat"));
 constexpr float LandscapeFadeSeconds = 1.25f;
 constexpr float BedFadeOutSeconds = 0.5f;
 constexpr float BedFadeInSeconds = 0.7f;
@@ -161,8 +168,15 @@ FString AudioPath(FName Name)
 void UAesirEncounterAudioSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
-	if (CanPlayInWorld() && InWorld.AllowAudioPlayback())
+	if (CanPlayInWorld())
 	{
+		// The menu starts immediately. Stream the later beds and stingers while
+		// the level starts and retain them for direct boss transfers and retries.
+		TArray<FSoftObjectPath> Paths;
+		for (FName Name : {RuinsLoop, BridgeLoop, VaultLoop, ApproachBed, CombatBed, VictoryCue, DefeatCue})
+			Paths.Emplace(AudioPath(Name));
+		PhaseSounds = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
+
 		// Keep synchronous asset loads out of the first contact frame.
 		for (const auto& Entry : EncounterSounds())
 		{
@@ -203,13 +217,15 @@ void UAesirEncounterAudioSubsystem::Deinitialize()
 	FadingBed = nullptr;
 	ResultCue = nullptr;
 	Sounds.Reset();
+	PhaseSounds.Reset();
 	Super::Deinitialize();
 }
 
 bool UAesirEncounterAudioSubsystem::CanPlayInWorld() const
 {
 	const UWorld* World = GetWorld();
-	return World && World->IsGameWorld() && !World->bIsTearingDown && World->GetNetMode() != NM_DedicatedServer;
+	return FApp::CanEverRenderAudio() && World && World->AllowAudioPlayback() && World->IsGameWorld()
+		&& !World->bIsTearingDown && World->GetNetMode() != NM_DedicatedServer;
 }
 
 void UAesirEncounterAudioSubsystem::SetEncounterPhase(EAesirLevelFlowState Phase)
@@ -283,7 +299,7 @@ void UAesirEncounterAudioSubsystem::SetAtmosphere(FName Name, float Gain)
 	if (IsValid(OutgoingAtmosphere))
 		OutgoingAtmosphere->FadeOut(Name.IsNone() ? .45f : LandscapeFadeSeconds, 0.f);
 	AtmosphereName = Name;
-	if (Name.IsNone() || !GetWorld()->AllowAudioPlayback()) return;
+	if (Name.IsNone()) return;
 	if (auto* Wave = FindSound(Name))
 	{
 		Atmosphere = UGameplayStatics::CreateSound2D(this, Wave);
@@ -315,12 +331,12 @@ void UAesirEncounterAudioSubsystem::SwitchBed(EBed Desired)
 		Gain = 0.38f;
 		break;
 	case EBed::Approach:
-		Name = TEXT("S_Encounter_Approach");
+		Name = ApproachBed;
 		Gain = 0.28f;
 		break;
 	case EBed::Combat:
 		SetAtmosphere(VaultLoop, VaultGain);
-		Name = TEXT("S_Encounter_Combat");
+		Name = CombatBed;
 		Gain = CombatBedGain;
 		break;
 	default:
@@ -359,7 +375,7 @@ void UAesirEncounterAudioSubsystem::RestoreCombatBed()
 void UAesirEncounterAudioSubsystem::PlayUI(UWorld* World, EAesirAudioCue Cue)
 {
 	auto* Audio = World ? World->GetSubsystem<UAesirEncounterAudioSubsystem>() : nullptr;
-	if (!Audio || !Audio->CanPlayInWorld() || !World->AllowAudioPlayback()) return;
+	if (!Audio || !Audio->CanPlayInWorld()) return;
 	const FEncounterSound* Entry = EncounterSounds().Find(Cue);
 	if (!Entry || Entry->Variants.IsEmpty()) return;
 
@@ -460,7 +476,6 @@ void UAesirEncounterAudioSubsystem::PlayPoiseBreak(const FVector& Location)
 
 UAudioComponent* UAesirEncounterAudioSubsystem::PlaySpatialCue(FName Name, const FVector& Location, float Volume, float Pitch)
 {
-	if (!GetWorld()->AllowAudioPlayback()) { return nullptr; }
 	USoundBase* Sound = FindSound(Name);
 	if (!Sound) { return nullptr; }
 	if (!SpatialAttenuation)
@@ -487,7 +502,7 @@ void UAesirEncounterAudioSubsystem::PlayMatchResult(EAesirMatchResult Result)
 	bPlayedResult = true;
 	GetWorld()->GetTimerManager().ClearTimer(ExplorationBedTimer);
 	SwitchBed(EBed::Silent);
-	const FName Name(Result == EAesirMatchResult::Victory ? TEXT("S_Encounter_Victory") : TEXT("S_Encounter_Defeat"));
+	const FName Name = Result == EAesirMatchResult::Victory ? VictoryCue : DefeatCue;
 	if (USoundBase* Sound = FindSound(Name))
 	{
 		const bool bVictory = Result == EAesirMatchResult::Victory;
@@ -522,6 +537,12 @@ bool FAesirEncounterAudioTest::RunTest(const FString& Parameters)
 		const FString Path = AudioPath(Name);
 		const auto* Wave = LoadObject<USoundWave>(nullptr, *Path);
 		if (TestNotNull(*Path, Wave)) TestTrue(*Path, Wave->IsLooping() && Wave->NumChannels == 1);
+	}
+	for (FName Name : {ApproachBed, CombatBed, VictoryCue, DefeatCue})
+	{
+		const FString Path = AudioPath(Name);
+		const auto* Wave = LoadObject<USoundWave>(nullptr, *Path);
+		if (TestNotNull(*Path, Wave)) TestTrue(*Path, Wave->GetDuration() > 0.f);
 	}
 	TSet<FName> Seen;
 	for (int32 Index = 0; Index < static_cast<int32>(EAesirAudioCue::Count); ++Index)
