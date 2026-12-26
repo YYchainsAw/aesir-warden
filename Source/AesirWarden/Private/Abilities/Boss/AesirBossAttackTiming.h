@@ -22,7 +22,8 @@ namespace AesirBossAttackTiming
 	};
 
 	const FBladeMove* SelectBladeMove(EAesirBossAction Action, bool bPhaseTwo, bool bFollow, bool bAlternate = false);
-	UAnimSequence* LoadBladeSequence(const FBladeMove& Move);
+	FSoftObjectPath BladePath(const FBladeMove& Move);
+	TArray<FSoftObjectPath> BladePaths();
 	inline constexpr float ComboPause = 0.35f;
 	inline constexpr float ComboCooldown = 7.0f;
 	inline constexpr float PhaseLockLead = 0.28f;

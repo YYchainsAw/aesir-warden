@@ -5,7 +5,7 @@
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Animation/AnimSequence.h"
-#include "Misc/PackageName.h"
+#include "UObject/SoftObjectPath.h"
 #include "AnimNotifies/AnimNotify_PlayMontageNotify.h"
 #include "Engine/World.h"
 #include "Framework/AesirCombatPrototypeGameMode.h"
@@ -82,13 +82,31 @@ const AesirBossAttackTiming::FBladeMove* AesirBossAttackTiming::SelectBladeMove(
 	}
 }
 
-UAnimSequence* AesirBossAttackTiming::LoadBladeSequence(const FBladeMove& Move)
+FSoftObjectPath AesirBossAttackTiming::BladePath(const FBladeMove& Move)
 {
 	const FString Asset = FString::Printf(TEXT("A_GreatSwordCombatAnimationV1_AttackCombo%s_IP"), Move.Clip);
 	const FString Package = (Move.bCombatFolder ? TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Attack/")
 		: TEXT("/Game/Aesir/Animations/Enemies/Boss/Library/IP/")) + Asset;
-	return FPackageName::DoesPackageExist(Package) ?
-		LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + Asset)) : nullptr;
+	return FSoftObjectPath(Package + TEXT(".") + Asset);
+}
+
+TArray<FSoftObjectPath> AesirBossAttackTiming::BladePaths()
+{
+	TArray<FSoftObjectPath> Paths;
+	for (const auto Action : {EAesirBossAction::LightAttack, EAesirBossAction::HeavyAttack, EAesirBossAction::UnblockableAreaSkill})
+	{
+		for (bool bPhaseTwo : {false, true})
+		{
+			for (bool bAlternate : {false, true})
+			{
+				if (const auto* Move = SelectBladeMove(Action, bPhaseTwo, false, bAlternate))
+					Paths.AddUnique(BladePath(*Move));
+			}
+		}
+		if (const auto* Follow = SelectBladeMove(Action, true, true))
+			Paths.AddUnique(BladePath(*Follow));
+	}
+	return Paths;
 }
 
 UAnimMontage* AesirBossAttackTiming::BladeMontage(
@@ -270,7 +288,9 @@ void UAesirBossAttackAbility::ActivateAbility(
 	{
 		const EAesirAttackType Type = ResolveAttackType(AttackAction);
 		const auto* Opener = ActiveCombatComponent->GetAttackOpener(Type);
-		auto* Sequence = AesirBossAttackTiming::LoadBladeSequence(*Move);
+		// Never wait on disk mid-swing. The authored opener below covers a late or missing clip.
+		auto* Sequence = Cast<UAnimSequence>(AesirBossAttackTiming::BladePath(*Move).ResolveObject());
+		if (Sequence && Sequence->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad)) Sequence = nullptr;
 		auto* Variant = Opener ? AesirBossAttackTiming::BladeMontage(*Opener, Sequence, Move->Contacts) : nullptr;
 		bCustom = Variant && ActiveCombatComponent->TryAttackVariant(Type, Variant);
 		if (!IsActive() || !IsValid(ActiveCombatComponent)) return;

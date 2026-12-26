@@ -7,6 +7,8 @@
 #include "Combat/AesirHealthComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "TimerManager.h"
 #include "AI/Boss/AesirBossAdaptationSubsystem.h"
 #include "Engine/GameInstance.h"
@@ -44,6 +46,11 @@ void UAesirBossActionComponent::InitializeForAvatar(APawn* InAvatar)
 {
 	EndEncounter();
 	Avatar = InAvatar;
+	// Keep both phases resident across resets, including the rarely used follow-throughs.
+	if (InAvatar && !BladeClips)
+	{
+		BladeClips = UAssetManager::GetStreamableManager().RequestAsyncLoad(AesirBossAttackTiming::BladePaths());
+	}
 	CurrentActionTarget = nullptr;
 
 	if (UAbilitySystemComponent* AbilitySystem = ResolveAbilitySystem())

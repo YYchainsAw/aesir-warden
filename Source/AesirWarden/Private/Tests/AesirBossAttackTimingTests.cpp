@@ -206,13 +206,18 @@ bool FAesirBossBladeTest::RunTest(const FString& Parameters)
 		{EAction::LightAttack, true, true, 1, TEXT("LightAttack")},
 		{EAction::HeavyAttack, true, true, 1, TEXT("HeavyAttack")}
 	};
+	const auto Preloaded = BladePaths();
+	TestEqual(TEXT("Distinct combat clips"), Preloaded.Num(), static_cast<int32>(UE_ARRAY_COUNT(Cases)));
 	for (const auto& Case : Cases)
 	{
 		const auto* Move = SelectBladeMove(Case.Action, Case.PhaseTwo, Case.Follow, Case.Alternate);
 		if (!TestNotNull(TEXT("Assigned move"), Move)) continue;
 		const FString Path = FString::Printf(TEXT("/Game/Aesir/Animations/Enemies/Boss/Combat/Montages/Attack/AM_Boss_%s.AM_Boss_%s"), Case.Opener, Case.Opener);
 		const auto* Opener = LoadObject<UAnimMontage>(nullptr, *Path);
-		auto* Sequence = LoadBladeSequence(*Move);
+		const auto Clip = BladePath(*Move);
+		TestTrue(TEXT("Preload includes this variant"), Preloaded.Contains(Clip));
+		auto* Sequence = Cast<UAnimSequence>(Clip.TryLoad());
+		TestTrue(TEXT("Combat lookup finds resident clip"), Clip.ResolveObject() == Sequence);
 		if (!TestNotNull(TEXT("Attack slot"), Opener) || !TestNotNull(Move->Clip, Sequence)) continue;
 		const FContact NoRecovery[] = {{.4f, Sequence->GetPlayLength()}};
 		const FContact Overlap[] = {{.4f, .6f}, {.58f, .80f}};

@@ -5,6 +5,7 @@
 #include "AI/Boss/AesirBossDecisionTypes.h"
 #include "AesirBossActionComponent.generated.h"
 
+struct FStreamableHandle;
 class UAnimSequence;
 class UAbilitySystemComponent;
 class UGameplayAbility;
@@ -72,6 +73,7 @@ private:
 	void RefreshPhase();
 	void PlayPhaseBrace();
 	FTimerHandle PhaseBraceTimer;
+	TSharedPtr<FStreamableHandle> BladeClips;
 	double PhaseResumeAt = 0.;
 	UPROPERTY(Transient)
 	TObjectPtr<UAnimSequence> PhaseBrace;
