@@ -81,7 +81,10 @@ namespace AesirBossAttackTiming
 		if (Action == EAesirBossAction::HeavyAttack || Action == EAesirBossAction::UnblockableAreaSkill ||
 			Action == EAesirBossAction::GapCloserSkill)
 			return 2.5f;
-		return bPhaseTwo && Action == EAesirBossAction::LightAttack ? 1.45f : 0.f;
+		// The two phase-one light clips both commit to three cuts. Only the
+		// last trace can offer a short punish, never the gaps between cuts.
+		if (Action == EAesirBossAction::LightAttack) return bPhaseTwo ? 1.45f : 1.2f;
+		return 0.f;
 	}
 
 	inline float LinkDelay(EAesirBossAction Opener)

@@ -77,6 +77,7 @@ void UAesirBossPolicyClientComponent::Stop()
 	TargetActor = nullptr;
 	StartupWaitBeganAt = -1.0;
 	RetreatReadyAt = AreaReadyAt = 0.f;
+	LastExchangeAt = -1.f;
 	PendingObservation = FAesirBossObservation();
 	RequestedStyleId.Reset();
 	ActiveStyleId.Reset();
@@ -141,14 +142,46 @@ float UAesirBossPolicyClientComponent::ResolveRequestTimeoutSeconds() const
 	return Host && Host->IsEnabled() ? 0.75f : RequestTimeoutSeconds;
 }
 
+bool UAesirBossPolicyClientComponent::UpdateExchangeClock(
+	const FAesirBossObservation& Previous, const FAesirBossObservation& Current, float& InOutExchangeTime)
+{
+	// Observe health on the regular decision tick, including while an ability
+	// owns the slot. Count game time only, so pausing cannot trigger a rush.
+	if (!Previous.bValid || !Current.bValid || Current.BossHealth <= 0.f || Current.TargetHealth <= 0.f ||
+		InOutExchangeTime < 0.f || Current.WorldTimeSeconds < Previous.WorldTimeSeconds ||
+		!FMath::IsNearlyEqual(Current.BossHealth, Previous.BossHealth) ||
+		!FMath::IsNearlyEqual(Current.TargetHealth, Previous.TargetHealth))
+	{
+		InOutExchangeTime = Current.WorldTimeSeconds;
+		return false;
+	}
+	return Current.WorldTimeSeconds - InOutExchangeTime >= 10.f;
+}
+
 void UAesirBossPolicyClientComponent::ApplyDecisionPacing(
-	FAesirBossObservation& Observation, bool bPhaseTwo, float RetreatAt, float AreaAt)
+	FAesirBossObservation& Observation, bool bPhaseTwo, float RetreatAt, float AreaAt, bool bStalledExchange)
 {
 	// Preserve a usable alternative. Never manufacture an available action
 	// or turn a valid observation into an empty mask while GAS is busy.
 	const bool bClose = Observation.DistanceToTarget <= 330.f;
 	const bool bCanClose = Observation.bPursueAvailable || Observation.bGapCloserSkillAvailable;
 	const bool bCanStrike = bClose && (Observation.bLightAttackAvailable || Observation.bHeavyAttackAvailable);
+	const bool bReengage = bStalledExchange && !Observation.bTargetAttacking;
+	if (bReengage && !bClose && Observation.bPursueAvailable)
+	{
+		// Approach before starting a stationary sequence. Preserve the model's
+		// choice between walking in and a legal motion-warped gap closer.
+		Observation.bLightAttackAvailable = Observation.bHeavyAttackAvailable = false;
+		Observation.bUnblockableAreaSkillAvailable = Observation.bDefendAvailable = false;
+		Observation.bDodgeAvailable = Observation.bDisengageAvailable = false;
+		return;
+	}
+	if (bReengage && bClose && (bCanStrike || Observation.bDefendAvailable))
+	{
+		// A pursuit can finish before the weapon cooldown. Let the boss guard
+		// in place instead of immediately dodging back out of melee range.
+		Observation.bDodgeAvailable = Observation.bDisengageAvailable = false;
+	}
 	if (!bCanClose && !bCanStrike) return;
 
 	// Only the gap closer warps toward the target. Do not commit to a long
@@ -227,6 +260,7 @@ void UAesirBossPolicyClientComponent::RequestDecision()
 	if (!IsValid(Target))
 		return;
 
+	if (TargetActor != Target) LastExchangeAt = -1.f;
 	TargetActor = Target;
 	FAesirBossObservation Observation = ObservationComponent->CaptureObservation(Target);
 	if (!Observation.bValid ||
@@ -240,7 +274,10 @@ void UAesirBossPolicyClientComponent::RequestDecision()
 	// charge of the choice, including which attack to use after a dodge.
 	const auto* Actions = Controller->GetBossActionComponent();
 	if (IsValid(Actions))
-		ApplyDecisionPacing(Observation, Actions->IsPhaseTwo(), RetreatReadyAt, AreaReadyAt);
+	{
+		const bool bStalled = UpdateExchangeClock(PendingObservation, Observation, LastExchangeAt);
+		ApplyDecisionPacing(Observation, Actions->IsPhaseTwo(), RetreatReadyAt, AreaReadyAt, bStalled);
+	}
 	PendingObservation = Observation;
 
 	TArray<TSharedPtr<FJsonValue>> ObservationValues;

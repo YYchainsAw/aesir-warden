@@ -73,7 +73,54 @@ bool FAesirPhaseTwoPacingTest::RunTest(const FString&)
 	UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, false, 11.f, 12.f);
 	TestTrue(TEXT("Unavailable pursuit cannot force a gap closer"), Sample.bDodgeAvailable && Sample.bLightAttackAvailable);
 
+	using Client = UAesirBossPolicyClientComponent;
+	float LastExchange = -1.f;
+	Base.bValid = true;
+	Base.BossHealth = 850.f;
+	Base.TargetHealth = 120.f;
+	TestFalse(TEXT("Start the clock at the first live sample"), Client::UpdateExchangeClock({}, Base, LastExchange));
+	Sample = Base;
+	Sample.WorldTimeSeconds += 9.9f;
+	TestFalse(TEXT("Ordinary spacing is unaffected"), Client::UpdateExchangeClock(Base, Sample, LastExchange));
+	Base = Sample;
+	TestFalse(TEXT("A paused world cannot advance the clock"), Client::UpdateExchangeClock(Base, Sample, LastExchange));
+	Sample.WorldTimeSeconds = 20.f;
+	TestTrue(TEXT("Ten seconds without health changes permits re-entry"), Client::UpdateExchangeClock(Base, Sample, LastExchange));
+	LastExchange = -1.f;
+	TestFalse(TEXT("A replacement target with identical health starts fresh"), Client::UpdateExchangeClock(Base, Sample, LastExchange));
+	TestEqual(TEXT("Start at the target's first observation"), LastExchange, 20.f);
+	Client::ApplyDecisionPacing(Sample, false, 0.f, 0.f, true);
+	TestTrue(TEXT("A stale midrange exchange offers the model pursuit and a legal dash"),
+		Sample.bPursueAvailable && Sample.bGapCloserSkillAvailable && !Sample.bDodgeAvailable &&
+		!Sample.bDisengageAvailable && !Sample.bDefendAvailable && !Sample.bLightAttackAvailable &&
+		!Sample.bHeavyAttackAvailable && !Sample.bUnblockableAreaSkillAvailable);
+	Sample = Base;
+	Sample.DistanceToTarget = 195.f;
+	Sample.bLightAttackAvailable = Sample.bHeavyAttackAvailable = Sample.bPursueAvailable = false;
+	Sample.bGapCloserSkillAvailable = Sample.bUnblockableAreaSkillAvailable = false;
+	Client::ApplyDecisionPacing(Sample, false, 0.f, 0.f, true);
+	TestTrue(TEXT("Return to guard at the end of pursuit while the sword cools down"),
+		Sample.bDefendAvailable && !Sample.bDodgeAvailable && !Sample.bDisengageAvailable);
+	Sample = Base;
+	Sample.DistanceToTarget = 175.f;
+	Sample.bTargetAttacking = true;
+	Client::ApplyDecisionPacing(Sample, false, 0.f, 0.f, true);
+	TestTrue(TEXT("A live player attack still allows a defensive answer"), Sample.bDodgeAvailable && Sample.bDisengageAvailable);
+	Sample = Base;
+	Sample.WorldTimeSeconds = 31.f;
+	Sample.TargetHealth -= 5.f;
+	TestFalse(TEXT("Player damage ends the rush"), Client::UpdateExchangeClock(Base, Sample, LastExchange));
+	Base = Sample;
+	Sample.WorldTimeSeconds += 12.f;
+	Sample.BossHealth -= 8.f;
+	TestFalse(TEXT("An arrow also ends the rush"), Client::UpdateExchangeClock(Base, Sample, LastExchange));
+	Base = Sample;
+	Sample.WorldTimeSeconds = 1.f;
+	TestFalse(TEXT("A fresh world resets the exchange clock"), Client::UpdateExchangeClock(Base, Sample, LastExchange));
+	TestEqual(TEXT("Retry uses the new clock"), LastExchange, 1.f);
+
 	// Exercise the eight usable actions in every combination, including GAS busy.
+	Base.WorldTimeSeconds = 10.f;
 	for (int32 Mask = 0; Mask < 256; ++Mask)
 	{
 		Base.bLightAttackAvailable = (Mask & 1) != 0;
@@ -88,18 +135,21 @@ bool FAesirPhaseTwoPacingTest::RunTest(const FString&)
 		{
 			for (float Distance : {170.f, 460.f, 750.f})
 			{
-				Sample = Base;
-				Sample.DistanceToTarget = Distance;
-				UAesirBossPolicyClientComponent::ApplyDecisionPacing(Sample, bPhaseTwo, 11.f, 12.f);
-				const int32 Remaining = int32(Sample.bLightAttackAvailable) | Sample.bHeavyAttackAvailable << 1 |
-					Sample.bDefendAvailable << 2 | Sample.bDodgeAvailable << 3 | Sample.bPursueAvailable << 4 |
-					Sample.bDisengageAvailable << 5 | Sample.bGapCloserSkillAvailable << 6 |
-					Sample.bUnblockableAreaSkillAvailable << 7;
-				if ((Remaining & ~Mask) != 0 || Sample.bUseAbilityAvailable || (Remaining == 0) != (Mask == 0))
+				for (bool bStalled : {false, true})
 				{
-					AddError(FString::Printf(TEXT("Invalid options %d -> %d at %.0f cm, phase two %d"),
-						Mask, Remaining, Distance, int32(bPhaseTwo)));
-					return false;
+					Sample = Base;
+					Sample.DistanceToTarget = Distance;
+					Client::ApplyDecisionPacing(Sample, bPhaseTwo, 11.f, 12.f, bStalled);
+					const int32 Remaining = int32(Sample.bLightAttackAvailable) | Sample.bHeavyAttackAvailable << 1 |
+						Sample.bDefendAvailable << 2 | Sample.bDodgeAvailable << 3 | Sample.bPursueAvailable << 4 |
+						Sample.bDisengageAvailable << 5 | Sample.bGapCloserSkillAvailable << 6 |
+						Sample.bUnblockableAreaSkillAvailable << 7;
+					if ((Remaining & ~Mask) != 0 || Sample.bUseAbilityAvailable || (Remaining == 0) != (Mask == 0))
+					{
+						AddError(FString::Printf(TEXT("Invalid options %d -> %d at %.0f cm, phase two %d stalled %d"),
+							Mask, Remaining, Distance, int32(bPhaseTwo), int32(bStalled)));
+						return false;
+					}
 				}
 			}
 		}
@@ -115,7 +165,10 @@ bool FAesirBossAttackTimingTest::RunTest(const FString& Parameters)
 	using namespace AesirBossAttackTiming;
 	using Action = EAesirBossAction;
 	TestTrue(TEXT("Phase one heavy is punishable"), OpeningDuration(Action::HeavyAttack, false, false, false) > 1.f);
-	TestEqual(TEXT("First phase light remains quick"), OpeningDuration(Action::LightAttack, false, false, false), 0.f);
+	const float LightOpening = OpeningDuration(Action::LightAttack, false, false, false);
+	TestTrue(TEXT("The final light cut offers one short punish"),
+		LightOpening > 1.f && LightOpening < OpeningDuration(Action::LightAttack, true, false, true));
+	TestEqual(TEXT("A possible phase two light link has no early opening"), OpeningDuration(Action::LightAttack, true, false, false), 0.f);
 	TestEqual(TEXT("No fake opening before the link decision"), OpeningDuration(Action::HeavyAttack, true, false, false), 0.f);
 	TestTrue(TEXT("A declined phase two chain exposes the boss"), OpeningDuration(Action::LightAttack, true, false, true) > 1.f);
 	TestTrue(TEXT("A full follow through leaves the longest opening"),
