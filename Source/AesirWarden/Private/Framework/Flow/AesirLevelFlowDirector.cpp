@@ -628,7 +628,7 @@ void AAesirLevelFlowDirector::BeginGameplayCameraHandoff()
 	}
 	if (!RefreshPlayerReferences())
 	{
-		UE_LOG(LogAesirWarden, Error, TEXT("Level flow: cannot hand off opening camera without a possessed player pawn."));
+		AbortOpeningPresentation(NSLOCTEXT("AesirMenu", "OpeningLostPawn", "角色尚未就绪，请重新开始"));
 		return;
 	}
 
@@ -659,7 +659,10 @@ void AAesirLevelFlowDirector::CompleteGameplayCameraHandoff()
 	}
 	if (IsStartupStreamingReady())
 	{
-		EnterExploration();
+		if (!EnterExploration())
+		{
+			AbortOpeningPresentation(NSLOCTEXT("AesirMenu", "OpeningHandoffFailed", "无法进入探索，请重新开始"));
+		}
 		return;
 	}
 	if (!bWaitingForGameplayStreaming)

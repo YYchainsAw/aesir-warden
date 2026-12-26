@@ -325,6 +325,13 @@ bool FExerciseSettings::Update()
 			Menu->RequestClose();
 			Test->TestTrue(TEXT("Closing dirty settings asks before discarding edits"), Menu->IsAwaitingDiscardConfirmation());
 			Test->TestTrue(TEXT("The dirty settings menu stays available while confirming"), Menu->IsInViewport());
+			for (const auto Key : { EKeys::Escape, EKeys::Gamepad_FaceButton_Right })
+			{
+				const FKeyEvent HeldKey(Key, FModifierKeysState(), 0, true, 0, 0);
+				const auto Reply = Menu->TakeWidget()->OnPreviewKeyDown(FGeometry(), HeldKey);
+				Test->TestTrue(TEXT("Repeated back is consumed"), Reply.IsEventHandled());
+				Test->TestTrue(TEXT("Holding back keeps the discard prompt open"), Menu->IsAwaitingDiscardConfirmation());
+			}
 			Menu->ContinueEditing();
 			Test->TestFalse(TEXT("Continue Editing closes only the discard question"), Menu->IsAwaitingDiscardConfirmation());
 			Test->TestTrue(TEXT("Continue Editing retains pending changes"), Menu->HasPendingChanges());

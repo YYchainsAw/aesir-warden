@@ -24,7 +24,7 @@ public:
 		SLATE_DEFAULT_SLOT(FArguments, Content)
 	SLATE_END_ARGS()
 
-	enum class ELayout { Main, Pause, Defeat, Victory };
+	enum class ELayout { Main, Pause, PendingResult, Defeat, Victory };
 
 	static constexpr float LogoHeight = 243.f;
 	static constexpr float LogoGap = 84.f;
@@ -90,6 +90,29 @@ public:
 		Invalidate(EInvalidateWidgetReason::Paint);
 	}
 
+	void SetCenteredLayout(UWidgetTree* Tree, ELayout InLayout)
+	{
+		Layout = InLayout;
+		// An authored results page can enter the viewport before the match verdict.
+		// Keep its legacy labels and buttons out of paint, focus and hit testing.
+		if (Layout == ELayout::PendingResult)
+		{
+			SetVisibility(EVisibility::Collapsed);
+			return;
+		}
+		const TCHAR* Header = Layout == ELayout::Pause ? TEXT("Txt_PauseTitle") :
+			Layout == ELayout::Victory ? TEXT("VictoryLogo") : TEXT("TXT_Result");
+		Title = Tree->FindWidget(Header);
+		Blackout = Layout == ELayout::Victory ? 1.f : 0.f;
+		Rows.Reset();
+		if (Title.IsValid())
+			if (auto* List = Cast<UVerticalBox>(Title->GetParent()))
+				for (UWidget* Child : List->GetAllChildren())
+					if (auto* Button = Cast<UButton>(Child))
+						Rows.Add({Button, Cast<UTextBlock>(Button->GetContent())});
+		SetVisibility(EVisibility::SelfHitTestInvisible);
+	}
+
 	void Construct(const FArguments& Args, UWidgetTree* Tree, ELayout InLayout = ELayout::Main)
 	{
 		Layout = InLayout;
@@ -102,16 +125,7 @@ public:
 					SNew(SBox).WidthOverride(1920.f).HeightOverride(1080.f)[Args._Content.Widget]
 				]
 			];
-			SetVisibility(EVisibility::SelfHitTestInvisible);
-			const TCHAR* Header = Layout == ELayout::Pause ? TEXT("Txt_PauseTitle") :
-				Layout == ELayout::Victory ? TEXT("VictoryLogo") : TEXT("TXT_Result");
-			Title = Tree->FindWidget(Header);
-			if (Layout == ELayout::Victory) Blackout = 1.f;
-			if (Title.IsValid())
-				if (auto* List = Cast<UVerticalBox>(Title->GetParent()))
-					for (UWidget* Child : List->GetAllChildren())
-						if (auto* Button = Cast<UButton>(Child))
-							Rows.Add({Button, Cast<UTextBlock>(Button->GetContent())});
+			SetCenteredLayout(Tree, InLayout);
 			return;
 		}
 		ChildSlot[Args._Content.Widget];
