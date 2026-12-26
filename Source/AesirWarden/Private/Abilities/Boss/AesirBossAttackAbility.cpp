@@ -90,6 +90,11 @@ FSoftObjectPath AesirBossAttackTiming::BladePath(const FBladeMove& Move)
 	return FSoftObjectPath(Package + TEXT(".") + Asset);
 }
 
+FSoftObjectPath AesirBossAttackTiming::PhaseBracePath()
+{
+	return FSoftObjectPath(TEXT("/Game/Aesir/Animations/Enemies/Boss/Library/IP/A_GreatSwordCombatAnimationV1_Defence_IP.A_GreatSwordCombatAnimationV1_Defence_IP"));
+}
+
 TArray<FSoftObjectPath> AesirBossAttackTiming::BladePaths()
 {
 	TArray<FSoftObjectPath> Paths;
@@ -106,6 +111,7 @@ TArray<FSoftObjectPath> AesirBossAttackTiming::BladePaths()
 		if (const auto* Follow = SelectBladeMove(Action, true, true))
 			Paths.AddUnique(BladePath(*Follow));
 	}
+	Paths.Add(PhaseBracePath());
 	return Paths;
 }
 

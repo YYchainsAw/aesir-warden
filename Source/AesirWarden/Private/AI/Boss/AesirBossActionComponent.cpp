@@ -66,9 +66,6 @@ void UAesirBossActionComponent::BeginEncounter()
 	EndEncounter();
 	if (UAbilitySystemComponent* ASC = ResolveAbilitySystem())
 	{
-		// Resolve before combat so the threshold hit never has to stream an animation.
-		PhaseBrace = LoadObject<UAnimSequence>(nullptr,
-			TEXT("/Game/Aesir/Animations/Enemies/Boss/Library/IP/A_GreatSwordCombatAnimationV1_Defence_IP.A_GreatSwordCombatAnimationV1_Defence_IP"));
 		PhaseHealthHandle = ASC->GetGameplayAttributeValueChangeDelegate(
 			UAesirAttributeSet::GetHealthAttribute()).AddUObject(this, &ThisClass::HandlePhaseHealth);
 		RefreshPhase();
@@ -85,7 +82,6 @@ void UAesirBossActionComponent::EndEncounter()
 		PhaseHealthHandle.Reset();
 	}
 	if (UWorld* World = GetWorld()) World->GetTimerManager().ClearTimer(PhaseBraceTimer);
-	PhaseBrace = nullptr;
 	PhaseResumeAt = 0.;
 	bPhaseTwo = false;
 	bAlternateLight = false;
@@ -150,7 +146,12 @@ void UAesirBossActionComponent::PlayPhaseBrace()
 		!Enemy->IsExecutingMovementAction() && !Enemy->IsAttacking();
 	const double Now = GetWorld()->GetTimeSeconds();
 	constexpr float Retry = .08f;
-	if (!bFree && Now + Retry < PhaseResumeAt)
+	// BladeClips retains this sequence across retries. Never flush async loading on
+	// encounter entry or on the threshold hit, even on an immediate arena transfer.
+	auto* PhaseBrace = Cast<UAnimSequence>(AesirBossAttackTiming::PhaseBracePath().ResolveObject());
+	if (PhaseBrace && PhaseBrace->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad)) PhaseBrace = nullptr;
+	const bool bStreaming = !PhaseBrace && BladeClips && !BladeClips->HasLoadCompleted();
+	if ((!bFree || bStreaming) && Now + Retry < PhaseResumeAt)
 	{
 		GetWorld()->GetTimerManager().SetTimer(PhaseBraceTimer, this, &ThisClass::PlayPhaseBrace, Retry, false);
 		return;

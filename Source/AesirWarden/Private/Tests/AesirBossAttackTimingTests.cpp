@@ -207,7 +207,11 @@ bool FAesirBossBladeTest::RunTest(const FString& Parameters)
 		{EAction::HeavyAttack, true, true, 1, TEXT("HeavyAttack")}
 	};
 	const auto Preloaded = BladePaths();
-	TestEqual(TEXT("Distinct combat clips"), Preloaded.Num(), static_cast<int32>(UE_ARRAY_COUNT(Cases)));
+	TestEqual(TEXT("Distinct combat clips including phase brace"), Preloaded.Num(), static_cast<int32>(UE_ARRAY_COUNT(Cases)) + 1);
+	TestTrue(TEXT("Brace streams with attack variants"), Preloaded.Contains(PhaseBracePath()));
+	const auto* Brace = Cast<UAnimSequence>(PhaseBracePath().TryLoad());
+	if (TestNotNull(TEXT("Playable phase brace"), Brace))
+		TestTrue(TEXT("Combat lookup finds the brace"), PhaseBracePath().ResolveObject() == Brace && Brace->GetPlayLength() > 0.f);
 	for (const auto& Case : Cases)
 	{
 		const auto* Move = SelectBladeMove(Case.Action, Case.PhaseTwo, Case.Follow, Case.Alternate);
@@ -219,6 +223,7 @@ bool FAesirBossBladeTest::RunTest(const FString& Parameters)
 		auto* Sequence = Cast<UAnimSequence>(Clip.TryLoad());
 		TestTrue(TEXT("Combat lookup finds resident clip"), Clip.ResolveObject() == Sequence);
 		if (!TestNotNull(TEXT("Attack slot"), Opener) || !TestNotNull(Move->Clip, Sequence)) continue;
+		if (Brace) TestTrue(TEXT("Brace and attack use the same skeleton"), Brace->GetSkeleton() == Sequence->GetSkeleton());
 		const FContact NoRecovery[] = {{.4f, Sequence->GetPlayLength()}};
 		const FContact Overlap[] = {{.4f, .6f}, {.58f, .80f}};
 		TestNull(TEXT("Require recovery frames"), BladeMontage(*Opener, Sequence, NoRecovery));
