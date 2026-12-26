@@ -2,15 +2,15 @@
 
 ## 开发包启动
 
-使用 Windows 包内的 `Play-RL.cmd`，或在 Win64 游戏程序后附加以下参数。
+Windows 游戏与 PIE 默认使用本地 RL。直接启动游戏即可。使用 `Play-PlayerCombat.cmd boss` 从 Boss 检查点体验，追加 `BT` 可对照行为树。
 
-```text
-/Game/Main -AesirBossManaged -AesirBossPolicy=RL -AesirBossRequestTimeout=0.75
-```
+- `-AesirBossPolicy=BT` 禁用本地推理进程，直接运行行为树。
+- `-AesirBossPolicy=RL -AesirBossServiceUrl=http://127.0.0.1:18012` 连接另行启动的本地测试服务。省略外部服务参数时，默认按 `[Aesir.BossProcess] Enabled=true` 托管。旧参数 `-AesirBossManaged` 仍可显式启用托管。
+- 托管模式的请求超时默认为 0.75 秒，可用 `-AesirBossRequestTimeout=0.75` 覆盖。
 
-保留原有纯 BT 模式和外部 HTTP 服务模式。托管模式随 GameInstance 在后台启动，验证可执行文件、发布清单和三种风格的健康响应。日志中的 `startup_seconds` 包括主线程能进行首次健康检查之前的关卡加载时间。另查 `Boss bundle validated` 和 `Boss startup timing` 可区分校验、进程创建与就绪等待。
+游戏在 GameInstance 初始化时异步校验并启动本地进程，主菜单、重试和切换关卡复用同一进程，退出时仅清理游戏自己启动的进程。日志里的 `startup_seconds` 包括关卡加载占用主线程的时间。用 `Boss bundle validated` 和 `Boss startup timing` 区分校验、进程创建与就绪等待。
 
-第一次决策请求时服务还在启动，控制器会中止这段 RL 遥测，记录 `local_process_starting_at_decision`，启动新的 Fallback 段并在本次遭遇内保持 BT。服务继续在后台启动。下一次遭遇重新检查状态。对照实验须独立标注这些回退样本。
+第一次决策时服务仍在启动，客户端按 0.25 秒的决策周期复查，最长等待 2 秒，不阻塞主线程。就绪后采集最新观测，沿用当前 RL 回合。启动明确失败时直接切换 BT，等待超时记录 `local_process_startup_grace_expired`。回退会结束 RL 回合并创建独立的 Fallback 回合，本场不再切回 RL。下一场重新检查就绪状态。
 
 ## 恢复与构建
 
@@ -35,4 +35,4 @@ python Scripts/Boss/build_fast_policy.py --builder Saved/BossBuilder/Scripts/pyt
 py -3.11 Scripts/Boss/verify_boss_managed_package.py --package <Windows目录>
 ```
 
-默认执行正常 RL、重试、风格切换、快速进场、端口占用、程序缺失、清单被改、进程崩溃八项。快速进场单独使用 `--cases EarlyEntry`。该用例在开发测试构建中暂停健康检查，跳过菜单等待，确认进入战斗一秒内 BT 已接管才恢复健康检查。随后检查服务迟到、本局 BT 实际动作、伤害、唯一结算及子进程退出。
+默认执行正常 RL、重试、风格切换、快速进场、启动超时、端口占用、程序缺失、清单被改、进程崩溃九项。使用 `--cases EarlyEntry,StartupTimeout` 单独验证启动时序。前者在首次决策等待后恢复健康检查，要求同一场 RL 回合产生有效动作。后者持续延迟直至 BT 接管，检查迟到的服务不会改变本场策略。两者都检查子进程退出。

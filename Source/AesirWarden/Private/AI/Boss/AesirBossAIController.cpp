@@ -21,7 +21,8 @@
 #include "HAL/PlatformTime.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/CommandLine.h"
-#include "Misc/Parse.h"
+#include "Services/Boss/AesirBossLaunchPolicy.h"
+#include "Services/Boss/AesirBossProcessSubsystem.h"
 
 namespace
 {
@@ -462,22 +463,10 @@ void AAesirBossAIController::HandleLevelFlowStateChanged(
 
 bool AAesirBossAIController::ShouldUseReinforcementLearningPolicy() const
 {
-	FString PolicyOverride;
-	if (FParse::Value(FCommandLine::Get(), TEXT("AesirBossPolicy="), PolicyOverride))
-	{
-		PolicyOverride.TrimStartAndEndInline();
-		if (PolicyOverride.Equals(TEXT("RL"), ESearchCase::IgnoreCase) ||
-			PolicyOverride.Equals(TEXT("ReinforcementLearning"), ESearchCase::IgnoreCase))
-		{
-			return true;
-		}
-		if (PolicyOverride.Equals(TEXT("BT"), ESearchCase::IgnoreCase) ||
-			PolicyOverride.Equals(TEXT("BehaviorTree"), ESearchCase::IgnoreCase))
-		{
-			return false;
-		}
-	}
-	return bUseReinforcementLearningPolicy;
+	const UGameInstance* Instance = GetGameInstance();
+	const auto* Host = Instance ? Instance->GetSubsystem<UAesirBossProcessSubsystem>() : nullptr;
+	return FAesirBossLaunchPolicy::Resolve(FCommandLine::Get(), Host && Host->IsEnabled(),
+		bUseReinforcementLearningPolicy).bUseRL;
 }
 
 void AAesirBossAIController::ClearLevelStartBinding()

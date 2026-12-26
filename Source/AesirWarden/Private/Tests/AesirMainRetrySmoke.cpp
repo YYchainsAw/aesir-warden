@@ -36,6 +36,7 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Services/Boss/AesirBossProcessSubsystem.h"
+#include "Services/Boss/AesirBossLaunchPolicy.h"
 #include "Tags/AesirGameplayTags.h"
 #include "Tests/AesirMainSparringPlayer.h"
 #include "Tests/AesirSmokeFrameTimes.h"
@@ -131,11 +132,10 @@ private:
 		return PolicyOverride;
 	}
 
-	static bool ExpectsRLPolicy()
+	bool ExpectsRLPolicy() const
 	{
-		const FString PolicyOverride = GetBossPolicyOverride();
-		return PolicyOverride.Equals(TEXT("RL"), ESearchCase::IgnoreCase) ||
-			PolicyOverride.Equals(TEXT("ReinforcementLearning"), ESearchCase::IgnoreCase);
+		const auto* Host = GameInstance.IsValid() ? GameInstance->GetSubsystem<UAesirBossProcessSubsystem>() : nullptr;
+		return FAesirBossLaunchPolicy::Resolve(FCommandLine::Get(), Host && Host->IsEnabled()).bUseRL;
 	}
 
 	static bool HasBehaviorTreeOverride()

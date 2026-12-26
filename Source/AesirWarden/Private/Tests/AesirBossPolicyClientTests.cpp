@@ -23,8 +23,30 @@
 #include "Interfaces/IHttpResponse.h"
 #include "Misc/AutomationTest.h"
 #include "Serialization/JsonSerializer.h"
+#include "Services/Boss/AesirBossLaunchPolicy.h"
 #include "TimerManager.h"
 #include "UObject/UnrealType.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAesirBossLaunchPolicyTest,
+	"Aesir.Boss.LaunchPolicy", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAesirBossLaunchPolicyTest::RunTest(const FString&)
+{
+	const auto Check = [this](const TCHAR* Args, bool bDefault, bool bManage, bool bRL)
+	{
+		const auto Policy = FAesirBossLaunchPolicy::Resolve(Args, bDefault);
+		TestEqual(*FString::Printf(TEXT("Managed [%s] default %d"), Args, bDefault), Policy.bManaged, bManage);
+		TestEqual(*FString::Printf(TEXT("RL [%s] default %d"), Args, bDefault), Policy.bUseRL, bRL);
+	};
+	Check(TEXT(""), true, true, true);
+	Check(TEXT(""), false, false, false);
+	Check(TEXT("-AesirBossPolicy=BT"), true, false, false);
+	Check(TEXT("-AesirBossManaged -AesirBossPolicy=BehaviorTree"), true, false, false);
+	Check(TEXT("-AesirBossManaged"), false, true, true);
+	Check(TEXT("-AesirBossPolicy=RL -AesirBossServiceUrl=http://127.0.0.1:19191"), true, false, true);
+	Check(TEXT("-AesirBossPolicy=ReinforcementLearning"), false, false, true);
+	return true;
+}
 
 // Exercise the real response callback without starting HTTP requests. No public
 // gameplay API is added to expose private transport state.

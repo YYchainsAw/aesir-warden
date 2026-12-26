@@ -1,12 +1,13 @@
 """Verify M2 bundled Boss inference EXE hosting in a staged Windows package.
 
 Uses only the Python standard library and launches the staged Win64 game with
--AesirBossManaged (never starting an external Python inference service).
+its default settings (never starting an external Python inference service).
 Validates:
   - Normal RL combat (RLCombat) with startup/ready/stop lifecycle and UseAbility=0
   - Cross-round retry and return-to-menu process reuse (Retry)
   - 3-style adaptation (Adaptation: balanced -> aggressive via bundled EXE)
-  - EarlyEntry: begin while readiness is held, then release it after BT takeover
+  - EarlyEntry: release readiness after the first poll and stay on RL
+  - StartupTimeout: hold readiness past the grace period, then stay on BT
   - Fault / recovery cases with clean BT fallback and 0 orphan processes:
       * PortConflict (verifies foreign listener on port 8012 stays alive)
       * MissingExecutable (verifies missing path with spaces fails cleanly)
@@ -37,6 +38,7 @@ DEFAULT_CASES = (
     "Retry",
     "Adaptation",
     "EarlyEntry",
+    "StartupTimeout",
     "PortConflict",
     "MissingExecutable",
     "TamperedManifest",
@@ -181,9 +183,6 @@ def build_ue_command(
         "-ForceRes",
         "-ResX=1920",
         "-ResY=1080",
-        "-AesirBossManaged",
-        "-AesirBossPolicy=RL",
-        "-AesirBossRequestTimeout=0.75",
         f"-UserDir={user_dir}",
         f"-AbsLog={log_path}",
         f"-ExecCmds={OFFSCREEN_EXEC_CMDS},{smoke_cmd}",
@@ -237,14 +236,24 @@ def wait_for_clean_pids(timeout_seconds: float = 5.0) -> list[int]:
     return pids
 
 
-def run_rl_combat(executable: Path, package: Path, output_dir: Path, style_models: dict) -> dict:
-    user_dir = output_dir / "RLCombat_UEUser"
+def run_rl_combat(executable: Path, package: Path, output_dir: Path, style_models: dict,
+                  *, early_entry: bool = False) -> dict:
+    name = "EarlyEntry" if early_entry else "RLCombat"
+    user_dir = output_dir / f"{name}_UEUser"
     telemetry_dir = user_dir / "Saved/AesirTelemetry/BossEpisodes"
-    log_path = output_dir / "RLCombat.log"
+    log_path = output_dir / f"{name}.log"
     started = time.monotonic()
-    exit_code, _, markers, proc_logs = run_ue(
-        executable, package, log_path, output_dir / "RLCombat.console.log", user_dir,
-        "Aesir.Match.Smoke RLCombat", [],
+    exit_code, log_text, markers, proc_logs = run_ue(
+        executable, package, log_path, output_dir / f"{name}.console.log", user_dir,
+        "Aesir.Match.Smoke RLCombat", ["-AesirBossDelayedReadySmoke"] if early_entry else [],
+    )
+    startup_ok = not early_entry or (
+        0 < log_text.find("Boss RL waiting for local startup.")
+        < log_text.find("MATCH_MAIN_SMOKE_EARLY_RL:")
+        < log_text.find("Boss process ready:")
+        < log_text.find("Boss RL startup resumed:")
+        and "activating BT fallback" not in log_text
+        and len(list(telemetry_dir.glob("*.json"))) == 1
     )
     orphans = wait_for_clean_pids()
     pass_lines = [line for line in markers if "MATCH_MAIN_SMOKE_PASS: case=RLCombat" in line]
@@ -263,6 +272,7 @@ def run_rl_combat(executable: Path, package: Path, output_dir: Path, style_model
         and len(proc_logs["stopping"]) >= 1
         and not proc_logs["unavailable"]
         and telemetry is not None
+        and startup_ok
         and telemetry["schema_version"] == 4
         and telemetry["summary"].get("policy_source") == "ReinforcementLearning"
         and telemetry["summary"].get("policy_identifier") == expected_model
@@ -272,7 +282,7 @@ def run_rl_combat(executable: Path, package: Path, output_dir: Path, style_model
         and not orphans
     )
     return {
-        "name": "RLCombat",
+        "name": name,
         "exit_code": exit_code,
         "duration_wall_seconds": round(time.monotonic() - started, 3),
         "log": str(log_path),
@@ -418,7 +428,7 @@ def check_fault_fallback_case(
         # An available process is still warming when gameplay starts. Its late readiness
         # must not replace the already-active BT or produce an extra episode.
         reason_ok = (
-            "activating BT fallback: local_process_starting_at_decision" in log_text
+            "activating BT fallback: local_process_startup_grace_expired" in log_text
             and 0 < log_text.find("MATCH_MAIN_SMOKE_EARLY_BT:") < log_text.find("Boss process ready:")
             and len(proc_logs["ready"]) == 1 and not proc_logs["unavailable"]
             and len(list(telemetry_dir.glob("*.json"))) == 2
@@ -677,8 +687,9 @@ def main() -> int:
         "RLCombat": lambda: run_rl_combat(executable, package, output_dir, style_models),
         "Retry": lambda: run_retry(executable, package, output_dir, style_models),
         "Adaptation": lambda: run_adaptation(executable, package, output_dir, style_models),
-        "EarlyEntry": lambda: check_fault_fallback_case(
-            "EarlyEntry", executable, package, output_dir, ["-AesirBossDelayedReadySmoke"], None,
+        "EarlyEntry": lambda: run_rl_combat(executable, package, output_dir, style_models, early_entry=True),
+        "StartupTimeout": lambda: check_fault_fallback_case(
+            "StartupTimeout", executable, package, output_dir, ["-AesirBossDelayedReadySmoke"], None,
         ),
         "PortConflict": lambda: run_port_conflict(executable, package, output_dir),
         "MissingExecutable": lambda: run_missing_executable(executable, package, output_dir),

@@ -150,7 +150,7 @@ def main():
                    "-RenderOffscreen", "-windowed", "-ForceRes", "-ResX=1920", "-ResY=1080",
                    f"-UserDir={user_dir}", f"-AbsLog={log}",
                    f"-ExecCmds=DisableAllScreenMessages,{smoke_command}"]
-        if case in FEEDBACK or follow_walk:
+        if case == "BTCombat" or case in FEEDBACK or follow_walk:
             command.append("-AesirBossPolicy=BT")
         if follow_walk:
             command.append("-AesirFollowWalk")
