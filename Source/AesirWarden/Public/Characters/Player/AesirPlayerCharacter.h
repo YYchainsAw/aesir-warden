@@ -26,6 +26,7 @@ struct FBranchingPointNotifyPayload;
 struct FOnAttributeChangeData;
 struct FGameplayEventData;
 struct FGameplayTag;
+struct FStreamableHandle;
 enum class EAesirAttackType : uint8;
 
 UENUM(BlueprintType)
@@ -188,6 +189,8 @@ private:
 	void TickFootsteps(float DeltaSeconds);
 	float StepProgress = 0.f;
 	TWeakObjectPtr<UAudioComponent> ChargeSound;
+	void PreloadAirAnimations();
+	TSharedPtr<FStreamableHandle> AirClips;
 	void PlayAirPhase(FName Phase);
 	FString AirDirection;
 	float TimeInAir = 0.f;
