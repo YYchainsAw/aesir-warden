@@ -187,6 +187,15 @@ private:
 	friend class FCompanionChatLifecycleTest;
 	friend class FCompanionChatInputTest;
 	friend class UCompanionCombatSubsystem;
+	friend class UCompanionRecoverySubsystem;
+	static FString ResolveCredential(UGameInstance* Game, const FString& Origin, const FString& Save);
+	void BootstrapGuest();
+	void StopGuest();
+	FHttpRequestPtr GuestRequest;
+	bool bGuest = false;
+	double GuestRetryAt = 0;
+	int32 GuestFailures = 0;
+	FString GuestStatus;
 	struct FPendingStep
 	{
 		FString RequestId;

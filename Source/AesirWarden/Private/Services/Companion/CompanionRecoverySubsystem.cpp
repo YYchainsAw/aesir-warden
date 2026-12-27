@@ -1,6 +1,8 @@
 #include "Services/Companion/CompanionRecoverySubsystem.h"
 
 #include "AesirWarden.h"
+#include "Engine/GameInstance.h"
+#include "Services/Companion/CompanionChatSubsystem.h"
 #include "Dom/JsonObject.h"
 #include "GenericPlatform/GenericPlatformHttp.h"
 #include "HAL/PlatformMisc.h"
@@ -110,7 +112,7 @@ void UCompanionRecoverySubsystem::ObserveBinding(const CompanionScoped::FBinding
 	FString NormalizedOrigin = Origin;
 	NormalizedOrigin.RemoveFromEnd(TEXT("/"));
 	const bool bSamePartition = bSessionActive && SameScope(CurrentBinding, Binding) && ServiceOrigin == NormalizedOrigin;
-	const FString Token = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
+	const FString Token = UCompanionChatSubsystem::ResolveCredential(GetGameInstance(), NormalizedOrigin, Binding.SaveId);
 	// A memory reset need not restart the service. Retire the previous fetch
 	// and verified directives before accepting any captures for the new epoch.
 	if (bSamePartition && CurrentBinding.ServiceInstanceId == Binding.ServiceInstanceId &&
@@ -374,7 +376,7 @@ bool UCompanionRecoverySubsystem::CanArchive(const CompanionRecovery::FOutboxIte
 bool UCompanionRecoverySubsystem::IsCurrentSession(int64 Generation)
 {
 	if (!bSessionActive || Generation != ContextGeneration) return false;
-	if (BearerToken.Equals(FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN")), ESearchCase::CaseSensitive)) return true;
+	if (BearerToken.Equals(UCompanionChatSubsystem::ResolveCredential(GetGameInstance(), ServiceOrigin, CurrentBinding.SaveId), ESearchCase::CaseSensitive)) return true;
 	// The HTTP callback may precede the next ticker after a credential change.
 	SuspendSession();
 	return false;

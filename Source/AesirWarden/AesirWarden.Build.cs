@@ -53,6 +53,7 @@ public class AesirWarden : ModuleRules
 		if (Target.Platform == UnrealTargetPlatform.Win64)
 		{
 			PublicSystemLibraries.Add("bcrypt.lib");
+			PublicSystemLibraries.Add("crypt32.lib");
 
 			string BossPolicyRoot = Path.GetFullPath(Path.Combine(
 				ModuleDirectory, "..", "..", "ThirdParty", "BossPolicy"));

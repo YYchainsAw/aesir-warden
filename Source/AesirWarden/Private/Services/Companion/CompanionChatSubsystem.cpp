@@ -23,7 +23,9 @@
 #include "Framework/Flow/AesirLevelFlowDirector.h"
 #include "GenericPlatform/GenericPlatformHttp.h"
 #include "HAL/PlatformMisc.h"
+#include "HAL/FileManager.h"
 #include "Misc/App.h"
+#include "Misc/Paths.h"
 #include "Misc/CommandLine.h"
 #include "Services/Companion/CompanionLocalProfile.h"
 #include "HAL/PlatformTime.h"
@@ -112,7 +114,15 @@ void UCompanionChatSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	// Unattended tests must not silently take ownership of a real player's run.
 	if (!bExplicitSave && (!FApp::IsUnattended() || FParse::Param(FCommandLine::Get(), TEXT("AesirUseCompanionProfile"))))
 	{
-		CurrentSaveId = CompanionLocalProfile::Load(CompanionLocalProfile::Path(), ServiceBaseUrl, ExpectedGameId, &LinkedPlayerId);
+		// A separate unattended user directory must never borrow the desktop user's identity.
+		FString IsolatedUserDir;
+		const bool bIsolated = FApp::IsUnattended() && FParse::Value(FCommandLine::Get(), TEXT("UserDir="), IsolatedUserDir);
+		const FString ProfilePath = bIsolated ? FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Companion/Connection.json")) : CompanionLocalProfile::Path();
+		CurrentSaveId = CompanionLocalProfile::Load(ProfilePath, ServiceBaseUrl, ExpectedGameId, &LinkedPlayerId);
+		bGuest = FPlatformProperties::RequiresCookedData() && BearerToken.IsEmpty() && CurrentSaveId.IsEmpty() &&
+			!IFileManager::Get().FileExists(*ProfilePath) && ServiceBaseUrl == TEXT("https://ai.yychainsaw.xyz") &&
+			ExpectedGameId == TEXT("aesir") && SelectedCompanionId == TEXT("companion.alice");
+		if (bGuest) BootstrapGuest();
 		if (!CurrentSaveId.IsEmpty())
 			UE_LOG(LogAesirWarden, Display, TEXT("Companion connection: loaded user profile."));
 	}
@@ -126,8 +136,82 @@ void UCompanionChatSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	WorldTearDownHandle = FWorldDelegates::OnWorldBeginTearDown.AddUObject(this, &UCompanionChatSubsystem::HandleWorldBeginTearDown);
 }
 
+FString UCompanionChatSubsystem::ResolveCredential(UGameInstance* Game, const FString& Origin, const FString& Save)
+{
+	const auto* Chat = Game ? Game->GetSubsystem<UCompanionChatSubsystem>() : nullptr;
+	if (Chat && Chat->bGuest)
+	{
+		return Origin == Chat->ServiceBaseUrl && Save == Chat->CurrentSaveId ? Chat->BearerToken : FString();
+	}
+	return FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
+}
+
+void UCompanionChatSubsystem::StopGuest()
+{
+	bGuest = false;
+	if (GuestRequest)
+	{
+		GuestRequest->OnProcessRequestComplete().Unbind();
+		GuestRequest->CancelRequest();
+		GuestRequest.Reset();
+	}
+	GuestStatus.Reset();
+}
+
+void UCompanionChatSubsystem::BootstrapGuest()
+{
+	if (!bGuest || GuestRequest || !CurrentSaveId.IsEmpty() || FPlatformTime::Seconds() < GuestRetryAt) return;
+	GuestRetryAt = FPlatformTime::Seconds() + FMath::Min(120, 3 << FMath::Min(GuestFailures, 6));
+	GuestFailures = FMath::Min(GuestFailures + 1, 6);
+	FString Secret;
+	if (!CompanionLocalProfile::LoadOrCreateInstallation(
+		FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Companion/Guest-v1.bin")), Secret))
+	{
+		GuestStatus = TEXT("无法读取本机凭据");
+		return;
+	}
+	GuestStatus = TEXT("正在连接艾莉…");
+	GuestRequest = FHttpModule::Get().CreateRequest();
+	GuestRequest->SetURL(TEXT("https://ai.yychainsaw.xyz/v1/scoped/guest/bootstrap"));
+	GuestRequest->SetVerb(TEXT("POST"));
+	GuestRequest->SetTimeout(8.f);
+	GuestRequest->SetHeader(TEXT("Authorization"), TEXT("AesirInstall ") + Secret);
+	GuestRequest->OnProcessRequestComplete().BindWeakLambda(this,
+		[this](FHttpRequestPtr Request, FHttpResponsePtr Response, bool bSucceeded)
+		{
+			if (!bGuest || Request != GuestRequest) return;
+			GuestRequest.Reset();
+			const int32 Code = Response ? Response->GetResponseCode() : 0;
+			TSharedPtr<FJsonObject> Data;
+			FString Player, Save, Token;
+			FGuid PlayerGuid, SaveGuid;
+			if (bSucceeded && Code == 200 && Response->GetContent().Num() < 4096 &&
+				FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Response->GetContentAsString()), Data) && Data &&
+				Data->TryGetStringField(TEXT("player_id"), Player) && FGuid::Parse(Player, PlayerGuid) && PlayerGuid.IsValid() &&
+				Data->TryGetStringField(TEXT("save_id"), Save) && FGuid::Parse(Save, SaveGuid) && SaveGuid.IsValid() &&
+				Data->TryGetStringField(TEXT("access_token"), Token) && Token.Len() == 80 && Token.StartsWith(TEXT("aw1.")) &&
+				!Token.Contains(TEXT("\r")) && !Token.Contains(TEXT("\n")))
+			{
+				LinkedPlayerId = Player;
+				CurrentSaveId = Save;
+				BearerToken = Token;
+				NextHeartbeatAt = 0;
+				GuestStatus.Reset();
+				return;
+			}
+			GuestStatus = Code == 429 ? TEXT("服务繁忙，稍后重连") : TEXT("离线，正在重连…");
+			if (Code == 401 || Code == 403 || Code == 429) GuestRetryAt = FPlatformTime::Seconds() + 120;
+		});
+	if (!GuestRequest->ProcessRequest())
+	{
+		GuestRequest.Reset();
+		GuestStatus = TEXT("离线，正在重连…");
+	}
+}
+
 void UCompanionChatSubsystem::Deinitialize()
 {
+	StopGuest();
 	if (UCompanionCombatSubsystem* Combat = GetGameInstance()->GetSubsystem<UCompanionCombatSubsystem>())
 	{
 		Combat->OnReplyReceived.RemoveAll(this);
@@ -162,6 +246,7 @@ bool UCompanionChatSubsystem::ConfigureSession(const FString& BaseUrl, const FSt
 		OnRequestFailed.Broadcast(TEXT("队友服务配置无效：需要服务地址、游戏标识和存档 UUID。"));
 		return false;
 	}
+	StopGuest();
 	InvalidateSession(true);
 	ServiceBaseUrl = BaseUrl;
 	ServiceBaseUrl.RemoveFromEnd(TEXT("/"));
@@ -293,7 +378,7 @@ bool UCompanionChatSubsystem::IsCombatFlowActive() const
 bool UCompanionChatSubsystem::RefreshLocalContext()
 {
 	if (bInvalidating) { return false; }
-	const FString NewToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
+	const FString NewToken = bGuest ? BearerToken : FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
 	if (!NewToken.Equals(BearerToken, ESearchCase::CaseSensitive))
 	{
 		InvalidateSession(true);
@@ -350,6 +435,7 @@ bool UCompanionChatSubsystem::CanProbeConnection(double Now) const
 
 bool UCompanionChatSubsystem::TickHeartbeat(float)
 {
+	if (bGuest && CurrentSaveId.IsEmpty()) { BootstrapGuest(); return true; }
 	// Combat owns local context checks until its receipts and encounter close have completed.
 	if (bCombatHandoff || !RefreshLocalContext() || !IsExplorationActive()) { return true; }
 	if (!PendingSteps.IsEmpty()) { PumpQueue(); }
@@ -393,6 +479,7 @@ bool UCompanionChatSubsystem::HasPendingMessage() const
 
 FString UCompanionChatSubsystem::GetChatStatus() const
 {
+	if (bGuest && CurrentSaveId.IsEmpty()) return GuestStatus;
 	if (!PendingLocalSave.IsEmpty()) return TEXT("正在验证存档…");
 	FGuid Id;
 	if (!FGuid::Parse(CurrentSaveId, Id) || !Id.IsValid()) return bExplicitSave ? TEXT("存档配置无效") : TEXT("未关联存档");
@@ -414,7 +501,7 @@ bool UCompanionChatSubsystem::LinkLocalSave(const FString& SaveId)
 		OnRequestFailed.Broadcast(TEXT("请输入 /绑定 和服务已授权的存档 UUID。"));
 		return false;
 	}
-	if (bExplicitSave || bInvalidating || bCombatHandoff || bConnecting || bBindingReady ||
+	if (bGuest || bExplicitSave || bInvalidating || bCombatHandoff || bConnecting || bBindingReady ||
 		!IsServiceUrl(ServiceBaseUrl) || !RefreshLocalContext() || !IsExplorationActive())
 	{
 		OnRequestFailed.Broadcast(TEXT("请在探索时关联存档。已有连接或指定存档时无法切换。"));
@@ -456,6 +543,7 @@ bool UCompanionChatSubsystem::SendChatMessage(const FString& Text)
 	FGuid SaveGuid;
 	if (!FGuid::Parse(CurrentSaveId, SaveGuid) || !SaveGuid.IsValid())
 	{
+		if (bGuest) return Reject(TEXT("GUEST_PENDING"), *GuestStatus);
 		if (bExplicitSave) return Reject(TEXT("INVALID_SAVE_CONFIG"), TEXT("指定的存档编号无效，请检查连接配置。"));
 		return Reject(TEXT("SAVE_NOT_CONFIGURED"), TEXT("队友服务尚未关联当前存档。请输入 /绑定 和服务已授权的存档 UUID。"));
 	}
