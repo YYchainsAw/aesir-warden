@@ -1,6 +1,6 @@
 @echo off
 setlocal
-pushd "%~dp0" || exit /b 1
+pushd "%~dp0..\.." || exit /b 1
 if not exist "Content\Aesir\Maps\AnimationPreview.umap" (
     echo Run Scripts\Editor\setup_animation_preview.py in UE 5.9 first.
     pause

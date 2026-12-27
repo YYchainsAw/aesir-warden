@@ -1,6 +1,6 @@
 # 动画预览场
 
-使用 UE 5.9 Editor 构建。在项目根目录双击 `Preview-Animations.cmd`，或在编辑器打开 `/Game/Aesir/Maps/AnimationPreview` 后点击播放。启动脚本支持通过环境变量 `UE_5_9_ROOT` 指定引擎安装目录。该关卡供本地预览，主地图与默认 GameMode 保持原状。
+使用 UE 5.9 Editor 构建。在 [Scripts/Launch](../Launch) 目录双击 [Preview-Animations.cmd](../Launch/Preview-Animations.cmd)，或在编辑器打开 `/Game/Aesir/Maps/AnimationPreview` 后点击播放。启动脚本支持通过环境变量 `UE_5_9_ROOT` 指定引擎安装目录。该关卡供本地预览，主地图与默认 GameMode 保持原状。
 
 ## 预览操作
 

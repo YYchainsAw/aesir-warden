@@ -85,6 +85,19 @@ $project = (Resolve-Path '.\AesirWarden.uproject').Path
 
 艾莉的对话动画由 8 种表情与 5 种动作组合而成。需要重新生成时，先准备 Sparrow 角色和探索动作，依次检查[角色设置](Scripts/Editor/setup_alice_sparrow.py)、[探索动作](Scripts/Editor/setup_companion_exploration.py)和[对话烘焙脚本](Scripts/Editor/setup_alice_dialogue.py)。默认会保留兼容资产，显式传入 `-AesirRebakeDialogue` 才会刷新已有组合的面部轨道。烘焙后重新 Cook。
 
+### 开发快捷启动
+
+编译编辑器目标并恢复对应地图后，可双击 [Scripts/Launch](Scripts/Launch) 中的脚本。若脚本找不到引擎，请将环境变量 `UE_5_9_ROOT` 设为包含 `Engine` 子目录的 UE 5.9 安装目录。
+
+| 脚本 | 启动位置 |
+| --- | --- |
+| [Play-PlayerCombat.cmd](Scripts/Launch/Play-PlayerCombat.cmd) | 战斗教学检查点 |
+| [Play-Alice.cmd](Scripts/Launch/Play-Alice.cmd) | 营火附近，方便测试艾莉互动 |
+| [Play-BossCombat.cmd](Scripts/Launch/Play-BossCombat.cmd) | Boss 检查点，沿用项目默认策略 |
+| [Play-BossCombat-RL.cmd](Scripts/Launch/Play-BossCombat-RL.cmd) | Boss 检查点，显式启用托管 RL |
+| [Play-Journey-RL.cmd](Scripts/Launch/Play-Journey-RL.cmd) | 完整主线，显式启用托管 RL |
+| [Preview-Animations.cmd](Scripts/Launch/Preview-Animations.cmd) | [动画预览关卡](Scripts/Editor/AnimationPreview.md)，首次使用前需生成地图 |
+
 ### 自动化测试和发行构建
 
 ```powershell
