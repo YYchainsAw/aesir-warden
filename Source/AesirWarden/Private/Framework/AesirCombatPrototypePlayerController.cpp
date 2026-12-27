@@ -33,6 +33,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/ConfigCacheIni.h"
 #include "UI/AesirCompanionChatWidget.h"
+#include "Services/Companion/AliceVoiceSubsystem.h"
 #include "UI/AesirPauseMenuWidget.h"
 #include "Kismet/GameplayStatics.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
@@ -49,6 +50,12 @@ namespace
 		virtual void Tick(float, FSlateApplication&, TSharedRef<ICursor>) override {}
 		virtual bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& Event) override
 		{
+			if (Event.GetKey() == EKeys::V && Controller.IsValid() && Controller->IsCompanionChatOpen())
+			{
+				if (!Event.IsRepeat() && !Event.IsControlDown() && !Event.IsAltDown() && !Event.IsShiftDown() && !Event.IsCommandDown())
+					bVoice = Controller->BeginDialogueVoice();
+				return bVoice;
+			}
 			if (Event.GetKey() == EKeys::Escape && Controller.IsValid() && Controller->IsCompanionChatOpen())
 			{
 				Controller->CloseCompanionChat();
@@ -56,7 +63,15 @@ namespace
 			}
 			return false;
 		}
+		virtual bool HandleKeyUpEvent(FSlateApplication&, const FKeyEvent& Event) override
+		{
+			if (Event.GetKey() != EKeys::V || !bVoice) return false;
+			bVoice = false;
+			if (Controller.IsValid()) Controller->EndDialogueVoice();
+			return true;
+		}
 	private:
+		bool bVoice = false;
 		TWeakObjectPtr<AAesirCombatPrototypePlayerController> Controller;
 	};
 }
@@ -155,6 +170,11 @@ void AAesirCombatPrototypePlayerController::SetupInputComponent()
 					&AAesirCombatPrototypePlayerController::GreetCompanion);
 			InputComponent->BindKey(EKeys::F, IE_Pressed, this,
 				&AAesirCombatPrototypePlayerController::InspectCompanionDiscovery).bConsumeInput = false;
+			if (CompanionPoiseBurstKey != EKeys::B)
+			{
+				InputComponent->BindKey(EKeys::B, IE_Pressed, this, &ThisClass::BeginBattleVoice);
+				InputComponent->BindKey(EKeys::B, IE_Released, this, &ThisClass::EndBattleVoice);
+			}
 			InputComponent->BindKey(CompanionPoiseBurstKey, IE_Pressed, this,
 				&AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst);
 		}
@@ -281,6 +301,18 @@ void AAesirCombatPrototypePlayerController::InspectCompanionDiscovery()
 		if (It->InspectDiscovery()) return;
 }
 
+void AAesirCombatPrototypePlayerController::BeginBattleVoice()
+{
+	if (IsCompanionChatOpen() || !CanOpenGameplayOverlay() || IsMoveInputIgnored()) return;
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Begin(nullptr);
+}
+
+void AAesirCombatPrototypePlayerController::EndBattleVoice()
+{
+	if (!IsCompanionChatOpen())
+		if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Release();
+}
+
 void AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst()
 {
 	if (IsCompanionChatOpen() || bOwnsResultInputLocks)
@@ -308,6 +340,7 @@ void AAesirCombatPrototypePlayerController::OpenPauseMenu()
 
 	auto* Page = CreateWidget<UAesirPauseMenuWidget>(this);
 	if (!Page || !UGameplayStatics::SetGamePaused(this, true)) return;
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Cancel();
 	PauseMenu = Page;
 	SetIgnoreMoveInput(true);
 	SetIgnoreLookInput(true);
@@ -346,6 +379,17 @@ void AAesirCombatPrototypePlayerController::ClosePauseMenu(bool bRestoreGameplay
 bool AAesirCombatPrototypePlayerController::IsCompanionChatOpen() const
 {
 	return IsValid(CompanionChatWidget) && CompanionChatWidget->IsVisible();
+}
+
+bool AAesirCombatPrototypePlayerController::BeginDialogueVoice()
+{
+	auto* Widget = Cast<UAesirCompanionChatWidget>(CompanionChatWidget);
+	return Widget && IsCompanionChatOpen() && Widget->BeginVoice();
+}
+
+void AAesirCombatPrototypePlayerController::EndDialogueVoice()
+{
+	if (auto* Widget = Cast<UAesirCompanionChatWidget>(CompanionChatWidget)) Widget->EndVoice();
 }
 
 void AAesirCombatPrototypePlayerController::ToggleCompanionChat()
@@ -489,6 +533,7 @@ bool AAesirCombatPrototypePlayerController::CanOpenGameplayOverlay() const
 void AAesirCombatPrototypePlayerController::HandleFlowStateChanged(
 	EAesirLevelFlowState, EAesirLevelFlowState NewState)
 {
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Cancel();
 	if (NewState != EAesirLevelFlowState::Exploration && NewState != EAesirLevelFlowState::BossCombat)
 	{
 		// The next phase owns input and cursor state.
@@ -537,6 +582,7 @@ void AAesirCombatPrototypePlayerController::OnUnPossess()
 
 void AAesirCombatPrototypePlayerController::HandlePlayerDeath(AController*, AActor*)
 {
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Cancel();
 	SetCompanionChatOpen(false, false);
 }
 

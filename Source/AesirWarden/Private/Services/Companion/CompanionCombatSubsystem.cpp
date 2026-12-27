@@ -9,6 +9,8 @@
 #include "AbilitySystemComponent.h"
 #include "GameplayEffectExtension.h"
 #include "AI/Companion/AesirCompanionCombatComponent.h"
+#include "AIController.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "Characters/Companion/AesirCompanionCharacter.h"
 #include "Characters/Player/AesirPlayerCharacter.h"
 #include "Combat/AesirCombatStateComponent.h"
@@ -435,6 +437,7 @@ void UCompanionCombatSubsystem::EndLocalBossEncounter()
 	bShiftAfterVolley = false;
 	PoiseBurstWorld.Reset();
 	NextAutonomousAttackAt = 0.0;
+	VoiceFollowUntil = VoiceShotReadyAt = 0.;
 }
 
 bool UCompanionCombatSubsystem::CanShowPoiseBurst() const
@@ -447,6 +450,61 @@ bool UCompanionCombatSubsystem::CanShowPoiseBurst() const
 FText UCompanionCombatSubsystem::GetPoiseBurstStatus() const
 {
 	return CanShowPoiseBurst() ? PoiseBurstStatus : FText::GetEmpty();
+}
+
+FString UCompanionCombatSubsystem::IssueVoiceOrder(FString Order)
+{
+	Order.ReplaceInline(TEXT(" "), TEXT(""));
+	Order.RemoveFromStart(TEXT("艾莉"));
+	if (Order.StartsWith(TEXT("别")) || Order.StartsWith(TEXT("不要"))) return TEXT("收到，不执行。");
+	if (!CanShowPoiseBurst()) return TEXT("现在没有作战目标。");
+	auto* Player = Cast<AAesirPlayerCharacter>(UGameplayStatics::GetPlayerPawn(PoiseBurstWorld.Get(), 0));
+	auto* Alice = Cast<AAesirCompanionCharacter>(PoiseBurstExecutor->GetOwner());
+	auto* Boss = PoiseBurstBossState->GetOwner();
+	const auto* Health = Alice ? Alice->FindComponentByClass<UAesirHealthComponent>() : nullptr;
+	if (!IsValid(Player) || Player->GetGASHealth() <= 0.f || !IsValid(Boss) || !Health || Health->IsDead() ||
+		!Alice->HasAuthority() || UGameplayStatics::IsGamePaused(this)) return TEXT("现在无法行动。");
+
+	if (Order == TEXT("取消爆发"))
+	{
+		if (!bPoiseBurstArmed || !PoiseBurstDirectiveId.IsEmpty()) return TEXT("没有待命的爆发。");
+		TogglePoiseBurst();
+		return TEXT("收到，取消待命。");
+	}
+	if (Order == TEXT("准备爆发") && IsPoiseBurstPending()) return TEXT("已经准备好了。");
+	if (RescueInstance != INDEX_NONE || HasPlayerOrder() || PoiseBurstExecutor->IsExecutingCombatAbility())
+		return TEXT("稍等，我正忙着。");
+	if (Order == TEXT("准备爆发"))
+	{
+		TogglePoiseBurst();
+		return IsPoiseBurstPending() ? TEXT("等他失衡，我就出手。") : TEXT("现在无法准备爆发。");
+	}
+	if (PoiseBurstExecutor->HasPendingCombatDirective() && !PoiseBurstExecutor->HasPendingAutonomousBasicAttack())
+		return TEXT("等我完成上一条指令。");
+	const double Now = PoiseBurstWorld->GetTimeSeconds();
+	if (Order == TEXT("跟我来") || Order == TEXT("跟上我"))
+	{
+		auto* AI = Cast<AAIController>(Alice->GetController());
+		if (!AI) return TEXT("我暂时过不去。");
+		PoiseBurstExecutor->YieldAutonomousBasicAttack();
+		PoiseBurstExecutor->StopArcherStep();
+		if (AI->MoveToActor(Player, 165.f, true, true, true, nullptr, false) == EPathFollowingRequestResult::Failed)
+			return TEXT("路被挡住了。");
+		DeferAutonomousBasicAttack();
+		VoiceFollowUntil = Now + 3.;
+		return TEXT("好，我跟上。");
+	}
+	const bool bCover = Order == TEXT("掩护我") || Order == TEXT("保护我");
+	if (!bCover && Order != TEXT("攻击他") && Order != TEXT("攻击") && Order != TEXT("集火"))
+		return TEXT("没听清指令。");
+	if (Now < VoiceShotReadyAt || PoiseBurstExecutor->GetStepTarget() || PoiseBurstExecutor->ShouldHoldArrow(Boss) ||
+		YieldToPlayerExecution(Boss)) return TEXT("还没有射击机会。");
+	if (PoiseBurstExecutor->HasPendingAutonomousBasicAttack()) return TEXT("已经瞄准了。");
+	if (!PoiseBurstExecutor->ExecuteAutonomousBasicAttack(Boss, NewCombatId())) return TEXT("我现在射不到他。");
+	VoiceFollowUntil = 0.;
+	VoiceShotReadyAt = NextAutonomousAttackAt = Now + AutonomousAttackInterval;
+	if (bCover) PlayerPressureUntil = Now + 3.;
+	return bCover ? TEXT("我来掩护，快走！") : TEXT("交给我。");
 }
 
 void UCompanionCombatSubsystem::TogglePoiseBurst()
@@ -703,7 +761,7 @@ void UCompanionCombatSubsystem::TryAutonomousBasicAttack(UAesirCompanionCombatCo
 		!PoiseBurstDirectiveId.IsEmpty() || Executor->HasPendingCombatDirective()) { return; }
 
 	const UWorld* World = PoiseBurstWorld.Get();
-	if (HasPlayerOrder() || RescueInstance != INDEX_NONE) return;
+	if (HasPlayerOrder() || RescueInstance != INDEX_NONE || World->GetTimeSeconds() < VoiceFollowUntil) return;
 	const auto* Player = Cast<AAesirPlayerCharacter>(UGameplayStatics::GetPlayerPawn(World, 0));
 	AActor* Boss = PoiseBurstBossState->GetOwner();
 	const AActor* Alice = Executor->GetOwner();

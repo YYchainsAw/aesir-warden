@@ -36,6 +36,8 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "UI|Companion Chat")
 	void CloseCompanionChat();
+	bool BeginDialogueVoice();
+	void EndDialogueVoice();
 
 	/** Own the single result page and its input bindings. */
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Match")
@@ -96,6 +98,8 @@ private:
 	FTimerHandle ConversationTimer;
 	FRotator ViewBeforeChat = FRotator::ZeroRotator;
 	void ToggleCompanionPoiseBurst();
+	void BeginBattleVoice();
+	void EndBattleVoice();
 	void GreetCompanion();
 	void InspectCompanionDiscovery();
 

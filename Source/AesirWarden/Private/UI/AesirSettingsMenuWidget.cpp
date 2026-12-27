@@ -33,7 +33,9 @@ namespace AesirSettings
 		return A.Resolution == B.Resolution && A.WindowMode == B.WindowMode && A.bVSync == B.bVSync &&
 			FMath::IsNearlyEqual(A.FrameRateLimit, B.FrameRateLimit) && A.OverallQuality == B.OverallQuality &&
 			A.ShadowQuality == B.ShadowQuality && A.TextureQuality == B.TextureQuality && A.EffectsQuality == B.EffectsQuality &&
-			FMath::IsNearlyEqual(A.MasterVolume, B.MasterVolume) && FMath::IsNearlyEqual(A.MouseSensitivity, B.MouseSensitivity) &&
+			FMath::IsNearlyEqual(A.MasterVolume, B.MasterVolume) &&
+			FMath::IsNearlyEqual(A.AliceVolume, B.AliceVolume) && A.bAliceSpeech == B.bAliceSpeech &&
+			A.bVoiceInput == B.bVoiceInput && FMath::IsNearlyEqual(A.MouseSensitivity, B.MouseSensitivity) &&
 			A.bInvertMouseY == B.bInvertMouseY;
 	}
 }
@@ -63,6 +65,10 @@ void UAesirSettingsMenuWidget::ResolveControls()
 	EffectsQualityControl = Cast<UComboBoxString>(Find(TEXT("Cmb_EffectsQuality")));
 	VSyncControl = Cast<UCheckBox>(Find(TEXT("Chk_VSync")));
 	InvertYControl = Cast<UCheckBox>(Find(TEXT("Chk_InvertY")));
+	AliceVolumeControl = Cast<USlider>(Find(TEXT("Sld_AliceVolume")));
+	AliceVolumeValue = Cast<UTextBlock>(Find(TEXT("Txt_AliceVolumeValue")));
+	AliceSpeechControl = Cast<UCheckBox>(Find(TEXT("Chk_AliceSpeech")));
+	VoiceInputControl = Cast<UCheckBox>(Find(TEXT("Chk_VoiceInput")));
 	MasterVolumeControl = Cast<USlider>(Find(TEXT("Sld_MasterVolume")));
 	SensitivityControl = Cast<USlider>(Find(TEXT("Sld_MouseSensitivity")));
 	VolumeValue = Cast<UTextBlock>(Find(TEXT("Txt_VolumeValue")));
@@ -102,6 +108,9 @@ void UAesirSettingsMenuWidget::NativeConstruct()
 	if (EffectsQualityControl) EffectsQualityControl->OnSelectionChanged.AddUniqueDynamic(this, &ThisClass::HandleEffectsQuality);
 	if (VSyncControl) VSyncControl->OnCheckStateChanged.AddUniqueDynamic(this, &ThisClass::HandleVSync);
 	if (InvertYControl) InvertYControl->OnCheckStateChanged.AddUniqueDynamic(this, &ThisClass::HandleInvertY);
+	if (AliceVolumeControl) AliceVolumeControl->OnValueChanged.AddUniqueDynamic(this, &ThisClass::HandleAliceVolume);
+	if (AliceSpeechControl) AliceSpeechControl->OnCheckStateChanged.AddUniqueDynamic(this, &ThisClass::HandleAliceSpeech);
+	if (VoiceInputControl) VoiceInputControl->OnCheckStateChanged.AddUniqueDynamic(this, &ThisClass::HandleVoiceInput);
 	if (MasterVolumeControl) MasterVolumeControl->OnValueChanged.AddUniqueDynamic(this, &ThisClass::HandleMasterVolume);
 	if (SensitivityControl) SensitivityControl->OnValueChanged.AddUniqueDynamic(this, &ThisClass::HandleSensitivity);
 	BeginSettingsSession();
@@ -121,6 +130,9 @@ void UAesirSettingsMenuWidget::NativeDestruct()
 	if (VSyncControl) VSyncControl->OnCheckStateChanged.RemoveAll(this);
 	if (InvertYControl) InvertYControl->OnCheckStateChanged.RemoveAll(this);
 	if (MasterVolumeControl) MasterVolumeControl->OnValueChanged.RemoveAll(this);
+	if (AliceVolumeControl) AliceVolumeControl->OnValueChanged.RemoveAll(this);
+	if (AliceSpeechControl) AliceSpeechControl->OnCheckStateChanged.RemoveAll(this);
+	if (VoiceInputControl) VoiceInputControl->OnCheckStateChanged.RemoveAll(this);
 	if (SensitivityControl) SensitivityControl->OnValueChanged.RemoveAll(this);
 	bSessionActive = false;
 	Super::NativeDestruct();
@@ -140,6 +152,9 @@ FAesirSettingsValues UAesirSettingsMenuWidget::ReadSettings() const
 		Values.TextureQuality = Settings->GetTextureQuality();
 		Values.EffectsQuality = Settings->GetVisualEffectQuality();
 		Values.MasterVolume = Settings->GetMasterVolume();
+		Values.AliceVolume = Settings->GetAliceVolume();
+		Values.bVoiceInput = Settings->IsVoiceInputEnabled();
+		Values.bAliceSpeech = Settings->IsAliceSpeechEnabled();
 		Values.MouseSensitivity = Settings->GetMouseSensitivity();
 		Values.bInvertMouseY = Settings->GetInvertMouseY();
 	}
@@ -228,6 +243,10 @@ void UAesirSettingsMenuWidget::RefreshControls()
 		Label->SetText(Pending.bInvertMouseY ? LOCTEXT("On", "开启") : LOCTEXT("Off", "关闭"));
 	if (MasterVolumeControl) MasterVolumeControl->SetValue(Pending.MasterVolume);
 	if (SensitivityControl) SensitivityControl->SetValue(Pending.MouseSensitivity);
+	if (AliceVolumeControl) AliceVolumeControl->SetValue(Pending.AliceVolume);
+	if (AliceVolumeValue) AliceVolumeValue->SetText(FText::AsPercent(Pending.AliceVolume));
+	if (VoiceInputControl) VoiceInputControl->SetIsChecked(Pending.bVoiceInput);
+	if (AliceSpeechControl) AliceSpeechControl->SetIsChecked(Pending.bAliceSpeech);
 	if (VolumeValue) VolumeValue->SetText(FText::AsPercent(Pending.MasterVolume));
 	if (SensitivityValue) SensitivityValue->SetText(FText::FromString(FString::Printf(TEXT("%.2f"), Pending.MouseSensitivity)));
 	UpdateActions();
@@ -241,6 +260,7 @@ void UAesirSettingsMenuWidget::SetPendingSettings(const FAesirSettingsValues& Va
 	if (Pending.WindowMode != EWindowMode::Fullscreen && Pending.WindowMode != EWindowMode::WindowedFullscreen && Pending.WindowMode != EWindowMode::Windowed)
 		Pending.WindowMode = Baseline.WindowMode;
 	if (Pending.Resolution.X <= 0 || Pending.Resolution.Y <= 0) Pending.Resolution = Baseline.Resolution;
+	Pending.AliceVolume = FMath::IsFinite(Pending.AliceVolume) ? FMath::Clamp(Pending.AliceVolume, 0.f, 1.f) : Baseline.AliceVolume;
 	Pending.MasterVolume = FMath::IsFinite(Pending.MasterVolume) ? FMath::Clamp(Pending.MasterVolume, 0.0f, 1.0f) : Baseline.MasterVolume;
 	Pending.MouseSensitivity = FMath::IsFinite(Pending.MouseSensitivity) ? FMath::Clamp(Pending.MouseSensitivity, 0.1f, 3.0f) : Baseline.MouseSensitivity;
 	Pending.FrameRateLimit = FMath::IsFinite(Pending.FrameRateLimit) ? FMath::Max(Pending.FrameRateLimit, 0.0f) : Baseline.FrameRateLimit;
@@ -288,6 +308,9 @@ void UAesirSettingsMenuWidget::WriteSettings(const FAesirSettingsValues& Values,
 			if (Values.TextureQuality != Baseline.TextureQuality) Settings->SetTextureQuality(Values.TextureQuality);
 			if (Values.EffectsQuality != Baseline.EffectsQuality) Settings->SetVisualEffectQuality(Values.EffectsQuality);
 		}
+		if (Values.bAliceSpeech != Baseline.bAliceSpeech) Settings->SetAliceSpeechEnabled(Values.bAliceSpeech);
+		if (Values.bVoiceInput != Baseline.bVoiceInput) Settings->SetVoiceInputEnabled(Values.bVoiceInput);
+		if (!FMath::IsNearlyEqual(Values.AliceVolume, Baseline.AliceVolume)) Settings->SetAliceVolume(Values.AliceVolume);
 		if (!FMath::IsNearlyEqual(Values.MasterVolume, Baseline.MasterVolume)) Settings->SetMasterVolume(Values.MasterVolume);
 		if (!FMath::IsNearlyEqual(Values.MouseSensitivity, Baseline.MouseSensitivity)) Settings->SetMouseSensitivity(Values.MouseSensitivity);
 		if (Values.bInvertMouseY != Baseline.bInvertMouseY) Settings->SetInvertMouseY(Values.bInvertMouseY);
@@ -547,6 +570,9 @@ void UAesirSettingsMenuWidget::HandleEffectsQuality(FString Value, ESelectInfo::
 }
 void UAesirSettingsMenuWidget::HandleVSync(bool Checked) { if (!bRefreshing) { Pending.bVSync = Checked; RefreshControls(); } }
 void UAesirSettingsMenuWidget::HandleInvertY(bool Checked) { if (!bRefreshing) { Pending.bInvertMouseY = Checked; RefreshControls(); } }
+void UAesirSettingsMenuWidget::HandleAliceVolume(float Value) { if (!bRefreshing) { Pending.AliceVolume = Value; RefreshControls(); } }
+void UAesirSettingsMenuWidget::HandleAliceSpeech(bool Value) { if (!bRefreshing) { Pending.bAliceSpeech = Value; RefreshControls(); } }
+void UAesirSettingsMenuWidget::HandleVoiceInput(bool Value) { if (!bRefreshing) { Pending.bVoiceInput = Value; RefreshControls(); } }
 void UAesirSettingsMenuWidget::HandleMasterVolume(float Value) { if (!bRefreshing) { Pending.MasterVolume = Value; RefreshControls(); } }
 void UAesirSettingsMenuWidget::HandleSensitivity(float Value) { if (!bRefreshing) { Pending.MouseSensitivity = Value; RefreshControls(); } }
 void UAesirSettingsMenuWidget::HandleDisplayTab() { SetActiveCategory(0); }
