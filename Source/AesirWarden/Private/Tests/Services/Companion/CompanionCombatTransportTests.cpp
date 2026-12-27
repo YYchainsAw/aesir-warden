@@ -4,6 +4,7 @@
 
 #include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
+#include "HAL/PlatformMisc.h"
 #include "Misc/AutomationTest.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionCombatTransportTest,
@@ -13,7 +14,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCompanionCombatTransportTest,
 bool FCompanionCombatTransportTest::RunTest(const FString&)
 {
 	using namespace CompanionCombat;
-	// No Initialize: no world, ticker, credentials or network. Exercise the real receipt staging boundary.
+	// Keep the service URL empty so retry exercises the queue without sending HTTP.
 	UGameInstance* Instance = NewObject<UGameInstance>();
 	UCompanionCombatSubsystem* Combat = NewObject<UCompanionCombatSubsystem>(Instance);
 	FDirective Directive;
@@ -38,9 +39,14 @@ bool FCompanionCombatTransportTest::RunTest(const FString&)
 	Directive.Source = TEXT("player_command");
 	Directive.PolicyRevision = TEXT("test-policy");
 	Combat->Binding = Directive.Binding;
+	Combat->BearerToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
 	Combat->bHasLease = true;
 	TestTrue(TEXT("Accepted is queued only after the executor reports it"),
 		Combat->StageExecution(Directive, EReceiptResult::Accepted, TEXT("ABILITY_ACCEPTED")));
+	if (!TestEqual(TEXT("Accepted queues one receipt"), Combat->PendingReceipts.Num(), 1))
+	{
+		return false;
+	}
 	TestEqual(TEXT("Accepted starts at stable sequence one"), Combat->PendingReceipts[0]->Receipt.Sequence, int64(1));
 	const FString AcceptedHttpId = Combat->PendingReceipts[0]->HttpRequestId;
 	const FString AcceptedAt = Combat->PendingReceipts[0]->Receipt.ReportedAt;
@@ -52,6 +58,10 @@ bool FCompanionCombatTransportTest::RunTest(const FString&)
 		Combat->PendingReceipts[0]->Receipt.ReportedAt, AcceptedAt);
 	TestTrue(TEXT("An actual executed result may follow accepted"),
 		Combat->StageExecution(Directive, EReceiptResult::Executed, TEXT("DAMAGE_APPLIED")));
+	if (!TestEqual(TEXT("Execution queues a second receipt"), Combat->PendingReceipts.Num(), 2))
+	{
+		return false;
+	}
 	TestEqual(TEXT("Terminal result advances sequence once"), Combat->PendingReceipts[1]->Receipt.Sequence, int64(2));
 	TestFalse(TEXT("Terminal replay cannot append duplicate execution"),
 		Combat->StageExecution(Directive, EReceiptResult::Executed, TEXT("DAMAGE_APPLIED")));
@@ -71,7 +81,10 @@ bool FCompanionCombatTransportTest::RunTest(const FString&)
 	Conflict.Binding.EncounterId = TEXT("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
 	TestFalse(TEXT("An old or different encounter cannot stage a receipt"),
 		Combat->StageExecution(Conflict, EReceiptResult::Rejected, TEXT("OLD_ENCOUNTER")));
-	TestEqual(TEXT("All refused transitions leave exactly accepted and terminal"), Combat->PendingReceipts.Num(), 2);
+	if (!TestEqual(TEXT("All refused transitions leave exactly accepted and terminal"), Combat->PendingReceipts.Num(), 2))
+	{
+		return false;
+	}
 
 	const TSharedRef<FJsonObject> Wire = BuildExecutionBody(
 		Combat->PendingReceipts[1]->Binding, Combat->PendingReceipts[1]->HttpRequestId, Combat->PendingReceipts[1]->Receipt);
@@ -95,7 +108,11 @@ bool FCompanionCombatTransportTest::RunTest(const FString&)
 	TestFalse(TEXT("A late success callback cannot overwrite an expired fact"),
 		Combat->StageExecution(Expired, EReceiptResult::Executed, TEXT("LATE_CALLBACK")));
 	Combat->bReceiptBlocked = true;
-	TestTrue(TEXT("Manual feedback retry can resume the original queued operation"), Combat->RetryLastCombatRequest());
+	if (!TestTrue(TEXT("Manual feedback retry can resume the original queued operation"), Combat->RetryLastCombatRequest()) ||
+		!TestEqual(TEXT("Retry preserves all four receipts"), Combat->PendingReceipts.Num(), 4))
+	{
+		return false;
+	}
 	TestEqual(TEXT("Retry retains the original sequence"), Combat->PendingReceipts[0]->Receipt.Sequence, int64(1));
 	TestEqual(TEXT("Retry retains the original HTTP identity"), Combat->PendingReceipts[0]->HttpRequestId, AcceptedHttpId);
 	TestEqual(TEXT("Retry retains the original reported time"), Combat->PendingReceipts[0]->Receipt.ReportedAt, AcceptedAt);

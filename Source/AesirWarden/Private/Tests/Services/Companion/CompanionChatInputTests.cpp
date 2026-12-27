@@ -19,6 +19,7 @@
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/Pawn.h"
+#include "HAL/PlatformMisc.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/ScopeExit.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
@@ -145,8 +146,9 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 	Chat->bInvalidating = false;
 	Chat->bCombatHandoff = true;
 	Chat->CurrentSaveId = TEXT("27190000-0019-4019-8019-000000000019");
-	Combat->BearerToken.Empty();
+	// Match CheckCredential during the synthetic lease. An empty URL keeps HTTP disabled.
 	Combat->ServiceBaseUrl.Empty();
+	Combat->BearerToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
 	Combat->Binding = CompanionScoped::FBinding();
 	Combat->bHasLease = true;
 	Combat->bBeginning = true;
@@ -159,6 +161,7 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 		Combat->ActiveStep.Reset();
 		Combat->UncertainStep.Reset();
 		Combat->bHasLease = false;
+		Combat->BearerToken.Empty();
 		Combat->bBeginning = false;
 		Combat->Binding = CompanionScoped::FBinding();
 		Chat->bInvalidating = false;

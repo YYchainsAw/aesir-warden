@@ -1,7 +1,6 @@
 #include "Services/Companion/CompanionReceiptOutbox.h"
 
-#include "Dom/JsonObject.h"
-#include "Dom/JsonValue.h"
+#include "Services/Companion/CompanionJson.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
 #include "Internationalization/Regex.h"
@@ -28,38 +27,11 @@ namespace OutboxDetail
 constexpr int32 SchemaVersion = 1;
 constexpr int32 MaxItems = 256;
 constexpr int64 MaxFileBytes = 4 * 1024 * 1024;
-constexpr int64 MaxJsonInteger = 9007199254740991LL;
-
-bool Fail(FString& Error, const TCHAR* Code) { Error = Code; return false; }
-
-bool OnlyKeys(const TSharedPtr<FJsonObject>& Object, std::initializer_list<const TCHAR*> Keys)
-{
-	if (!Object.IsValid()) { return false; }
-	for (const auto& Pair : Object->Values)
-	{
-		bool bKnown = false;
-		for (const TCHAR* Key : Keys) { bKnown |= Pair.Key == Key; }
-		if (!bKnown) { return false; }
-	}
-	return true;
-}
-
-bool String(const TSharedPtr<FJsonObject>& Object, const TCHAR* Key, FString& Out)
-{
-	const TSharedPtr<FJsonValue> Value = Object.IsValid() ? Object->TryGetField(Key) : nullptr;
-	return Value.IsValid() && Value->Type == EJson::String && Value->TryGetString(Out);
-}
-
-bool Integer(const TSharedPtr<FJsonObject>& Object, const TCHAR* Key, int64& Out, int64 Minimum = 0)
-{
-	double Value = 0.0;
-	const TSharedPtr<FJsonValue> Field = Object.IsValid() ? Object->TryGetField(Key) : nullptr;
-	if (!Field.IsValid() || Field->Type != EJson::Number || !Field->TryGetNumber(Value) ||
-		!FMath::IsFinite(Value) || Value < static_cast<double>(Minimum) || Value > static_cast<double>(MaxJsonInteger) ||
-		Value != FMath::FloorToDouble(Value)) { return false; }
-	Out = static_cast<int64>(Value);
-	return true;
-}
+using CompanionJson::Fail;
+using CompanionJson::Integer;
+using CompanionJson::MaxExactJsonInteger;
+using CompanionJson::OnlyKeys;
+using CompanionJson::String;
 
 bool Guid(const FString& Value)
 {
@@ -113,8 +85,8 @@ bool ValidBinding(const CompanionScoped::FBinding& Binding)
 	return ValidScope(Binding) && Guid(Binding.ServiceInstanceId) && Guid(Binding.RunId) &&
 		Guid(Binding.RunBindingId) && Guid(Binding.MemoryEpoch) &&
 		(Binding.EncounterId.IsEmpty() || Guid(Binding.EncounterId)) &&
-		Binding.ControlRevision >= 0 && Binding.ControlRevision <= MaxJsonInteger &&
-		Binding.EncounterRevision >= 0 && Binding.EncounterRevision <= MaxJsonInteger;
+		Binding.ControlRevision >= 0 && Binding.ControlRevision <= MaxExactJsonInteger &&
+		Binding.EncounterRevision >= 0 && Binding.EncounterRevision <= MaxExactJsonInteger;
 }
 
 bool SameBinding(const CompanionScoped::FBinding& A, const CompanionScoped::FBinding& B)
@@ -129,7 +101,7 @@ bool ValidReceipt(const CompanionCombat::FReceipt& Receipt)
 	FDateTime Reported;
 	return Guid(Receipt.DirectiveId) && Guid(Receipt.RequestId) &&
 		static_cast<uint8>(Receipt.Result) <= static_cast<uint8>(CompanionCombat::EReceiptResult::Cancelled) &&
-		Receipt.Sequence >= 0 && Receipt.Sequence <= MaxJsonInteger && Receipt.AbilityId.Len() <= 200 &&
+		Receipt.Sequence >= 0 && Receipt.Sequence <= MaxExactJsonInteger && Receipt.AbilityId.Len() <= 200 &&
 		Receipt.ReasonCode.Len() <= 1024 && Receipt.PolicyRevision.Len() <= 1024 &&
 		(Receipt.ReportedAt.EndsWith(TEXT("Z")) || Receipt.ReportedAt.EndsWith(TEXT("+00:00"))) &&
 		FDateTime::ParseIso8601(*Receipt.ReportedAt, Reported);
@@ -497,7 +469,7 @@ bool FReceiptOutbox::PrepareArchive(int32 Index, int64 StateVersion, FString& Er
 	Error.Reset();
 	if (!bOpen || !Items.IsValidIndex(Index)) { return Fail(Error, TEXT("OUTBOX_INVALID_INDEX")); }
 	if (Items[Index].SaveGeneration.IsEmpty()) { return Fail(Error, TEXT("OUTBOX_GENERATION_UNKNOWN")); }
-	if (StateVersion < 0 || StateVersion > MaxJsonInteger) { return Fail(Error, TEXT("OUTBOX_INVALID_VERSION")); }
+	if (StateVersion < 0 || StateVersion > MaxExactJsonInteger) { return Fail(Error, TEXT("OUTBOX_INVALID_VERSION")); }
 	// An uncertain archive must retain the complete original request, including its old expected version.
 	if (!Items[Index].ArchiveRequestId.IsEmpty()) { return true; }
 	TArray<FOutboxItem> Candidate = Items;

@@ -1,5 +1,4 @@
 """Recovery integrity and overwrite protections; no engine or production assets required."""
-import json
 from pathlib import Path
 import tempfile
 import unittest

@@ -1,5 +1,3 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
 #pragma once
 
 #include "CoreMinimal.h"
@@ -235,6 +233,7 @@ private:
 	float MeleeStepAge = 0.f;
 
 	AActor* ResolveAttackAssistTarget() const;
+	void BeginAttackAssist(AActor* AttackTarget);
 	void UpdateAttackFacing(float DeltaSeconds);
 	void HandleLockOnInput();
 	void HandleEvadeInput();

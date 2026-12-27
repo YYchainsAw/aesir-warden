@@ -1,68 +1,23 @@
 #include "Services/Companion/CompanionCombatProtocol.h"
 
-#include "Dom/JsonObject.h"
-#include "Dom/JsonValue.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
-
-#include <initializer_list>
+#include "Services/Companion/CompanionJson.h"
 
 namespace CompanionCombat
 {
 namespace
 {
-constexpr double MaxExactJsonInteger = 9007199254740991.0;
-
-bool Fail(FString& Error, const TCHAR* Message)
-{
-	Error = Message;
-	return false;
-}
-
-bool String(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, FString& Out)
-{
-	const TSharedPtr<FJsonValue> Value = Root.IsValid() ? Root->TryGetField(Key) : nullptr;
-	return Value.IsValid() && Value->Type == EJson::String && Value->TryGetString(Out);
-}
-
-bool Object(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, TSharedPtr<FJsonObject>& Out)
-{
-	const TSharedPtr<FJsonObject>* Value = nullptr;
-	if (!Root.IsValid() || !Root->TryGetObjectField(Key, Value) || !Value || !Value->IsValid()) { return false; }
-	Out = *Value;
-	return true;
-}
-
-bool SameGuid(const FString& Actual, const FString& Expected)
-{
-	FGuid A;
-	FGuid B;
-	return FGuid::ParseExact(Actual, EGuidFormats::DigitsWithHyphens, A) &&
-		FGuid::ParseExact(Expected, EGuidFormats::DigitsWithHyphens, B) && A == B;
-}
-
-bool Guid(const FString& Value)
-{
-	FGuid Parsed;
-	return FGuid::ParseExact(Value, EGuidFormats::DigitsWithHyphens, Parsed);
-}
-
-bool MatchString(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, const FString& Expected)
-{
-	FString Actual;
-	return String(Root, Key, Actual) && Actual == Expected;
-}
-
-bool MatchGuid(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, const FString& Expected)
-{
-	FString Actual;
-	return String(Root, Key, Actual) && SameGuid(Actual, Expected);
-}
-
-bool Null(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key)
-{
-	const TSharedPtr<FJsonValue> Value = Root.IsValid() ? Root->TryGetField(Key) : nullptr;
-	return Value.IsValid() && Value->Type == EJson::Null;
-}
+using CompanionJson::Fail;
+using CompanionJson::Guid;
+using CompanionJson::Integer;
+using CompanionJson::MatchGuid;
+using CompanionJson::MatchString;
+using CompanionJson::MaxExactJsonInteger;
+using CompanionJson::Null;
+using CompanionJson::Object;
+using CompanionJson::OnlyKeys;
+using CompanionJson::String;
+using CompanionJson::StringArray;
 
 bool NullableGuid(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, const FString& Expected)
 {
@@ -73,38 +28,6 @@ void SetNullableGuid(const TSharedRef<FJsonObject>& Root, const TCHAR* Key, cons
 {
 	if (Value.IsEmpty()) { Root->SetField(Key, MakeShared<FJsonValueNull>()); }
 	else { Root->SetStringField(Key, Value); }
-}
-
-bool Integer(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, int64& Out)
-{
-	const TSharedPtr<FJsonValue> Value = Root.IsValid() ? Root->TryGetField(Key) : nullptr;
-	double Number = -1.0;
-	if (!Value.IsValid() || Value->Type != EJson::Number || !Value->TryGetNumber(Number) ||
-		!FMath::IsFinite(Number) || Number < 0.0 || Number > MaxExactJsonInteger || FMath::FloorToDouble(Number) != Number)
-		return false;
-	Out = static_cast<int64>(Number);
-	return true;
-}
-
-bool StringArray(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key)
-{
-	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
-	if (!Root.IsValid() || !Root->TryGetArrayField(Key, Values) || !Values) { return false; }
-	for (const auto& Value : *Values)
-		if (!Value.IsValid() || Value->Type != EJson::String) { return false; }
-	return true;
-}
-
-bool OnlyKeys(const TSharedPtr<FJsonObject>& Root, std::initializer_list<const TCHAR*> Allowed)
-{
-	if (!Root.IsValid()) { return false; }
-	for (const auto& Pair : Root->Values)
-	{
-		bool bKnown = false;
-		for (const TCHAR* Key : Allowed) { bKnown |= Pair.Key == Key; }
-		if (!bKnown) { return false; }
-	}
-	return true;
 }
 
 bool ScopeMatches(const TSharedPtr<FJsonObject>& Root, const CompanionScoped::FBinding& Binding, bool bNpc)
@@ -310,7 +233,7 @@ bool ParseEncounterControl(
 		!MatchGuid(Root, TEXT("run_id"), PreviousBinding.RunId) || !MatchGuid(Root, TEXT("run_binding_id"), PreviousBinding.RunBindingId) ||
 		!Integer(Root, TEXT("control_revision"), ControlRevision) || ControlRevision != PreviousBinding.ControlRevision ||
 		!Integer(Root, TEXT("encounter_revision"), EncounterRevision) || PreviousBinding.EncounterRevision < 0 ||
-		PreviousBinding.EncounterRevision >= static_cast<int64>(MaxExactJsonInteger) || EncounterRevision != PreviousBinding.EncounterRevision + 1 ||
+		PreviousBinding.EncounterRevision >= MaxExactJsonInteger || EncounterRevision != PreviousBinding.EncounterRevision + 1 ||
 		!NullableGuid(Root, TEXT("encounter_id"), ExpectedEncounterId) ||
 		(ExpectedEncounterId.IsEmpty() && !Guid(PreviousBinding.EncounterId)))
 		return Fail(Error, TEXT("遭遇控制响应不匹配原绑定、预期遭遇或 CAS 后态。"));

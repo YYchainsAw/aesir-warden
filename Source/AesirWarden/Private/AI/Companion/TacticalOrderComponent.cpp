@@ -15,11 +15,6 @@ UTacticalOrderComponent::UTacticalOrderComponent()
 	};
 }
 
-void UTacticalOrderComponent::BeginPlay()
-{
-	Super::BeginPlay();
-}
-
 bool UTacticalOrderComponent::ValidateOrder(
 	FTacticalOrder Order,
 	FString& FailureReason) const

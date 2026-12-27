@@ -17,7 +17,6 @@ Validates:
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -26,10 +25,27 @@ from pathlib import Path
 import re
 import shutil
 import socket
-import statistics
 import subprocess
 import time
 
+if __package__:
+    from .boss_verification import (
+        ACTION_NAMES as ACTION_NAMES,
+        OFFSCREEN_EXEC_CMDS,
+        extract_kv,
+        read_episode_telemetry,
+        read_retry_episodes,
+        utc_now,
+    )
+else:
+    from boss_verification import (
+        ACTION_NAMES as ACTION_NAMES,
+        OFFSCREEN_EXEC_CMDS,
+        extract_kv,
+        read_episode_telemetry,
+        read_retry_episodes,
+        utc_now,
+    )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 PROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -44,34 +60,6 @@ DEFAULT_CASES = (
     "TamperedManifest",
     "ProcessCrash",
 )
-OFFSCREEN_EXEC_CMDS = ",".join((
-    "DisableAllScreenMessages",
-    "t.IdleWhenNotForeground 0",
-    "t.MaxFPS 60",
-    "r.VSync 0",
-    "r.Lumen.HardwareRayTracing 0",
-    "sg.GlobalIlluminationQuality 0",
-    "sg.ReflectionQuality 0",
-    "sg.ShadowQuality 0",
-    "sg.EffectsQuality 0",
-    "sg.PostProcessQuality 0",
-    "r.ScreenPercentage 50",
-))
-ACTION_NAMES = {
-    0: "LightAttack",
-    1: "HeavyAttack",
-    2: "Defend",
-    3: "Dodge",
-    4: "Pursue",
-    5: "Disengage",
-    6: "UseAbility",
-    7: "GapCloserSkill",
-    8: "UnblockableAreaSkill",
-}
-
-
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def file_sha256(path: Path) -> str:
@@ -80,10 +68,6 @@ def file_sha256(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
-
-
-def extract_kv(line: str) -> dict[str, str]:
-    return dict(re.findall(r"([a-zA-Z0-9_]+)=([^\s]+)", line))
 
 
 def list_boss_policy_pids() -> list[int]:
@@ -109,44 +93,6 @@ def list_boss_policy_pids() -> list[int]:
         if text.isdigit():
             pids.append(int(text))
     return sorted(pids)
-
-
-def read_episode_telemetry(episode_id: str, telemetry_dir: Path) -> dict | None:
-    path = telemetry_dir / f"{episode_id}.json"
-    if not path.is_file():
-        return None
-    raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    summary = raw.get("episode", {})
-    decisions = raw.get("decisions", [])
-    action_counts = Counter(int(d.get("action_id", -1)) for d in decisions if d.get("action_id") is not None)
-    eval_ms = [float(d.get("policy_evaluation_milliseconds", 0.0)) for d in decisions]
-    return {
-        "file": str(path),
-        "schema_version": raw.get("observation_schema_version"),
-        "summary": summary,
-        "decision_rows": len(decisions),
-        "action_counts": {ACTION_NAMES.get(k, str(k)): v for k, v in sorted(action_counts.items())},
-        "use_ability_count": action_counts.get(6, 0),
-        "mean_policy_eval_ms": round(statistics.mean(eval_ms), 3) if eval_ms else 0.0,
-        "max_policy_eval_ms": round(max(eval_ms), 3) if eval_ms else 0.0,
-    }
-
-
-def read_retry_episodes(markers: list[str], telemetry_dir: Path) -> list[dict]:
-    episodes = []
-    for line in markers:
-        if "MATCH_RETRY_SMOKE_EPISODE:" not in line:
-            continue
-        fields = extract_kv(line)
-        episode_id = fields.get("episode")
-        episodes.append({
-            "round": fields.get("round"),
-            "episode": episode_id,
-            "policy": fields.get("policy"),
-            "style": fields.get("style"),
-            "telemetry": read_episode_telemetry(episode_id, telemetry_dir) if episode_id else None,
-        })
-    return episodes
 
 
 def parse_boss_process_logs(text: str) -> dict:

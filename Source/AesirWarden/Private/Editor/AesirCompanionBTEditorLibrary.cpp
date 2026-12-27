@@ -24,15 +24,13 @@
 #include "EdGraph/EdGraphSchema.h"
 #include "EdGraphSchema_BehaviorTree.h"
 #include "Editor.h"
-#include "HAL/FileManager.h"
+#include "Editor/AesirEditorAssetSave.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/PackageName.h"
-#include "Misc/Paths.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
-#include "UObject/SavePackage.h"
 #include "UObject/Package.h"
 #include "UObject/UnrealType.h"
 
@@ -137,17 +135,6 @@ bool ValidateTree(const UBehaviorTree* Tree, const UBlackboardData* Blackboard, 
 		!HasConnection(SelectorGraph, FollowGraph) || !HasConnection(CombatGraph, TaskGraph) ||
 		!CombatGraph || CombatGraph->Decorators.Num() != 1 || CombatGraph->Decorators[0]->NodeInstance != Condition) { return false; }
 	return true;
-}
-
-bool Save(UObject* Asset)
-{
-	const FString Filename = FPackageName::LongPackageNameToFilename(Asset->GetOutermost()->GetName(), FPackageName::GetAssetPackageExtension());
-	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
-	Asset->MarkPackageDirty();
-	FSavePackageArgs Args;
-	Args.TopLevelFlags = RF_Public | RF_Standalone;
-	Args.SaveFlags = SAVE_NoError;
-	return UPackage::SavePackage(Asset->GetOutermost(), Asset, *Filename, Args);
 }
 
 FObjectPropertyBase* TreeProperty(UBlueprint* Blueprint)
@@ -269,7 +256,7 @@ bool UAesirCompanionBTEditorLibrary::CreateCompanionCombatTreeAssets()
 	{
 		return Fail(TEXT("wrapper graph/runtime/blackboard validation failed; no controller was changed."));
 	}
-	if ((bNewBlackboard && !Save(Blackboard)) || (bNewTree && !Save(Tree))) { return Fail(TEXT("could not save wrapper assets.")); }
+	if ((bNewBlackboard && !AesirEditor::SaveAsset(Blackboard)) || (bNewTree && !AesirEditor::SaveAsset(Tree))) { return Fail(TEXT("could not save wrapper assets.")); }
 	if (PreviousTree != Tree)
 	{
 		Blueprint->Modify(); Defaults->Modify();
@@ -283,7 +270,7 @@ bool UAesirCompanionBTEditorLibrary::CreateCompanionCombatTreeAssets()
 		{
 			return Fail(TEXT("controller compilation/default verification failed; controller package was not saved."));
 		}
-		if (!Save(Blueprint)) { return Fail(TEXT("could not save the Alice AI controller.")); }
+		if (!AesirEditor::SaveAsset(Blueprint)) { return Fail(TEXT("could not save the Alice AI controller.")); }
 	}
 	UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_BT_ASSETS_PASS: combat priority branch and original follow subtree are installed."));
 	return true;

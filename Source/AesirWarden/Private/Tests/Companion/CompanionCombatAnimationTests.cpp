@@ -23,7 +23,7 @@
 #include "TimerManager.h"
 #include "UObject/UnrealType.h"
 #include "UObject/StrongObjectPtr.h"
-#include "Tests/CompanionCombatAnimationTestObserver.h"
+#include "Tests/Companion/CompanionCombatAnimationTestObserver.h"
 #if WITH_EDITOR
 #include "AssetCompilingManager.h"
 #endif

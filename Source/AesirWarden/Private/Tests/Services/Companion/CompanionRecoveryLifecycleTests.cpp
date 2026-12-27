@@ -1,7 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 
 #include "Services/Companion/CompanionRecoverySubsystem.h"
-#include "Tests/CompanionRecoveryTestObserver.h"
+#include "Tests/Services/Companion/CompanionRecoveryTestObserver.h"
 
 #include "Dom/JsonObject.h"
 #include "Dom/JsonValue.h"

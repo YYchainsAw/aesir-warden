@@ -59,10 +59,6 @@ public:
 	UAesirCompanionCombatComponent();
 	void InitializeAbilities();
 	void SetCombatContext(const CompanionScoped::FBinding& Binding, AActor* PrimaryHostile, int64 LocalGeneration = 0);
-	void ConfigureEncounter(const CompanionScoped::FBinding& Binding, AActor* PrimaryHostile, int64 LocalGeneration)
-	{
-		SetCombatContext(Binding, PrimaryHostile, LocalGeneration);
-	}
 	void ResetCombatContext(const FString& Reason = TEXT("CONTEXT_ENDED"), bool bPreserveLocalDirective = false);
 	void EndEncounter(const FString& Reason = TEXT("ENCOUNTER_ENDED")) { ResetCombatContext(Reason); }
 	bool ExecuteDirective(const CompanionCombat::FDirective& Directive);

@@ -1,4 +1,4 @@
-#include "Tests/CompanionRecoveryTestObserver.h"
+#include "Tests/Services/Companion/CompanionRecoveryTestObserver.h"
 
 #include "Services/Companion/CompanionRecoverySubsystem.h"
 

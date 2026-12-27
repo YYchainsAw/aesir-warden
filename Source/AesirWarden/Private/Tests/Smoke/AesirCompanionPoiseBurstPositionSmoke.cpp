@@ -24,7 +24,7 @@
 #include "Navigation/PathFollowingComponent.h"
 #include "Services/Companion/CompanionCombatSubsystem.h"
 #include "Services/Companion/CompanionRecoverySubsystem.h"
-#include "Tests/AesirCompanionSmokeHelpers.h"
+#include "Tests/Smoke/AesirCompanionSmokeHelpers.h"
 #include "UI/AesirMainMenuWidget.h"
 #include "UObject/Package.h"
 

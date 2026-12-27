@@ -425,10 +425,3 @@ void AAesirCompanionCharacter::HandleCompanionDeath(AController*, AActor*)
 		PlayAnimMontage(DeathMontage);
 	}
 }
-
-void AAesirCompanionCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
-{
-	Super::SetupPlayerInputComponent(PlayerInputComponent);
-
-}
-

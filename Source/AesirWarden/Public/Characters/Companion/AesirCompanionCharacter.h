@@ -73,8 +73,6 @@ protected:
 
 	UPROPERTY(EditDefaultsOnly, Category = "Aesir|Companion|Combat Animation")
 	TObjectPtr<UAnimMontage> DeathMontage;
-public:	
-	virtual void SetupPlayerInputComponent(class UInputComponent* PlayerInputComponent) override;
 
 private:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Aesir|Companion|Abilities", meta = (AllowPrivateAccess = "true"))

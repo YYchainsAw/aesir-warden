@@ -1,6 +1,3 @@
-// Fill out your copyright notice in the Description page of Project Settings.
-
-
 #include "Characters/Enemy/AesirEnemyCharacter.h"
 #include "Characters/Enemy/AesirBossAnimInstance.h"
 
@@ -32,7 +29,6 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "MotionWarpingComponent.h"
 
-// Sets default values
 
 AAesirEnemyCharacter::AAesirEnemyCharacter()
 {

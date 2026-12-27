@@ -220,6 +220,17 @@ bool UAesirBossDodgeAbility::IsDodgeNotify(
 
 UAnimMontage* UAesirBossDodgeAbility::SelectDodgeMontage()
 {
+	const auto SelectLateralMontage = [this](bool bLeft)
+	{
+		UAnimMontage* Preferred = bLeft ? LeftDodgeMontage.Get() : RightDodgeMontage.Get();
+		UAnimMontage* Other = bLeft ? RightDodgeMontage.Get() : LeftDodgeMontage.Get();
+		if (IsValid(Preferred))
+		{
+			return Preferred;
+		}
+		return IsValid(Other) ? Other : DodgeMontage.Get();
+	};
+
 	switch (DirectionPolicy)
 	{
 	case EAesirBossDodgeDirectionPolicy::Left:
@@ -234,22 +245,9 @@ UAnimMontage* UAesirBossDodgeAbility::SelectDodgeMontage()
 
 	case EAesirBossDodgeDirectionPolicy::AlternateLateral:
 	{
-		UAnimMontage* PreferredMontage = bPreferLeftDodge
-			? LeftDodgeMontage.Get()
-			: RightDodgeMontage.Get();
-		UAnimMontage* OtherMontage = bPreferLeftDodge
-			? RightDodgeMontage.Get()
-			: LeftDodgeMontage.Get();
+		const bool bChooseLeft = bPreferLeftDodge;
 		bPreferLeftDodge = !bPreferLeftDodge;
-
-		if (IsValid(PreferredMontage))
-		{
-			return PreferredMontage;
-		}
-
-		return IsValid(OtherMontage)
-			? OtherMontage
-			: DodgeMontage.Get();
+		return SelectLateralMontage(bChooseLeft);
 	}
 
 	case EAesirBossDodgeDirectionPolicy::SafestLateral:
@@ -267,21 +265,7 @@ UAnimMontage* UAesirBossDodgeAbility::SelectDodgeMontage()
 			: LeftClearance > RightClearance;
 		bPreferLeftDodge = !bChooseLeft;
 
-		UAnimMontage* ChosenMontage = bChooseLeft
-			? LeftDodgeMontage.Get()
-			: RightDodgeMontage.Get();
-		UAnimMontage* OtherMontage = bChooseLeft
-			? RightDodgeMontage.Get()
-			: LeftDodgeMontage.Get();
-
-		if (IsValid(ChosenMontage))
-		{
-			return ChosenMontage;
-		}
-
-		return IsValid(OtherMontage)
-			? OtherMontage
-			: DodgeMontage.Get();
+		return SelectLateralMontage(bChooseLeft);
 	}
 
 	case EAesirBossDodgeDirectionPolicy::SafestRetreat:
@@ -311,21 +295,7 @@ UAnimMontage* UAesirBossDodgeAbility::SelectDodgeMontage()
 		}
 
 		const bool bChooseLeft = BackLeftClearance >= BackRightClearance;
-		UAnimMontage* ChosenMontage = bChooseLeft
-			? LeftDodgeMontage.Get()
-			: RightDodgeMontage.Get();
-		UAnimMontage* OtherMontage = bChooseLeft
-			? RightDodgeMontage.Get()
-			: LeftDodgeMontage.Get();
-
-		if (IsValid(ChosenMontage))
-		{
-			return ChosenMontage;
-		}
-
-		return IsValid(OtherMontage)
-			? OtherMontage
-			: DodgeMontage.Get();
+		return SelectLateralMontage(bChooseLeft);
 	}
 
 	case EAesirBossDodgeDirectionPolicy::Backward:

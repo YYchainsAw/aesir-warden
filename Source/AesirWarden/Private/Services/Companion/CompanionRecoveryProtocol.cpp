@@ -1,90 +1,23 @@
 #include "Services/Companion/CompanionRecoveryProtocol.h"
 
-#include "Dom/JsonObject.h"
-#include "Dom/JsonValue.h"
-
-#include <initializer_list>
+#include "Services/Companion/CompanionJson.h"
 
 namespace CompanionRecovery
 {
 namespace ProtocolDetail
 {
-constexpr double MaxExactJsonInteger = 9007199254740991.0;
-
-bool Fail(FString& Error, const TCHAR* Code)
-{
-	Error = Code;
-	return false;
-}
-
-bool String(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, FString& Out)
-{
-	const auto Value = Root.IsValid() ? Root->TryGetField(Key) : nullptr;
-	return Value.IsValid() && Value->Type == EJson::String && Value->TryGetString(Out);
-}
-
-bool Object(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, TSharedPtr<FJsonObject>& Out)
-{
-	const TSharedPtr<FJsonObject>* Value = nullptr;
-	if (!Root.IsValid() || !Root->TryGetObjectField(Key, Value) || !Value || !Value->IsValid()) { return false; }
-	Out = *Value;
-	return true;
-}
-
-bool OnlyKeys(const TSharedPtr<FJsonObject>& Root, std::initializer_list<const TCHAR*> Allowed)
-{
-	if (!Root.IsValid()) { return false; }
-	for (const auto& Pair : Root->Values)
-	{
-		bool bKnown = false;
-		for (const TCHAR* Key : Allowed) { bKnown |= Pair.Key == Key; }
-		if (!bKnown) { return false; }
-	}
-	return true;
-}
-
-bool Guid(const FString& Value)
-{
-	FGuid Parsed;
-	return FGuid::ParseExact(Value, EGuidFormats::DigitsWithHyphens, Parsed);
-}
-
-bool SameGuid(const FString& A, const FString& B)
-{
-	FGuid ParsedA;
-	FGuid ParsedB;
-	return FGuid::ParseExact(A, EGuidFormats::DigitsWithHyphens, ParsedA) &&
-		FGuid::ParseExact(B, EGuidFormats::DigitsWithHyphens, ParsedB) && ParsedA == ParsedB;
-}
-
-bool MatchGuid(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, const FString& Expected)
-{
-	FString Actual;
-	return String(Root, Key, Actual) && SameGuid(Actual, Expected);
-}
-
-bool MatchString(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, const FString& Expected)
-{
-	FString Actual;
-	return String(Root, Key, Actual) && Actual == Expected;
-}
-
-bool Null(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key)
-{
-	const auto Value = Root.IsValid() ? Root->TryGetField(Key) : nullptr;
-	return Value.IsValid() && Value->Type == EJson::Null;
-}
-
-bool Integer(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, int64& Out, bool bSigned = false)
-{
-	const auto Value = Root.IsValid() ? Root->TryGetField(Key) : nullptr;
-	double Number = 0.0;
-	if (!Value.IsValid() || Value->Type != EJson::Number || !Value->TryGetNumber(Number) ||
-		!FMath::IsFinite(Number) || Number < (bSigned ? -MaxExactJsonInteger : 0.0) ||
-		Number > MaxExactJsonInteger || FMath::FloorToDouble(Number) != Number) { return false; }
-	Out = static_cast<int64>(Number);
-	return true;
-}
+using CompanionJson::Fail;
+using CompanionJson::Guid;
+using CompanionJson::Integer;
+using CompanionJson::MatchGuid;
+using CompanionJson::MatchString;
+using CompanionJson::MaxExactJsonInteger;
+using CompanionJson::Null;
+using CompanionJson::Object;
+using CompanionJson::OnlyKeys;
+using CompanionJson::SameGuid;
+using CompanionJson::String;
+using CompanionJson::StringArray;
 
 bool Bool(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key, bool& Out)
 {
@@ -122,14 +55,6 @@ bool Enum(const FString& Value, std::initializer_list<const TCHAR*> Choices)
 {
 	for (const TCHAR* Choice : Choices) { if (Value == Choice) { return true; } }
 	return false;
-}
-
-bool StringArray(const TSharedPtr<FJsonObject>& Root, const TCHAR* Key)
-{
-	const TArray<TSharedPtr<FJsonValue>>* Values = nullptr;
-	if (!Root.IsValid() || !Root->TryGetArrayField(Key, Values) || !Values) { return false; }
-	for (const auto& Value : *Values) { if (!Value.IsValid() || Value->Type != EJson::String) { return false; } }
-	return true;
 }
 
 bool MemoryEntry(const TSharedPtr<FJsonObject>& Entry)
@@ -195,7 +120,7 @@ bool Relationship(const TSharedPtr<FJsonObject>& Root)
 	const TArray<TSharedPtr<FJsonValue>>* Events = nullptr;
 	if (!Object(Root, TEXT("relationship"), Value) ||
 		!OnlyKeys(Value, {TEXT("value"), TEXT("stage"), TEXT("day"), TEXT("daily_net"), TEXT("recent_events"), TEXT("last_event_at")}) ||
-		!Integer(Value, TEXT("value"), Score) || Score > 100 || !Integer(Value, TEXT("daily_net"), Daily, true) ||
+		!Integer(Value, TEXT("value"), Score) || Score > 100 || !Integer(Value, TEXT("daily_net"), Daily, -MaxExactJsonInteger) ||
 		!StringField(Value, TEXT("stage")) || !StringField(Value, TEXT("day")) ||
 		!Object(Value, TEXT("last_event_at"), LastEvents) || !Value->TryGetArrayField(TEXT("recent_events"), Events) || !Events)
 		{ return false; }
@@ -208,7 +133,7 @@ bool Relationship(const TSharedPtr<FJsonObject>& Root)
 		const auto Entry = Event->AsObject();
 		if (!OnlyKeys(Entry, {TEXT("event_type"), TEXT("occurred_at"), TEXT("delta")}) ||
 			!StringField(Entry, TEXT("event_type")) || !StringField(Entry, TEXT("occurred_at")) ||
-			!Integer(Entry, TEXT("delta"), Delta, true)) { return false; }
+			!Integer(Entry, TEXT("delta"), Delta, -MaxExactJsonInteger)) { return false; }
 	}
 	return true;
 }
@@ -291,7 +216,7 @@ bool ValidateHistoricalDirective(const TSharedPtr<FJsonObject>& Root, const Comp
 		!Enum(State, {TEXT("issued"), TEXT("accepted"), TEXT("executed"), TEXT("rejected"), TEXT("expired"), TEXT("cancelled"), TEXT("unknown")}) ||
 		!Bool(Root, TEXT("terminal"), bTerminal) || !Integer(Root, TEXT("receipt_count"), Count) ||
 		(!Null(Root, TEXT("sequence")) && !Integer(Root, TEXT("sequence"), Sequence)) ||
-		Receipt.Sequence < 0 || Receipt.Sequence > static_cast<int64>(MaxExactJsonInteger) ||
+		Receipt.Sequence < 0 || Receipt.Sequence > MaxExactJsonInteger ||
 		!*CompanionCombat::ReceiptResultName(Receipt.Result))
 		{ return Fail(Error, TEXT("RECOVERY_DIRECTIVE_INVALID")); }
 	if (State == TEXT("unknown")) { return Fail(Error, TEXT("RECOVERY_DIRECTIVE_UNKNOWN")); }

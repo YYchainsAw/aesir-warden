@@ -188,7 +188,7 @@ def source_hashes(project: Path) -> dict:
     paths = (
         "Source/AesirWarden/Private/AI/Boss/AesirBossPolicyClientComponent.cpp",
         "Source/AesirWarden/Public/AI/Boss/AesirBossPolicyClientComponent.h",
-        "Source/AesirWarden/Private/Tests/AesirBossPolicyClientTests.cpp",
+        "Source/AesirWarden/Private/Tests/Boss/AesirBossPolicyClientTests.cpp",
         "Scripts/Boss/verify_policy_fallback.py",
     )
     hashes = {}

@@ -1,4 +1,4 @@
-#include "Tests/CompanionCombatAnimationTestObserver.h"
+#include "Tests/Companion/CompanionCombatAnimationTestObserver.h"
 
 #include "AbilitySystemComponent.h"
 #include "Animation/AnimInstance.h"

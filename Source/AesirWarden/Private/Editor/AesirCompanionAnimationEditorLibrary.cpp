@@ -23,8 +23,8 @@
 #include "Dom/JsonValue.h"
 #include "EdGraph/EdGraphPin.h"
 #include "Editor.h"
+#include "Editor/AesirEditorAssetSave.h"
 #include "Engine/SkeletalMesh.h"
-#include "HAL/FileManager.h"
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "Kismet2/CompilerResultsLog.h"
 #include "Kismet2/KismetEditorUtilities.h"
@@ -35,7 +35,6 @@
 #include "Serialization/JsonWriter.h"
 #include "UObject/Package.h"
 #include "UObject/MetaData.h"
-#include "UObject/SavePackage.h"
 #include "UObject/UnrealType.h"
 
 namespace AesirCompanionAnimationEditor
@@ -81,17 +80,6 @@ bool Fail(const TCHAR* Message)
 FString ObjectPath(const FString& Package) { return Package + TEXT(".") + FPackageName::GetLongPackageAssetName(Package); }
 
 template<class T> T* Load(const FString& Path) { return LoadObject<T>(nullptr, *Path, nullptr, LOAD_NoWarn); }
-
-bool Save(UObject* Asset)
-{
-	const FString Filename = FPackageName::LongPackageNameToFilename(Asset->GetOutermost()->GetName(), FPackageName::GetAssetPackageExtension());
-	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
-	Asset->MarkPackageDirty();
-	FSavePackageArgs Args;
-	Args.TopLevelFlags = RF_Public | RF_Standalone;
-	Args.SaveFlags = SAVE_NoError;
-	return UPackage::SavePackage(Asset->GetOutermost(), Asset, *Filename, Args);
-}
 
 bool SameRawBones(const USkeleton* Source, const USkeleton* Target)
 {
@@ -299,7 +287,7 @@ bool RestoreSequences(const FString& SourceProjectDirectory, USkeleton* Skeleton
 			SelectedMarker.IsEmpty() ? TEXT("initial duration fraction; visual calibration pending") : *SelectedMarker);
 		Copy->PostEditChange();
 		FAssetRegistryModule::AssetCreated(Copy);
-		if (!Save(Copy)) { return Fail(TEXT("could not save a restored local-only animation.")); }
+		if (!AesirEditor::SaveAsset(Copy)) { return Fail(TEXT("could not save a restored local-only animation.")); }
 	}
 	return true;
 }
@@ -401,7 +389,7 @@ bool BakeJourneyClips(USkeleton* Skeleton)
 		}
 		Clip->PostEditChange();
 		FAssetRegistryModule::AssetCreated(Clip);
-		if (!Save(Clip)) return Fail(TEXT("Could not save Alice journey clip."));
+		if (!AesirEditor::SaveAsset(Clip)) return Fail(TEXT("Could not save Alice journey clip."));
 	}
 	return true;
 }
@@ -439,7 +427,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceSparrowAssets()
 			Clip = CopySparrowClip(Source, Package, Skeleton, Mesh);
 			Clip->PostEditChange();
 			FAssetRegistryModule::AssetCreated(Clip);
-			if (!Save(Clip)) return Fail(TEXT("Cannot save Sparrow clip."));
+			if (!AesirEditor::SaveAsset(Clip)) return Fail(TEXT("Cannot save Sparrow clip."));
 		}
 		if (Clip->GetSkeleton() != Skeleton || Clip->GetOutermost()->IsDirty() || !Clip->Notifies.IsEmpty())
 			return Fail(TEXT("Unexpected Alice clip, preserving local edits."));
@@ -453,7 +441,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceSparrowAssets()
 		const bool bCreate = !Montage;
 		if (bCreate && (FPackageName::DoesPackageExist(Shot) || !CreateShotMontage(Montage, Shot, Clip, Hit, Draw)))
 			return Fail(TEXT("Could not author Alice shot."));
-		if (!ValidateMontage(Montage, Clip, Skeleton, Hit, Draw) || (bCreate ? !Save(Montage) : Montage->GetOutermost()->IsDirty()))
+		if (!ValidateMontage(Montage, Clip, Skeleton, Hit, Draw) || (bCreate ? !AesirEditor::SaveAsset(Montage) : Montage->GetOutermost()->IsDirty()))
 			return Fail(TEXT("Alice shot validation or save failed."));
 	}
 	return true;
@@ -588,7 +576,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateAliceDialogueAssets()
 			}
 			Clip->PostEditChange();
 			if (bNewClip) FAssetRegistryModule::AssetCreated(Clip);
-			if (!Save(Clip)) return Fail(TEXT("Could not save Alice dialogue clip."));
+			if (!AesirEditor::SaveAsset(Clip)) return Fail(TEXT("Could not save Alice dialogue clip."));
 		}
 	}
 	return true;
@@ -808,7 +796,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateCompanionExplorationAssets()
 		}
 		Sequence->PostEditChange();
 		FAssetRegistryModule::AssetCreated(Sequence);
-		if (!Save(Sequence)) return Fail(TEXT("Could not save Alice exploration gesture."));
+		if (!AesirEditor::SaveAsset(Sequence)) return Fail(TEXT("Could not save Alice exploration gesture."));
 		UE_LOG(LogAesirWarden, Display, TEXT("ALICE_GESTURE_ASSET: %s length=%.3f bones=%d"),
 			*Name, Sequence->GetPlayLength(), Bones.Num());
 	}
@@ -861,7 +849,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateCompanionCombatAnimationAssets
 		{
 			if (FPackageName::DoesPackageExist(Package)) { return Fail(TEXT("existing montage package cannot be loaded; preserving it.")); }
 			if (!CreateShotMontage(Montage, Package, Sequence, HitTime)) return false;
-			if (!ValidateMontage(Montage, Sequence, Skeleton, HitTime) || !Save(Montage)) { return Fail(TEXT("new montage validation/save failed.")); }
+			if (!ValidateMontage(Montage, Sequence, Skeleton, HitTime) || !AesirEditor::SaveAsset(Montage)) { return Fail(TEXT("new montage validation/save failed.")); }
 		}
 		if (!ConfigureDefault(Companion, Spec.Property, Montage, bDefaultsChanged) || !ConfigureRate(Companion, Spec.RateProperty))
 		{
@@ -874,7 +862,7 @@ bool UAesirCompanionAnimationEditorLibrary::CreateCompanionCombatAnimationAssets
 		FBlueprintEditorUtils::MarkBlueprintAsModified(Companion);
 		FCompilerResultsLog Results;
 		FKismetEditorUtilities::CompileBlueprint(Companion, EBlueprintCompileOptions::SkipSave, &Results);
-		if (Results.NumErrors || Companion->Status == BS_Error || !Save(Companion)) { return Fail(TEXT("Alice Blueprint failed compilation/save.")); }
+		if (Results.NumErrors || Companion->Status == BS_Error || !AesirEditor::SaveAsset(Companion)) { return Fail(TEXT("Alice Blueprint failed compilation/save.")); }
 	}
 	UE_LOG(LogAesirWarden, Display, TEXT("COMPANION_ANIMATION_ASSETS_PASS: compatible Sparrow clips, montages, authoritative hit notifies and Alice defaults configured."));
 	return true;

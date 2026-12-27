@@ -1,6 +1,6 @@
 // Copyright (c) 2026 YYchainsAw. All rights reserved.
 
-#include "Tests/AesirMainSparringPlayer.h"
+#include "Tests/Smoke/AesirMainSparringPlayer.h"
 
 #if !UE_BUILD_SHIPPING && WITH_DEV_AUTOMATION_TESTS
 
@@ -21,7 +21,7 @@
 #include "GameFramework/Character.h"
 #include "HAL/PlatformTime.h"
 #include "Tags/AesirGameplayTags.h"
-#include "Tests/AesirCompanionSmokeHelpers.h"
+#include "Tests/Smoke/AesirCompanionSmokeHelpers.h"
 
 namespace AesirMainSparring
 {
