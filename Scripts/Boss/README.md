@@ -2,7 +2,7 @@
 
 ## 开发包启动
 
-Windows 游戏与 PIE 默认使用本地 RL。直接启动游戏即可。使用 `Play-PlayerCombat.cmd boss` 从 Boss 检查点体验，追加 `BT` 可对照行为树。
+Windows 游戏与 PIE 默认使用本地 RL。直接启动游戏即可。在源码工程根目录运行 `.\Scripts\Launch\Play-PlayerCombat.cmd boss` 从 Boss 检查点体验，追加 `BT` 可对照行为树。
 
 - `-AesirBossPolicy=BT` 禁用本地推理进程，直接运行行为树。
 - `-AesirBossPolicy=RL -AesirBossServiceUrl=http://127.0.0.1:18012` 连接另行启动的本地测试服务。省略外部服务参数时，默认按 `[Aesir.BossProcess] Enabled=true` 托管。旧参数 `-AesirBossManaged` 仍可显式启用托管。
@@ -12,7 +12,15 @@ Windows 游戏与 PIE 默认使用本地 RL。直接启动游戏即可。使用 
 
 第一次决策时服务仍在启动，客户端按 0.25 秒的决策周期复查，最长等待 2 秒，不阻塞主线程。就绪后采集最新观测，沿用当前 RL 回合。启动明确失败时直接切换 BT，等待超时记录 `local_process_startup_grace_expired`。回退会结束 RL 回合并创建独立的 Fallback 回合，本场不再切回 RL。下一场重新检查就绪状态。
 
+## 托管进程与日志
+
+[AI 服务源码](https://github.com/YYchainsAw/aesir-ai-service) 独立维护。`UAesirBossProcessSubsystem` 校验推理程序与发布清单的 SHA256，启动后通过 `/health` 核对模型、版本及接口信息。进程日志写入 `Saved/Logs/BossProcess-*.log`。编辑器联调可用 `-AesirBossExecutable="D:/path with spaces/aesir-boss-policy.exe"` 指向匹配的完整推理包。
+
+[DefaultGame.ini](../../Config/DefaultGame.ini) 的 `[Aesir.BossProcess]` 将 `StartupTimeoutSeconds` 设为 300 秒，允许范围为 1 至 300 秒。该值限制后台进程的启动时间，首次战斗决策仍只额外等待最多 2 秒。
+
 ## 恢复与构建
+
+保留完整的 `aesir-boss-policy.exe`、`release-manifest.json` 和 `_internal/`。Win64 游戏构建会将推理包复制到游戏可执行文件旁的 `BossPolicy/`。原始 Windows 包对应 AI 服务提交 `723b56b` 的 `boss-sim-007` 三种风格（`balanced`、`aggressive`、`defensive`）。更换原始包时，按可信发布记录更新 `DefaultGame.ini` 中的 `ExecutableSHA256` 和 `ManifestSHA256`。
 
 - UE 构建时如果存在 `ThirdParty/BossPolicy/WindowsFast/release-manifest.json`，优先选择该目录。否则沿用原 `Windows` 目录和 DefaultGame.ini 中的发布指纹。两个目录均为本地依赖，未提交 Git。
 - 快速包的 EXE 与清单指纹固定在 `Source/AesirWarden/AesirWarden.Build.cs`。将已验收的 WindowsFast 整目录恢复到原位后，重新编译游戏和编辑器。打包时只需要构建收据中的 BossPolicy 文件。避免把旧版本遗留的整个 Binaries 目录叠加进新包。

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import time
 
-FOLDERS = (".github", "AesirAIService", "Config", "Content", "Docs", "Scripts", "Source", "SourceArt", "Plugins")
+FOLDERS = (".github", "Config", "Content", "Docs", "Scripts", "Source", "SourceArt", "Plugins")
 ROOT_FILES = ("AesirWarden.uproject", "README.md", ".gitignore", ".gitattributes", "AGENTS.md")
 EXCLUDED_DIRS = {".git", "Binaries", "Intermediate", "DerivedDataCache", "Saved", "__pycache__", ".venv", "node_modules"}
 CHUNK = 1024 * 1024

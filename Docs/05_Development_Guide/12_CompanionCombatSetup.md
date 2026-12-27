@@ -27,7 +27,7 @@ Alice 新增原生 ASC、战斗资源属性及两项真实 GAS 能力。默认�
 
 ## Alice 弓箭与探索互动（UE 5.9）
 
-运行 `Play-Alice.cmd`，在探索中靠近 Alice，双方站定后将镜头朝向她。看到 H 提示后按键，依次触发行礼、平衡弓和踢尘。每次等当前动作结束后再按。F 查看线索、T 聊天、V 破防支援沿用原操作。移动或转开镜头即可退出互动构图。若将破防支援改绑到 H，支援优先。
+在工程根目录运行 `.\Scripts\Launch\Play-Alice.cmd`，在探索中靠近 Alice，双方站定后将镜头朝向她。看到 H 提示后按键，依次触发行礼、平衡弓和踢尘。每次等当前动作结束后再按。F 查看线索、T 聊天、V 破防支援沿用原操作。移动或转开镜头即可退出互动构图。若将破防支援改绑到 H，支援优先。
 
 本地恢复时，先确保已有 Alice 的 ThirdParty 骨架、默认蒙太奇与完整的 `/Game/ParagonSparrow`。编译 AesirWardenEditor 后在 UE 的 Execute Python Script 中运行 `Scripts/Editor/setup_alice_sparrow.py`。脚本核对骨架和放箭帧，在 `/Game/Aesir/Animations/Companions/Alice/Sparrow` 生成 12 个动画序列和 5 个蒙太奇。它们由本地素材生成，Git 忽略这些文件，打包前需在打包机上生成。缺少本地轮换动作时仍可使用原蓝图默认攻击。对话表情的生成步骤见[队友文本接入](11_CompanionTextSetup.md#alice-的探索对话表情)。
 
@@ -82,7 +82,7 @@ Boss 生命降到 20% 或以下时，玩家重击命中可处决。Alice 首次�
 
 确认重击致命后，玩家和 Boss 先共同选择处决动作。Boss 受击前生命在 12.5% 以上且后方有约 2 米平地可倒下时使用第一套，贴墙、邻近落差或生命更低时优先使用第二套。未通过空间检查时关闭动画根位移。致命一击不再追加削韧。核对日志中的 `PLAYER_EXECUTION_HIT`、`BOSS_EXECUTION_BEGIN` 和 `BOSS_EXECUTION_ROOT`，窗口内直接处决与非致命反击分开统计。
 
-手动体验使用 `Play-PlayerCombat.cmd boss RL`。自动实战在 `/Game/Main -game` 后追加以下参数，进攻型复测将 `SparBalanced` 换为 `SparAggressive`。
+手动体验时在工程根目录运行 `.\Scripts\Launch\Play-PlayerCombat.cmd boss RL`。自动实战在 `/Game/Main -game` 后追加以下参数，进攻型复测将 `SparBalanced` 换为 `SparAggressive`。
 
 ```text
 -AesirBossPolicy=RL -AesirBossManaged -AesirBossRequestTimeout=0.75 -AesirTeamProbe -AesirSparSeed=1001 -ExecCmds="t.IdleWhenNotForeground 0,t.MaxFPS 60,r.VSync 0,Aesir.Match.Smoke SparBalanced"

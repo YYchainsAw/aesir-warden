@@ -1,6 +1,6 @@
 @echo off
 setlocal
-pushd "%~dp0" || exit /b 1
+pushd "%~dp0..\.." || exit /b 1
 set "APP=%UE_5_9_ROOT%\Engine\Binaries\Win64\UnrealEditor.exe"
 if not exist "%APP%" set "APP=D:\Program Files\Epic\UE_5.9\Engine\Binaries\Win64\UnrealEditor.exe"
 if not exist "%APP%" set "APP=%ProgramFiles%\Epic Games\UE_5.9\Engine\Binaries\Win64\UnrealEditor.exe"
