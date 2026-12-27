@@ -6,7 +6,7 @@
 #include "AliceVoiceSubsystem.generated.h"
 
 class UAesirCompanionChatWidget;
-class UAudioComponent;
+class UCompanionChatSubsystem;
 struct FAliceCapture;
 
 /** One push-to-talk turn per world. Only text crosses into the authenticated chat session. */
@@ -19,30 +19,31 @@ public:
 	virtual void Deinitialize() override;
 	virtual void Tick(float Delta) override;
 	virtual TStatId GetStatId() const override;
-	void Begin(UAesirCompanionChatWidget* Dialogue);
-	void Release();
+	enum class EInput : uint8 { ChatPanel, Gameplay, BattleOrder };
+	void Begin(EInput Input, UAesirCompanionChatWidget* Dialogue = nullptr);
+	void Release(EInput Input);
 	void Cancel();
-	void SpeakDialogue(UAesirCompanionChatWidget* Dialogue, const FString& Line);
+	static FString NormalizeDialogue(const FString& Text);
 	FString DialogueStatus() const;
 	bool IsListening() const { return Capture.IsValid(); }
 private:
 	void Notice(const FString& Text);
 	void OnFocus(bool bActive);
-	void Speak(const FString& Line, bool bBattle);
-	void StopPlayback();
-	void Play(TArray<int16>&& PCM);
+	void StartCapture(EInput Input, UAesirCompanionChatWidget* Dialogue);
+	void StopWatchingRequest();
+	UFUNCTION()
+	void HandleVoiceFailure(const FString& Error);
 	void Transcribed(const FString& Text, const FString& Error);
 	bool IsCurrent() const;
 	TWeakObjectPtr<UAesirCompanionChatWidget> Panel;
-	TWeakObjectPtr<UAudioComponent> Playing;
+	TWeakObjectPtr<UCompanionChatSubsystem> PendingChat;
 	TSharedPtr<FAliceCapture> Capture;
 	FString Message;
 	uint64 Turn = 0;
-	uint64 Playback = 0;
 	double Started = 0.;
 	double Until = 0.;
-	double StopAt = 0.;
+	double BurstPressedAt = -1.;
 	bool bBusy = false;
-	bool bBattleMode = false;
+	EInput Mode = EInput::Gameplay;
 	bool bActive = false;
 };

@@ -213,7 +213,7 @@ bool UAesirCompanionChatWidget::BeginVoice()
 	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>())
 	{
 		ChatInput->SetIsReadOnly(true);
-		Voice->Begin(this);
+		Voice->Begin(UAliceVoiceSubsystem::EInput::ChatPanel, this);
 		return true;
 	}
 	return false;
@@ -222,14 +222,14 @@ bool UAesirCompanionChatWidget::BeginVoice()
 void UAesirCompanionChatWidget::EndVoice()
 {
 	if (ChatInput) ChatInput->SetIsReadOnly(false);
-	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Release();
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Release(UAliceVoiceSubsystem::EInput::ChatPanel);
 }
 
 void UAesirCompanionChatWidget::SubmitVoice(const FString& Text)
 {
-	if (!ChatInput || !ChatInput->GetText().IsEmpty() || !IsVisible() || Text.TrimStart().StartsWith(TEXT("/"))) return;
-	FString Line = Text.TrimStartAndEnd();
-	if (Line.StartsWith(TEXT("艾里")) || Line.StartsWith(TEXT("艾丽"))) Line = TEXT("艾莉") + Line.Mid(2);
+	if (!ChatInput || !ChatInput->GetText().IsEmpty() || !IsVisible()) return;
+	const FString Line = UAliceVoiceSubsystem::NormalizeDialogue(Text);
+	if (Line.IsEmpty()) return;
 	ChatInput->SetText(FText::FromString(Line));
 	SubmitMessage(Line, TEXT("voice"));
 }
@@ -485,8 +485,6 @@ void UAesirCompanionChatWidget::HandleReply(const FCompanionChatReply& Reply)
 	if (Chat && IsVisible() && Reply.CompanionId == Chat->GetSelectedCompanionId())
 	{
 		AppendLine(ChatDisplayName(Reply.CompanionId).ToString(), Reply.ReplyText);
-		if (Reply.CompanionId == TEXT("companion.alice"))
-			if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->SpeakDialogue(this, Reply.ReplyText);
 	}
 }
 

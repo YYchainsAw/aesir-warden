@@ -53,7 +53,7 @@ public:
 	}
 
 private:
-	enum class EStage : uint8 { Menu, Exploration, Moving, Cancelled, Positioning, Holding, Hit, Cleanup };
+	enum class EStage : uint8 { Menu, Exploration, Arm, Moving, Cancelled, Positioning, Holding, Hit, Cleanup };
 
 	void SetStage(EStage Next)
 	{
@@ -139,9 +139,10 @@ private:
 		return true;
 	}
 
-	static void PressV(AAesirCombatPrototypePlayerController& Controller, EInputEvent Event)
+	void TapV(AAesirCombatPrototypePlayerController& Controller)
 	{
-		Controller.InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, Event, 0));
+		Controller.InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, IE_Pressed, 0));
+		bReleaseNextTick = true;
 	}
 
 	bool HasBurstGeometry(const AActor& Alice) const
@@ -175,6 +176,13 @@ private:
 		auto* Controller = Cast<AAesirCombatPrototypePlayerController>(World->GetFirstPlayerController());
 		auto* Mode = World->GetAuthGameMode<AAesirCombatPrototypeGameMode>();
 		if (!Combat || !Recovery || !Controller || !Mode) { return true; }
+		// Keep key down and key up on distinct input frames, as for a physical tap.
+		if (bReleaseNextTick)
+		{
+			Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, IE_Released, 0));
+			bReleaseNextTick = false;
+			return true;
+		}
 		if (Combat->IsEncounterActive() || Recovery->GetPendingReceiptCount() != 0)
 		{
 			return Finish(TEXT("A scoped encounter or cloud receipt appeared in the offline fixture."));
@@ -222,8 +230,7 @@ private:
 				{
 					return Finish(TEXT("The fixture requires the V binding and an initial position outside burst range."));
 				}
-				PressV(*Controller, IE_Pressed);
-				SetStage(EStage::Moving);
+				SetStage(EStage::Arm);
 				break;
 			}
 			return true;
@@ -251,18 +258,24 @@ private:
 		if (Stage != EStage::Hit && !HasNoExecution()) { return Finish(TEXT("Standby moved with an attack or resource spend before poise broke.")); }
 		switch (Stage)
 		{
+		case EStage::Arm:
+			if (Controller->IsMoveInputIgnored()) return Elapsed < 3.0 ? true : Finish(TEXT("Boss encounter input stayed locked."));
+			TapV(*Controller);
+			SetStage(EStage::Moving);
+			return true;
+
 		case EStage::Moving:
 			if (!Status.Contains(TEXT("走位中")) || FVector::Dist2D(Alice->GetActorLocation(), ArmLocation) < 25.0f)
 			{
-				return Elapsed < 6.0 ? true : Finish(TEXT("V did not start a real standby move from outside burst range."));
+				if (Elapsed < 6.0) return true;
+				UE_LOG(LogAesirWarden, Error, TEXT("Standby status=%s moved=%.1f"), *Status, FVector::Dist2D(Alice->GetActorLocation(), ArmLocation));
+				return Finish(TEXT("V did not start a real standby move from outside burst range."));
 			}
 			CancelledMove = Path->GetCurrentRequestId();
 			if (!CancelledMove.IsValid() || HasBurstGeometry(*Alice))
 			{
 				return Finish(TEXT("The first standby route was already complete before it could be cancelled."));
 			}
-			PressV(*Controller, IE_Released);
-			// Give the input stack a tick between release and the second press.
 			SetStage(EStage::Cancelled);
 			return true;
 
@@ -271,7 +284,7 @@ private:
 			{
 				if (Elapsed < 0.08) { return true; }
 				bSentCancel = true;
-				PressV(*Controller, IE_Pressed);
+				TapV(*Controller);
 				return true;
 			}
 			if (!Status.Contains(TEXT("取消")))
@@ -284,7 +297,6 @@ private:
 			}
 			if (!bBrokeWhileCancelled)
 			{
-				PressV(*Controller, IE_Released);
 				bBrokeWhileCancelled = true;
 				if (!Poise->ApplyPoiseDamage(Poise->GetCurrentPoise()))
 				{
@@ -295,7 +307,7 @@ private:
 			if (Poise->IsBroken()) { return Elapsed < 6.0 ? true : Finish(TEXT("Boss did not recover poise.")); }
 			ArmLocation = Alice->GetActorLocation();
 			if (HasBurstGeometry(*Alice)) { return Finish(TEXT("Alice did not need to reposition at the second arm.")); }
-			PressV(*Controller, IE_Pressed);
+			TapV(*Controller);
 			SetStage(EStage::Positioning);
 			return true;
 
@@ -305,7 +317,6 @@ private:
 			{
 				return Elapsed < 12.0 ? true : Finish(TEXT("Re-armed Alice did not reach an in-range position with clear sight."));
 			}
-			PressV(*Controller, IE_Released);
 			HoldLocation = Alice->GetActorLocation();
 			SetStage(EStage::Holding);
 			return true;
@@ -362,6 +373,7 @@ private:
 	int32 Executed = 0;
 	bool bSkippedOpening = false;
 	bool bUnexpectedExecution = false;
+	bool bReleaseNextTick = false;
 	bool bSentCancel = false;
 	bool bBrokeWhileCancelled = false;
 };

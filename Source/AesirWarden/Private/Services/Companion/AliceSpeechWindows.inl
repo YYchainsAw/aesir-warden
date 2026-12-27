@@ -74,6 +74,8 @@ inline bool AudioStream(ComPtr<IStream>& Bytes, ComPtr<ISpStream>& Stream)
 		SUCCEEDED(Stream->SetBaseStream(Bytes.Get(), SPDFID_WaveFormatEx, &Fmt));
 }
 
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+// Produce in-memory test input only.
 inline FAudio Synthesize(const wchar_t* Text)
 {
 	FApartment Com;
@@ -93,6 +95,8 @@ inline FAudio Synthesize(const wchar_t* Text)
 	if (Audio.empty() || Bytes->Read(Audio.data(), Stat.cbSize.LowPart & ~1UL, &Read) != S_OK) return {};
 	return Audio;
 }
+
+#endif
 
 enum class EResult { Success, Missing, Unclear, Failed };
 struct FTranscript

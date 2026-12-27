@@ -60,7 +60,7 @@ bool UAesirSettingsMenuWidget::EnsureSettingsBackdrop(UWidgetTree* Tree)
 
 void UAesirSettingsMenuWidget::BuildDefaultSettingsTree(UWidgetTree* Tree)
 {
-	if (!IsValid(Tree) || (Tree->RootWidget && Tree->FindWidget(TEXT("Sld_AliceVolume")))) return;
+	if (!IsValid(Tree) || (Tree->RootWidget && Tree->FindWidget(TEXT("Chk_VoiceInput")))) return;
 
 	const FLinearColor Ivory(0.96f, 0.91f, 0.79f);
 	const FLinearColor Gold(0.73f, 0.55f, 0.28f);
@@ -242,15 +242,10 @@ void UAesirSettingsMenuWidget::BuildDefaultSettingsTree(UWidgetTree* Tree)
 	};
 	auto AddVoiceControls = [&](UCanvasPanel* AudioPage)
 	{
-		if (!AudioPage || Tree->FindWidget(TEXT("Sld_AliceVolume"))) return;
-		RowLabel(AudioPage, TEXT("Txt_AliceVolumeLabel"), LOCTEXT("AliceVolume", "艾莉语音音量"), 112.f);
-		Place(AudioPage, Slider(TEXT("Sld_AliceVolume")), FVector2D(330.f, 112.f), FVector2D(310.f, 54.f));
-		Place(AudioPage, Text(TEXT("Txt_AliceVolumeValue"), FText::GetEmpty(), 30, ETextJustify::Right), FVector2D(650.f, 118.f), FVector2D(94.f, 46.f));
-		RowLabel(AudioPage, TEXT("Txt_AliceSpeechLabel"), LOCTEXT("AliceSpeech", "艾莉语音回复"), 194.f);
-		Place(AudioPage, Check(TEXT("Chk_AliceSpeech")), FVector2D(350.f, 206.f), FVector2D(36.f, 36.f));
-		RowLabel(AudioPage, TEXT("Txt_VoiceInputLabel"), LOCTEXT("VoiceInput", "按键说话"), 276.f);
-		Place(AudioPage, Check(TEXT("Chk_VoiceInput")), FVector2D(350.f, 288.f), FVector2D(36.f, 36.f));
-		Place(AudioPage, Text(TEXT("Txt_VoiceKeys"), LOCTEXT("VoiceKeys", "对话按住 V   ·   战斗按住 B"), 20), FVector2D(402.f, 284.f), FVector2D(360.f, 46.f));
+		if (!AudioPage || Tree->FindWidget(TEXT("Chk_VoiceInput"))) return;
+		RowLabel(AudioPage, TEXT("Txt_VoiceInputLabel"), LOCTEXT("VoiceInput", "按键说话"), 112.f);
+		Place(AudioPage, Check(TEXT("Chk_VoiceInput")), FVector2D(350.f, 124.f), FVector2D(36.f, 36.f));
+		Place(AudioPage, Text(TEXT("Txt_VoiceKeys"), LOCTEXT("VoiceKeys", "按住 V 对话   ·   按住 B 指挥"), 20), FVector2D(402.f, 120.f), FVector2D(360.f, 46.f));
 	};
 	// Authored settings blueprints already have a root. Extend their audio page in place.
 	if (Tree->RootWidget)

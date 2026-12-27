@@ -43,8 +43,7 @@ void UAesirGameUserSettings::SetToDefaults()
 {
 	Super::SetToDefaults();
 	MasterVolume = 1.0f;
-	AliceVolume = 1.f;
-	bVoiceInput = bAliceSpeech = true;
+	bVoiceInput = true;
 	MouseSensitivity = 1.0f;
 	bInvertMouseY = false;
 	SetFrameRateLimit(60.0f);
