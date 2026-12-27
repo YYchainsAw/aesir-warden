@@ -22,6 +22,9 @@ public:
 	void ActivateChat();
 	void DeactivateChat();
 	void FocusChatInput();
+	bool BeginVoice();
+	void EndVoice();
+	void SubmitVoice(const FString& Text);
 
 protected:
 	virtual void NativeOnInitialized() override;

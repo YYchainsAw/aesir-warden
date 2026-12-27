@@ -272,7 +272,7 @@ private:
 			{
 				return Elapsed < 4.0 ? true : Finish(TEXT("Expected the standby icon without a persistent V command label."));
 			}
-			Combat->TogglePoiseBurst();
+			Combat->IssueVoiceOrder(TEXT("取消爆发"));
 			if (Combat->GetPoiseBurstStatus().EqualTo(ArmedStatus) || !Poise->ApplyPoiseDamage(Poise->GetCurrentPoise()))
 			{
 				return Finish(TEXT("Could not cancel the command and produce a real Boss break."));
@@ -287,7 +287,11 @@ private:
 				return Elapsed < 8.0 ? true : Finish(TEXT("Boss did not naturally recover poise."));
 			}
 			if (!HasCleanBossHUD(false)) return Finish(TEXT("Cancelled order left a stale standby icon."));
-			Combat->TogglePoiseBurst();
+			Combat->IssueVoiceOrder(TEXT("不要攻击他"));
+			if (Combat->IsPoiseBurstPending() || Executor->HasPendingCombatDirective())
+				return Finish(TEXT("Negative voice order dispatched a directive."));
+			Combat->IssueVoiceOrder(TEXT("艾莉准备爆发"));
+			Combat->IssueVoiceOrder(TEXT("准备爆发"));
 			if (!Combat->GetPoiseBurstStatus().EqualTo(ArmedStatus) || !Poise->ApplyPoiseDamage(Poise->GetCurrentPoise()))
 			{
 				return Finish(TEXT("Could not rearm and break the Boss again."));

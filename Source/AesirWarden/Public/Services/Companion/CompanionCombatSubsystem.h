@@ -63,6 +63,7 @@ public:
 	void BeginLocalBossEncounter(AActor* Boss);
 	void EndLocalBossEncounter();
 	void TogglePoiseBurst();
+	FString IssueVoiceOrder(FString Order);
 	bool CanShowPoiseBurst() const;
 	bool IsPoiseBurstPending() const { return (bPoiseBurstArmed || !PoiseBurstDirectiveId.IsEmpty()) && CanShowPoiseBurst(); }
 	FText GetPoiseBurstStatus() const;
@@ -171,6 +172,8 @@ private:
 	FText PoiseBurstStatus;
 	bool bPoiseBurstArmed = false;
 	double NextAutonomousAttackAt = 0.0;
+	double VoiceFollowUntil = 0.;
+	double VoiceShotReadyAt = 0.;
 	void BindBattleSupport(AActor* Boss);
 	void UnbindBattleSupport();
 	void HandleBossTell(EAesirAttackType Type, EAesirGuardInteraction Guard);

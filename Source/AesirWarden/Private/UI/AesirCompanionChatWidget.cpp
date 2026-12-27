@@ -1,6 +1,8 @@
 #include "UI/AesirCompanionChatWidget.h"
 
 #include "AesirWarden.h"
+#include "Services/Companion/AliceVoiceSubsystem.h"
+#include "Settings/AesirGameUserSettings.h"
 
 #include "Blueprint/WidgetTree.h"
 #include "UI/AesirDialoguePanel.h"
@@ -203,8 +205,40 @@ void UAesirCompanionChatWidget::ActivateChat()
 	FocusChatInput();
 }
 
+bool UAesirCompanionChatWidget::BeginVoice()
+{
+	const auto* Settings = UAesirGameUserSettings::Get();
+	if (!ChatInput || !BoundChat.IsValid() || !ChatInput->GetText().IsEmpty() ||
+		(Settings && !Settings->IsVoiceInputEnabled())) return false;
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>())
+	{
+		ChatInput->SetIsReadOnly(true);
+		Voice->Begin(this);
+		return true;
+	}
+	return false;
+}
+
+void UAesirCompanionChatWidget::EndVoice()
+{
+	if (ChatInput) ChatInput->SetIsReadOnly(false);
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Release();
+}
+
+void UAesirCompanionChatWidget::SubmitVoice(const FString& Text)
+{
+	if (!ChatInput || !ChatInput->GetText().IsEmpty() || !IsVisible() || Text.TrimStart().StartsWith(TEXT("/"))) return;
+	FString Line = Text.TrimStartAndEnd();
+	if (Line.StartsWith(TEXT("艾里")) || Line.StartsWith(TEXT("艾丽"))) Line = TEXT("艾莉") + Line.Mid(2);
+	ChatInput->SetText(FText::FromString(Line));
+	SubmitMessage(Line, TEXT("voice"));
+}
+
 void UAesirCompanionChatWidget::DeactivateChat()
 {
+	if (ChatInput) ChatInput->SetIsReadOnly(false);
+	if (BoundChat.IsValid() && GetWorld())
+		if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Cancel();
 	if (UCompanionRecoverySubsystem* Recovery = BoundRecovery.Get())
 	{
 		Recovery->OnStatusChanged.RemoveDynamic(this, &UAesirCompanionChatWidget::UpdateRecoveryStatus);
@@ -255,7 +289,16 @@ void UAesirCompanionChatWidget::NativeTick(const FGeometry& Geometry, float Delt
 	const auto* Chat = BoundChat.Get();
 	if (!Chat || !CompanionName || StatusRefreshIn > 0.f) return;
 	StatusRefreshIn = .15f;
-	const FString Status = Chat->GetChatStatus();
+	const auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>();
+	const auto* Settings = UAesirGameUserSettings::Get();
+	const FString VoiceStatus = Voice ? Voice->DialogueStatus() : FString();
+	const FString Status = VoiceStatus.IsEmpty() ? Chat->GetChatStatus() : VoiceStatus;
+	if (ChatInput)
+	{
+		if (ChatInput->GetIsReadOnly() && (!Voice || !Voice->IsListening())) ChatInput->SetIsReadOnly(false);
+		ChatInput->SetHintText(FText::FromString(Settings && !Settings->IsVoiceInputEnabled() ?
+			TEXT("对艾莉说…") : TEXT("输入文字或按住 V 说话…")));
+	}
 	if (RetryButton) RetryButton->SetVisibility(Chat->HasUnconfirmedMessage() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	if (CancelButton) CancelButton->SetVisibility(Chat->HasPendingMessage() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	if (LastChatStatus == Status) return;
@@ -271,6 +314,8 @@ void UAesirCompanionChatWidget::NativeTick(const FGeometry& Geometry, float Delt
 
 void UAesirCompanionChatWidget::ResetConversation()
 {
+	if (GetWorld())
+		if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Cancel();
 	LastChatStatus.Reset();
 	StatusRefreshIn = 0.f;
 	if (BoundChat.IsValid() && BoundChat->IsConnectionReset()) return;
@@ -440,6 +485,8 @@ void UAesirCompanionChatWidget::HandleReply(const FCompanionChatReply& Reply)
 	if (Chat && IsVisible() && Reply.CompanionId == Chat->GetSelectedCompanionId())
 	{
 		AppendLine(ChatDisplayName(Reply.CompanionId).ToString(), Reply.ReplyText);
+		if (Reply.CompanionId == TEXT("companion.alice"))
+			if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->SpeakDialogue(this, Reply.ReplyText);
 	}
 }
 

@@ -26,6 +26,13 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Settings|Audio")
 	void SetMasterVolume(float Value);
 
+	float GetAliceVolume() const { return FMath::IsFinite(AliceVolume) ? FMath::Clamp(AliceVolume, 0.f, 1.f) : 1.f; }
+	void SetAliceVolume(float Value) { AliceVolume = FMath::IsFinite(Value) ? FMath::Clamp(Value, 0.f, 1.f) : 1.f; }
+	bool IsVoiceInputEnabled() const { return bVoiceInput; }
+	void SetVoiceInputEnabled(bool Value) { bVoiceInput = Value; }
+	bool IsAliceSpeechEnabled() const { return bAliceSpeech; }
+	void SetAliceSpeechEnabled(bool Value) { bAliceSpeech = Value; }
+
 	UFUNCTION(BlueprintPure, Category = "Aesir|Settings|Controls")
 	float GetMouseSensitivity() const;
 
@@ -49,6 +56,15 @@ public:
 private:
 	UPROPERTY(Config)
 	float MasterVolume = 1.0f;
+
+	UPROPERTY(Config)
+	float AliceVolume = 1.f;
+
+	UPROPERTY(Config)
+	bool bVoiceInput = true;
+
+	UPROPERTY(Config)
+	bool bAliceSpeech = true;
 
 	UPROPERTY(Config)
 	float MouseSensitivity = 1.0f;

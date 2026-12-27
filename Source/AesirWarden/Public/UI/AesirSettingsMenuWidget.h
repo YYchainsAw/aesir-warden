@@ -49,6 +49,15 @@ struct FAesirSettingsValues
 	float MasterVolume = 1.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
+	float AliceVolume = 1.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
+	bool bVoiceInput = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
+	bool bAliceSpeech = true;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
 	float MouseSensitivity = 1.0f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Settings")
@@ -138,6 +147,9 @@ private:
 	UFUNCTION() void HandleVSync(bool Checked);
 	UFUNCTION() void HandleInvertY(bool Checked);
 	UFUNCTION() void HandleMasterVolume(float Value);
+	UFUNCTION() void HandleAliceVolume(float Value);
+	UFUNCTION() void HandleAliceSpeech(bool Checked);
+	UFUNCTION() void HandleVoiceInput(bool Checked);
 	UFUNCTION() void HandleSensitivity(float Value);
 	UFUNCTION() void HandleDisplayTab();
 	UFUNCTION() void HandleQualityTab();
@@ -177,6 +189,10 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UCheckBox> VSyncControl;
 	UPROPERTY(Transient) TObjectPtr<UCheckBox> InvertYControl;
 	UPROPERTY(Transient) TObjectPtr<USlider> MasterVolumeControl;
+	UPROPERTY(Transient) TObjectPtr<USlider> AliceVolumeControl;
+	UPROPERTY(Transient) TObjectPtr<UTextBlock> AliceVolumeValue;
+	UPROPERTY(Transient) TObjectPtr<UCheckBox> AliceSpeechControl;
+	UPROPERTY(Transient) TObjectPtr<UCheckBox> VoiceInputControl;
 	UPROPERTY(Transient) TObjectPtr<USlider> SensitivityControl;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> VolumeValue;
 	UPROPERTY(Transient) TObjectPtr<UTextBlock> SensitivityValue;

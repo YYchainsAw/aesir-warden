@@ -109,7 +109,7 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FCompanionChatInputTest,
 
 void FCompanionChatInputTest::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
 {
-	for (const TCHAR* Name : {TEXT("AliceDisplayName"), TEXT("DialogueDock"), TEXT("ReplyRows"),
+	for (const TCHAR* Name : {TEXT("VoiceInput"), TEXT("AliceDisplayName"), TEXT("DialogueDock"), TEXT("ReplyRows"),
 		TEXT("LocalLinkIsNotDialogue"), TEXT("FailedLinkKeepsDraft"), TEXT("IdentityFailureClearsDraft"), TEXT("HandoffPreservesDraftAndHistory"), TEXT("RejectedButtonPreservesDraft"),
 		TEXT("RejectedCombatCommandPreservesDraft"), TEXT("EnterUsesCommittedText"),
 		TEXT("AcceptedButtonQueuesOnce"), TEXT("InvalidatingSessionPreservesDraft"),
@@ -179,6 +179,20 @@ bool FCompanionChatInputTest::RunTest(const FString& Parameters)
 	const FString Command(TEXT("艾莉，普攻"));
 	const FString Draft = TEXT("  ") + Command + TEXT("  ");
 	Input->SetText(FText::FromString(Draft));
+
+	if (Parameters == TEXT("VoiceInput"))
+	{
+		Widget->SubmitVoice(TEXT("保留草稿"));
+		TestEqual(TEXT("Dictation cannot overwrite a draft"), Input->GetText().ToString(), Draft);
+		Input->SetText(FText::GetEmpty());
+		Widget->SubmitVoice(TEXT("/绑定 00000000-0000-0000-0000-000000000001"));
+		TestTrue(TEXT("Speech cannot change the save"), Input->GetText().IsEmpty() && Combat->PendingSteps.IsEmpty());
+		Widget->SubmitVoice(TEXT("艾里，跟我来"));
+		TestEqual(TEXT("One transcript, one command"), Combat->PendingSteps.Num(), 1);
+		if (!Combat->PendingSteps.IsEmpty())
+			TestEqual(TEXT("Transcript is normalized"), Combat->PendingSteps[0]->Text, FString(TEXT("艾莉，跟我来")));
+		return true;
+	}
 
 	if (Parameters == TEXT("AliceDisplayName"))
 	{

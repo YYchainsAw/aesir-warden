@@ -297,6 +297,14 @@ void UAesirSettingsMenuWidget::BuildDefaultSettingsTree(UWidgetTree* Tree)
 	RowLabel(PagePanels[2], TEXT("Txt_MasterVolumeLabel"), LOCTEXT("Volume", "总音量"), 30.0f);
 	Place(PagePanels[2], Slider(TEXT("Sld_MasterVolume")), FVector2D(330.0f, 30.0f), FVector2D(310.0f, 54.0f));
 	Place(PagePanels[2], Text(TEXT("Txt_VolumeValue"), LOCTEXT("VolumePreview", "100%"), 30, ETextJustify::Right), FVector2D(650.0f, 36.0f), FVector2D(94.0f, 46.0f));
+	RowLabel(PagePanels[2], TEXT("Txt_AliceVolumeLabel"), LOCTEXT("AliceVolume", "艾莉语音音量"), 112.f);
+	Place(PagePanels[2], Slider(TEXT("Sld_AliceVolume")), FVector2D(330.f, 112.f), FVector2D(310.f, 54.f));
+	Place(PagePanels[2], Text(TEXT("Txt_AliceVolumeValue"), FText::GetEmpty(), 30, ETextJustify::Right), FVector2D(650.f, 118.f), FVector2D(94.f, 46.f));
+	RowLabel(PagePanels[2], TEXT("Txt_AliceSpeechLabel"), LOCTEXT("AliceSpeech", "艾莉语音回复"), 194.f);
+	Place(PagePanels[2], Check(TEXT("Chk_AliceSpeech")), FVector2D(350.f, 206.f), FVector2D(36.f, 36.f));
+	RowLabel(PagePanels[2], TEXT("Txt_VoiceInputLabel"), LOCTEXT("VoiceInput", "按键说话"), 276.f);
+	Place(PagePanels[2], Check(TEXT("Chk_VoiceInput")), FVector2D(350.f, 288.f), FVector2D(36.f, 36.f));
+	Place(PagePanels[2], Text(TEXT("Txt_VoiceKeys"), LOCTEXT("VoiceKeys", "对话按住 V   ·   战斗按住 B"), 20), FVector2D(402.f, 284.f), FVector2D(360.f, 46.f));
 	RowLabel(PagePanels[3], TEXT("Txt_MouseSensitivityLabel"), LOCTEXT("Sensitivity", "鼠标灵敏度"), 30.0f);
 	Place(PagePanels[3], Slider(TEXT("Sld_MouseSensitivity")), FVector2D(330.0f, 30.0f), FVector2D(310.0f, 54.0f));
 	Place(PagePanels[3], Text(TEXT("Txt_SensitivityValue"), LOCTEXT("SensitivityPreview", "1.00"), 30, ETextJustify::Right), FVector2D(650.0f, 36.0f), FVector2D(94.0f, 46.0f));

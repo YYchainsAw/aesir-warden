@@ -54,6 +54,7 @@ public class AesirWarden : ModuleRules
 		{
 			PublicSystemLibraries.Add("bcrypt.lib");
 			PublicSystemLibraries.Add("crypt32.lib");
+			PublicSystemLibraries.AddRange(new[] { "sapi.lib", "ole32.lib", "winmm.lib" });
 
 			string BossPolicyRoot = Path.GetFullPath(Path.Combine(
 				ModuleDirectory, "..", "..", "ThirdParty", "BossPolicy"));
