@@ -598,6 +598,7 @@ void AAesirPlayerCharacter::HandleGASHealthChanged(
 void AAesirPlayerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+	PreloadAirAnimations();
 	if (USpringArmComponent* Boom = GetCameraBoom())
 	{
 		BaseCameraArmLength = Boom->TargetArmLength;
@@ -706,6 +707,7 @@ void AAesirPlayerCharacter::BeginPlay()
 void AAesirPlayerCharacter::EndPlay(
 	const EEndPlayReason::Type EndPlayReason)
 {
+	AirClips.Reset();
 	CancelBladeWindup();
 	if (UWorld* World = GetWorld())
 	{

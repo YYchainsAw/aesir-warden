@@ -27,13 +27,13 @@
 #define LOCTEXT_NAMESPACE "AesirLoading"
 namespace
 {
-TAutoConsoleVariable<int32> CVarKeepRetryAssets(
+TAutoConsoleVariable<int32> CVarKeepReloadAssets(
 	TEXT("Aesir.Retry.KeepCombatAssets"), 1,
-	TEXT("Keep resident combat assets across same-map retry GC. 0 restores mesh-only travel."));
+	TEXT("Keep resident combat assets across same-map reload GC. 0 restores mesh-only travel."));
 
 // Use the class hash rather than traversing actor references. In particular, dynamic
 // montages and component templates may point back to the retiring world.
-int32 KeepRetryAssetsOfClass(UClass* Class, TArray<TObjectPtr<UObject>>& Assets)
+int32 KeepReloadAssetsOfClass(UClass* Class, TArray<TObjectPtr<UObject>>& Assets)
 {
 	const int32 Before = Assets.Num();
 	ForEachObjectOfClass(Class, [&Assets](UObject* Asset)
@@ -159,7 +159,9 @@ TSharedRef<SWidget> UAesirLoadingScreenSubsystem::BuildScreen()
 void UAesirLoadingScreenSubsystem::BeginReload(bool bRetry)
 {
 	if (!FSlateApplication::IsInitialized() || IsRunningDedicatedServer()) return;
-	if (bRetry && RetryRequestedAt == 0.) RetryRequestedAt = FPlatformTime::Seconds();
+	// The overlay may already be up when travel is requested.
+	bRetryRequested |= bRetry;
+	if (ReloadRequestedAt == 0.) ReloadRequestedAt = FPlatformTime::Seconds();
 	if (bLoading) return;
 	bLoading = true;
 	++TipIndex;
@@ -195,20 +197,22 @@ void UAesirLoadingScreenSubsystem::BeforeMap(const FWorldContext& Context, const
 			});
 		}
 		UE_LOG(LogAesirWarden, Verbose, TEXT("LOADING_SCREEN retained meshes=%d"), ReloadMeshes.Num());
-		if (RetryRequestedAt > 0. && Context.WorldType == EWorldType::Game)
+		// A menu return and a restart rebuild the same world and its character assets.
+		if (ReloadRequestedAt > 0. && Context.WorldType == EWorldType::Game)
 		{
 			// Retain no actors, generated classes, live effects or running animation state.
 			// Under memory pressure let GC reclaim the additional assets as usual.
 			const auto Pressure = FPlatformMemory::GetStats().GetMemoryPressureStatus();
 			using EPressure = FGenericPlatformMemoryStats::EMemoryPressureStatus;
-			const bool bKeep = CVarKeepRetryAssets.GetValueOnGameThread() != 0 &&
+			const bool bKeep = CVarKeepReloadAssets.GetValueOnGameThread() != 0 &&
 				Pressure != EPressure::Warning && Pressure != EPressure::Critical;
-			const int32 Characters = bKeep ? KeepRetryAssetsOfClass(USkeletalMesh::StaticClass(), RetryAssets) : 0;
-			const int32 Animations = bKeep ? KeepRetryAssetsOfClass(UAnimationAsset::StaticClass(), RetryAssets) : 0;
-			const int32 Effects = bKeep ? KeepRetryAssetsOfClass(UNiagaraSystem::StaticClass(), RetryAssets) : 0;
-			const int32 Sounds = bKeep ? KeepRetryAssetsOfClass(USoundWave::StaticClass(), RetryAssets) : 0;
+			const int32 Characters = bKeep ? KeepReloadAssetsOfClass(USkeletalMesh::StaticClass(), ReloadAssets) : 0;
+			const int32 Animations = bKeep ? KeepReloadAssetsOfClass(UAnimationAsset::StaticClass(), ReloadAssets) : 0;
+			const int32 Effects = bKeep ? KeepReloadAssetsOfClass(UNiagaraSystem::StaticClass(), ReloadAssets) : 0;
+			const int32 Sounds = bKeep ? KeepReloadAssetsOfClass(USoundWave::StaticClass(), ReloadAssets) : 0;
 			UE_LOG(LogAesirWarden, Display,
-				TEXT("RETRY_CACHE enabled=%d static=%d skeletal=%d anim=%d niagara=%d audio=%d collect_ms=%.2f"),
+				TEXT("%s_CACHE enabled=%d static=%d skeletal=%d anim=%d niagara=%d audio=%d collect_ms=%.2f"),
+				bRetryRequested ? TEXT("RETRY") : TEXT("RELOAD"),
 				bKeep, ReloadMeshes.Num(), Characters, Animations, Effects, Sounds,
 				(FPlatformTime::Seconds() - ReloadBeganAt) * 1000.);
 		}
@@ -236,12 +240,13 @@ void UAesirLoadingScreenSubsystem::BeforeMap(const FWorldContext& Context, const
 void UAesirLoadingScreenSubsystem::AfterMap(UWorld* Loaded)
 {
 	if (!bLoading || (Loaded && Loaded->GetGameInstance() != GetGameInstance())) return;
-	if (RetryRequestedAt > 0. && ReloadBeganAt > 0.)
+	if (ReloadRequestedAt > 0. && ReloadBeganAt > 0.)
 	{
 		const double Now = FPlatformTime::Seconds();
 		UE_LOG(LogAesirWarden, Display,
-			TEXT("RETRY_LOAD success=%d assets=%d travel_ms=%.2f total_ms=%.2f"),
-			Loaded != nullptr, RetryAssets.Num(), (Now - ReloadBeganAt) * 1000., (Now - RetryRequestedAt) * 1000.);
+			TEXT("%s_LOAD success=%d assets=%d travel_ms=%.2f total_ms=%.2f"),
+			bRetryRequested ? TEXT("RETRY") : TEXT("RELOAD"),
+			Loaded != nullptr, ReloadAssets.Num(), (Now - ReloadBeganAt) * 1000., (Now - ReloadRequestedAt) * 1000.);
 	}
 	UE_LOG(LogAesirWarden, Display, TEXT("LOADING_SCREEN end world=%s"), *GetNameSafe(Loaded));
 	ClearOverlay();
@@ -251,8 +256,9 @@ void UAesirLoadingScreenSubsystem::ClearOverlay()
 {
 	if (Viewport.IsValid() && Overlay) Viewport->RemoveViewportWidgetContent(Overlay.ToSharedRef());
 	ReloadMeshes.Empty();
-	RetryAssets.Empty();
-	RetryRequestedAt = ReloadBeganAt = 0.;
+	ReloadAssets.Empty();
+	bRetryRequested = false;
+	ReloadRequestedAt = ReloadBeganAt = 0.;
 	Viewport.Reset();
 	Overlay.Reset();
 	bLoading = false;

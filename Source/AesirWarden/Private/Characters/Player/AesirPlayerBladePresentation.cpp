@@ -14,7 +14,8 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
-#include "Misc/PackageName.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
@@ -22,6 +23,12 @@
 
 namespace
 {
+	FSoftObjectPath AirClipPath(const FString& Clip)
+	{
+		const FString Name = TEXT("AS_SSH_Jump_In-") + Clip;
+		return FSoftObjectPath(TEXT("/Game/Aesir/Animations/Player/Locomotion/Airborne/") + Name + TEXT(".") + Name);
+	}
+
 	const FName JumpStartPhase(TEXT("Start"));
 	const FName JumpLoopPhase(TEXT("Loop"));
 	const FName JumpLandPhase(TEXT("Land"));
@@ -40,6 +47,21 @@ namespace
 		if (Velocity.X < -FMath::Abs(Velocity.Y) * .41f) return Velocity.Y > 0 ? TEXT("Move_BR") : TEXT("Move_BL");
 		return Velocity.Y > 0 ? TEXT("Move_R") : TEXT("Move_L");
 	}
+}
+
+void AAesirPlayerCharacter::PreloadAirAnimations()
+{
+	if (GetNetMode() == NM_DedicatedServer || AirClips) return;
+
+	// Any step down can enter the falling loop, even without a jump input.
+	TArray<FSoftObjectPath> Paths;
+	for (const TCHAR* Direction : {TEXT("Move_F"), TEXT("Move_B"), TEXT("Move_BL"), TEXT("Move_BR"),
+		TEXT("Move_L"), TEXT("Move_R"), TEXT("Place")})
+	{
+		for (FName Phase : {JumpStartPhase, JumpLoopPhase, JumpLandPhase})
+			Paths.Add(AirClipPath(FString(Direction) + TEXT("_") + Phase.ToString()));
+	}
+	AirClips = UAssetManager::GetStreamableManager().RequestAsyncLoad(MoveTemp(Paths));
 }
 
 void AAesirPlayerCharacter::PlayAirPhase(FName Phase)
@@ -61,11 +83,12 @@ void AAesirPlayerCharacter::PlayAirPhase(FName Phase)
 	const FName Key(*Clip);
 	if (!AirAnimations.Contains(Key))
 	{
-		const FString Package = TEXT("/Game/Aesir/Animations/Player/Locomotion/Airborne/AS_SSH_Jump_In-") + Clip;
-		UAnimSequence* Seq = FPackageName::DoesPackageExist(Package) ?
-			LoadObject<UAnimSequence>(nullptr, *(Package + TEXT(".") + FPackageName::GetShortName(Package))) : nullptr;
+		// Never force the async loader to drain on the movement frame.
+		// If streaming is unfinished, preserve locomotion and retry on the next phase.
+		UAnimSequence* Seq = Cast<UAnimSequence>(AirClipPath(Clip).ResolveObject());
+		if (!Seq || Seq->HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad)) return;
 		UAnimMontage* Move = nullptr;
-		if (Seq && Seq->GetSkeleton() == Opener->GetSkeleton())
+		if (Seq->GetSkeleton() == Opener->GetSkeleton())
 		{
 			Move = UAnimMontage::CreateSlotAnimationAsDynamicMontage(Seq, Opener->SlotAnimTracks[0].SlotName,
 				Phase == JumpLandPhase ? .055f : .085f, .13f, 1.f, Phase == JumpLoopPhase ? 32 : 1);

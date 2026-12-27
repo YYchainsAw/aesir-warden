@@ -36,9 +36,10 @@ private:
 
 	// Bridge the GC in OpenLevel only. The replacement world acquires its own references.
 	UPROPERTY(Transient)
-	TArray<TObjectPtr<UObject>> RetryAssets;
+	TArray<TObjectPtr<UObject>> ReloadAssets;
 
-	double RetryRequestedAt = 0.;
+	double ReloadRequestedAt = 0.;
+	bool bRetryRequested = false;
 	double ReloadBeganAt = 0.;
 
 	TWeakObjectPtr<UGameViewportClient> Viewport;
