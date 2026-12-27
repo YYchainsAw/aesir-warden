@@ -51,7 +51,9 @@ UE 负责感知、动作合法性、动画和伤害结算。BT 与 RL 共享 Bos
 
 艾莉在战斗中能远程射击、协攻和支援。对话服务处理玩家文本并返回回复、可选表情和手势建议。UE 校验并执行动作。可分别试试“跟我挥挥手吧”“你会什么技能？”和“原地等待”，观察她对寒暄、技能询问和队伍指令的不同反应。
 
-默认服务地址和角色配置见 [DefaultGame.ini](Config/DefaultGame.ini) 的 `[Aesir.Companion]`。若提示尚未关联存档，在对话框输入 `/绑定 <服务已授权的存档 UUID>`。本地连接资料位于 `%LOCALAPPDATA%\AesirWarden\Companion\Connection.json`。使用 Bearer 身份时通过 `AESIR_NPC_BEARER_TOKEN` 注入凭据，勿将密钥写入仓库或发行包。
+从 v1.0.1 起，Windows 正式包在没有手动连接配置时会自动为当前 Windows 用户注册艾莉服务并绑定独立的云端存档。联网后靠近艾莉按 E 即可对话。连接失败时游戏会在后台重试，本地玩法和 RL 首领仍可使用。首次启动生成的凭据由 Windows 加密后保存在 `%LOCALAPPDATA%\AesirWarden\Saved\Companion\Guest-v1.bin`，同一用户再次启动时会复用。删除此文件或换电脑会建立新的访客身份，分发时只需分享原始压缩包。
+
+已有手动配置优先。默认服务地址和角色配置见 [DefaultGame.ini](Config/DefaultGame.ini) 的 `[Aesir.Companion]`。若提示尚未关联存档，在对话框输入 `/绑定 <服务已授权的存档 UUID>`。本地连接资料位于 `%LOCALAPPDATA%\AesirWarden\Companion\Connection.json`。使用 Bearer 身份时通过 `AESIR_NPC_BEARER_TOKEN` 注入凭据，勿将密钥写入仓库或发行包。
 
 本机联调时，先按[服务端 README](https://github.com/YYchainsAw/aesir-ai-service#readme)启动开发实例，再在发行包目录运行以下命令。示例 ID 只对应本地开发配置，关闭当前 PowerShell 窗口即可结束本次环境覆盖。
 

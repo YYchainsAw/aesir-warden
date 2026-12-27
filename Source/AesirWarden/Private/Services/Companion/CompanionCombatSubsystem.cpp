@@ -2,6 +2,8 @@
 #include "Services/Companion/CompanionRecoverySubsystem.h"
 
 #include "AesirWarden.h"
+#include "Engine/GameInstance.h"
+#include "Services/Companion/CompanionChatSubsystem.h"
 #include "Abilities/AesirAttributeSet.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
@@ -219,7 +221,7 @@ bool UCompanionCombatSubsystem::BeginCombatEncounter(const CompanionScoped::FBin
 	Binding = ExistingBinding;
 	ServiceBaseUrl = BaseUrl;
 	ServiceBaseUrl.RemoveFromEnd(TEXT("/"));
-	BearerToken = FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN"));
+	BearerToken = UCompanionChatSubsystem::ResolveCredential(GetGameInstance(), ServiceBaseUrl, Binding.SaveId);
 	CompanionActor = Companion;
 	HostileActor = PrimaryHostile;
 	CombatComponent = Executor;
@@ -277,7 +279,7 @@ bool UCompanionCombatSubsystem::ReadResponse(FHttpResponsePtr Response, bool bSu
 
 bool UCompanionCombatSubsystem::CheckCredential()
 {
-	if (BearerToken.Equals(FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_BEARER_TOKEN")), ESearchCase::CaseSensitive)) return true;
+	if (BearerToken.Equals(UCompanionChatSubsystem::ResolveCredential(GetGameInstance(), ServiceBaseUrl, Binding.SaveId), ESearchCase::CaseSensitive)) return true;
 	AbortCombatEncounter(TEXT("CREDENTIAL_CHANGED"));
 	ReportFailure(TEXT("队友战斗凭据已变化，当前遭遇已停止。"));
 	return false;
