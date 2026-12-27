@@ -251,6 +251,9 @@ bool FExerciseSettings::Update()
 		Edited.MasterVolume = Baseline.MasterVolume > 0.5f ? 0.3f : 0.8f;
 		Edited.MouseSensitivity = Baseline.MouseSensitivity > 1.5f ? 0.75f : 2.25f;
 		Edited.bInvertMouseY = !Baseline.bInvertMouseY;
+		Edited.bAliceSpeech = !Baseline.bAliceSpeech;
+		Edited.bVoiceInput = !Baseline.bVoiceInput;
+		Edited.AliceVolume = Baseline.AliceVolume > .5f ? .25f : .75f;
 		Test->TestFalse(TEXT("A new settings session has no unapplied edits"), Menu->HasPendingChanges());
 		if (Mode == TEXT("ControlEvents"))
 		{
@@ -298,6 +301,19 @@ bool FExerciseSettings::Update()
 			Test->TestEqual(TEXT("A changed individual quality marks the preset custom"), Menu->GetPendingSettings().OverallQuality, -1);
 			Test->TestEqual(TEXT("The overall selector visibly changes to Custom"), Overall->GetSelectedOption(), FString(TEXT("自定义")));
 
+			auto* Mic = Cast<UCheckBox>(Menu->GetWidgetFromName(TEXT("Chk_VoiceInput")));
+			auto* Speech = Cast<UCheckBox>(Menu->GetWidgetFromName(TEXT("Chk_AliceSpeech")));
+			auto* Gain = Cast<USlider>(Menu->GetWidgetFromName(TEXT("Sld_AliceVolume")));
+			if (!Test->TestNotNull(TEXT("Microphone toggle"), Mic) ||
+				!Test->TestNotNull(TEXT("Reply toggle"), Speech) ||
+				!Test->TestNotNull(TEXT("Speech gain"), Gain)) return true;
+			Mic->OnCheckStateChanged.Broadcast(Edited.bVoiceInput);
+			Speech->OnCheckStateChanged.Broadcast(Edited.bAliceSpeech);
+			Gain->OnValueChanged.Broadcast(Edited.AliceVolume);
+			Test->TestTrue(TEXT("Voice controls stage independent preferences"),
+				Menu->GetPendingSettings().bVoiceInput == Edited.bVoiceInput &&
+				Menu->GetPendingSettings().bAliceSpeech == Edited.bAliceSpeech &&
+				FMath::IsNearlyEqual(Menu->GetPendingSettings().AliceVolume, Edited.AliceVolume));
 			Volume->OnValueChanged.Broadcast(Edited.MasterVolume);
 			Sensitivity->OnValueChanged.Broadcast(Edited.MouseSensitivity);
 			Test->TestTrue(TEXT("Real volume slider input stages its value"), FMath::IsNearlyEqual(Menu->GetPendingSettings().MasterVolume, Edited.MasterVolume));
@@ -364,9 +380,16 @@ bool FExerciseSettings::Update()
 			Test->TestTrue(TEXT("Apply updates mouse sensitivity"), FMath::IsNearlyEqual(Settings->GetMouseSensitivity(), Edited.MouseSensitivity));
 			Test->TestEqual(TEXT("Apply updates inverted look"), Settings->GetInvertMouseY(), Edited.bInvertMouseY);
 			Settings->SetMasterVolume(Baseline.MasterVolume);
+			Settings->SetAliceVolume(Baseline.AliceVolume);
+			Settings->SetAliceSpeechEnabled(Baseline.bAliceSpeech);
+			Settings->SetVoiceInputEnabled(Baseline.bVoiceInput);
 			Settings->SetMouseSensitivity(Baseline.MouseSensitivity);
 			Settings->SetInvertMouseY(Baseline.bInvertMouseY);
 			Settings->LoadSettings(true);
+			Test->TestTrue(TEXT("Voice preferences survive reload"),
+				Settings->IsVoiceInputEnabled() == Edited.bVoiceInput &&
+				Settings->IsAliceSpeechEnabled() == Edited.bAliceSpeech &&
+				FMath::IsNearlyEqual(Settings->GetAliceVolume(), Edited.AliceVolume));
 			Test->TestTrue(TEXT("Loading the saved settings restores committed master volume"), FMath::IsNearlyEqual(Settings->GetMasterVolume(), Edited.MasterVolume));
 			Test->TestTrue(TEXT("Loading the saved settings restores committed sensitivity"), FMath::IsNearlyEqual(Settings->GetMouseSensitivity(), Edited.MouseSensitivity));
 			Menu->BeginSettingsSession();

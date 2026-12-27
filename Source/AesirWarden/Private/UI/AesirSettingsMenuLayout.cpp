@@ -60,7 +60,7 @@ bool UAesirSettingsMenuWidget::EnsureSettingsBackdrop(UWidgetTree* Tree)
 
 void UAesirSettingsMenuWidget::BuildDefaultSettingsTree(UWidgetTree* Tree)
 {
-	if (!IsValid(Tree) || Tree->RootWidget) return;
+	if (!IsValid(Tree) || (Tree->RootWidget && Tree->FindWidget(TEXT("Sld_AliceVolume")))) return;
 
 	const FLinearColor Ivory(0.96f, 0.91f, 0.79f);
 	const FLinearColor Gold(0.73f, 0.55f, 0.28f);
@@ -236,6 +236,30 @@ void UAesirSettingsMenuWidget::BuildDefaultSettingsTree(UWidgetTree* Tree)
 		return Control;
 	};
 
+	auto RowLabel = [Place, Text](UCanvasPanel* Page, const TCHAR* Name, FText Value, float Y)
+	{
+		Place(Page, Text(FName(Name), Value, 30), FVector2D(0.0f, Y + 6.0f), FVector2D(316.0f, 46.0f));
+	};
+	auto AddVoiceControls = [&](UCanvasPanel* AudioPage)
+	{
+		if (!AudioPage || Tree->FindWidget(TEXT("Sld_AliceVolume"))) return;
+		RowLabel(AudioPage, TEXT("Txt_AliceVolumeLabel"), LOCTEXT("AliceVolume", "艾莉语音音量"), 112.f);
+		Place(AudioPage, Slider(TEXT("Sld_AliceVolume")), FVector2D(330.f, 112.f), FVector2D(310.f, 54.f));
+		Place(AudioPage, Text(TEXT("Txt_AliceVolumeValue"), FText::GetEmpty(), 30, ETextJustify::Right), FVector2D(650.f, 118.f), FVector2D(94.f, 46.f));
+		RowLabel(AudioPage, TEXT("Txt_AliceSpeechLabel"), LOCTEXT("AliceSpeech", "艾莉语音回复"), 194.f);
+		Place(AudioPage, Check(TEXT("Chk_AliceSpeech")), FVector2D(350.f, 206.f), FVector2D(36.f, 36.f));
+		RowLabel(AudioPage, TEXT("Txt_VoiceInputLabel"), LOCTEXT("VoiceInput", "按键说话"), 276.f);
+		Place(AudioPage, Check(TEXT("Chk_VoiceInput")), FVector2D(350.f, 288.f), FVector2D(36.f, 36.f));
+		Place(AudioPage, Text(TEXT("Txt_VoiceKeys"), LOCTEXT("VoiceKeys", "对话按住 V   ·   战斗按住 B"), 20), FVector2D(402.f, 284.f), FVector2D(360.f, 46.f));
+	};
+	// Authored settings blueprints already have a root. Extend their audio page in place.
+	if (Tree->RootWidget)
+	{
+		if (UWidget* Master = Tree->FindWidget(TEXT("Sld_MasterVolume")))
+			AddVoiceControls(Cast<UCanvasPanel>(Master->GetParent()));
+		return;
+	}
+
 	UCanvasPanel* Root = Tree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("SettingsRoot"));
 	Root->bIsVariable = false;
 	Tree->RootWidget = Root;
@@ -269,10 +293,6 @@ void UAesirSettingsMenuWidget::BuildDefaultSettingsTree(UWidgetTree* Tree)
 		PagePanels[Index]->bIsVariable = false;
 		Pages->AddChild(PagePanels[Index]);
 	}
-	auto RowLabel = [Place, Text](UCanvasPanel* Page, const TCHAR* Name, FText Value, float Y)
-	{
-		Place(Page, Text(FName(Name), Value, 30), FVector2D(0.0f, Y + 6.0f), FVector2D(316.0f, 46.0f));
-	};
 	auto ComboRow = [Place, RowLabel, Combo](UCanvasPanel* Page, const TCHAR* LabelName, FText Value, const TCHAR* Name, float Y)
 	{
 		RowLabel(Page, LabelName, Value, Y);
@@ -297,14 +317,7 @@ void UAesirSettingsMenuWidget::BuildDefaultSettingsTree(UWidgetTree* Tree)
 	RowLabel(PagePanels[2], TEXT("Txt_MasterVolumeLabel"), LOCTEXT("Volume", "总音量"), 30.0f);
 	Place(PagePanels[2], Slider(TEXT("Sld_MasterVolume")), FVector2D(330.0f, 30.0f), FVector2D(310.0f, 54.0f));
 	Place(PagePanels[2], Text(TEXT("Txt_VolumeValue"), LOCTEXT("VolumePreview", "100%"), 30, ETextJustify::Right), FVector2D(650.0f, 36.0f), FVector2D(94.0f, 46.0f));
-	RowLabel(PagePanels[2], TEXT("Txt_AliceVolumeLabel"), LOCTEXT("AliceVolume", "艾莉语音音量"), 112.f);
-	Place(PagePanels[2], Slider(TEXT("Sld_AliceVolume")), FVector2D(330.f, 112.f), FVector2D(310.f, 54.f));
-	Place(PagePanels[2], Text(TEXT("Txt_AliceVolumeValue"), FText::GetEmpty(), 30, ETextJustify::Right), FVector2D(650.f, 118.f), FVector2D(94.f, 46.f));
-	RowLabel(PagePanels[2], TEXT("Txt_AliceSpeechLabel"), LOCTEXT("AliceSpeech", "艾莉语音回复"), 194.f);
-	Place(PagePanels[2], Check(TEXT("Chk_AliceSpeech")), FVector2D(350.f, 206.f), FVector2D(36.f, 36.f));
-	RowLabel(PagePanels[2], TEXT("Txt_VoiceInputLabel"), LOCTEXT("VoiceInput", "按键说话"), 276.f);
-	Place(PagePanels[2], Check(TEXT("Chk_VoiceInput")), FVector2D(350.f, 288.f), FVector2D(36.f, 36.f));
-	Place(PagePanels[2], Text(TEXT("Txt_VoiceKeys"), LOCTEXT("VoiceKeys", "对话按住 V   ·   战斗按住 B"), 20), FVector2D(402.f, 284.f), FVector2D(360.f, 46.f));
+	AddVoiceControls(PagePanels[2]);
 	RowLabel(PagePanels[3], TEXT("Txt_MouseSensitivityLabel"), LOCTEXT("Sensitivity", "鼠标灵敏度"), 30.0f);
 	Place(PagePanels[3], Slider(TEXT("Sld_MouseSensitivity")), FVector2D(330.0f, 30.0f), FVector2D(310.0f, 54.0f));
 	Place(PagePanels[3], Text(TEXT("Txt_SensitivityValue"), LOCTEXT("SensitivityPreview", "1.00"), 30, ETextJustify::Right), FVector2D(650.0f, 36.0f), FVector2D(94.0f, 46.0f));
