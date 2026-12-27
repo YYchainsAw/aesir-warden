@@ -3,14 +3,12 @@
 
 #include "Async/Async.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
-#include "Components/AudioComponent.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Services/Companion/CompanionChatSubsystem.h"
 #include "Services/Companion/CompanionCombatSubsystem.h"
 #include "Settings/AesirGameUserSettings.h"
-#include "Sound/SoundWaveProcedural.h"
 #include "UI/AesirCompanionChatWidget.h"
 
 #if PLATFORM_WINDOWS
@@ -37,13 +35,17 @@ static bool InputEnabled()
 	return !Settings || Settings->IsVoiceInputEnabled();
 }
 
-static float Gain()
-{
-	const auto* Settings = UAesirGameUserSettings::Get();
-	return !Settings ? 1.f : Settings->IsAliceSpeechEnabled() ? Settings->GetAliceVolume() : 0.f;
-}
+constexpr double BurstTapSeconds = .22;
 
 #if PLATFORM_WINDOWS
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+static bool IsSmokeTest()
+{
+	return FApp::IsUnattended() && FParse::Param(FCommandLine::Get(), TEXT("AliceVoiceSmoke")) &&
+		!FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_SAVE_ID")).IsEmpty();
+}
+#endif
+
 static std::vector<std::wstring> Commands()
 {
 	std::vector<std::wstring> Words;
@@ -70,6 +72,7 @@ void UAliceVoiceSubsystem::Deinitialize()
 {
 	bActive = false;
 	Cancel();
+	StopWatchingRequest();
 	if (FSlateApplication::IsInitialized())
 		FSlateApplication::Get().OnApplicationActivationStateChanged().RemoveAll(this);
 	Super::Deinitialize();
@@ -91,67 +94,115 @@ bool UAliceVoiceSubsystem::IsCurrent() const
 	if (!bActive || !World || World->bIsTearingDown || UGameplayStatics::IsGamePaused(World)) return false;
 	const auto* PC = Cast<AAesirCombatPrototypePlayerController>(World->GetFirstPlayerController());
 	if (!PC || !PC->IsLocalController() || !PC->GetPawn()) return false;
-	if (!bBattleMode) return PC->IsCompanionChatOpen() && Panel.IsValid() && Panel->IsVisible();
+	if (Mode == EInput::ChatPanel) return PC->IsCompanionChatOpen() && Panel.IsValid() && Panel->IsVisible();
+	if (PC->IsCompanionChatOpen() || PC->IsMoveInputIgnored()) return false;
+	if (Mode == EInput::Gameplay) return true;
 	auto* Battle = World->GetGameInstance()->GetSubsystem<UCompanionCombatSubsystem>();
-	return !PC->IsCompanionChatOpen() && Battle && Battle->CanShowPoiseBurst();
+	return Battle && Battle->CanShowPoiseBurst();
 }
 
 void UAliceVoiceSubsystem::Tick(float Delta)
 {
-	if (!Capture && !bBusy && !Playing.IsValid()) return;
-	if (!IsCurrent() || ((Capture || bBusy) && !AliceVoice::InputEnabled())) { Cancel(); return; }
+	if (BurstPressedAt >= 0. && FPlatformTime::Seconds() - BurstPressedAt >= AliceVoice::BurstTapSeconds)
+	{
+		BurstPressedAt = -1.;
+		StartCapture(EInput::Gameplay, nullptr);
+	}
+	if (auto* Chat = PendingChat.Get(); Chat && !Chat->HasPendingMessage()) StopWatchingRequest();
+	if (!Capture && !bBusy) return;
+	if (!IsCurrent() || !AliceVoice::InputEnabled()) { Cancel(); return; }
 	if (Capture && FPlatformTime::Seconds() - Started >= 12.)
 	{
 		Cancel();
 		Notice(TEXT("录音已超时，请重试"));
 	}
-	if (Playing.IsValid() && (GetWorld()->GetTimeSeconds() >= StopAt || AliceVoice::Gain() <= 0.f)) StopPlayback();
 }
 
 void UAliceVoiceSubsystem::Notice(const FString& Text)
 {
 	Message = Text;
 	Until = FPlatformTime::Seconds() + 3.;
-	if (bBattleMode)
+	if (Mode != EInput::ChatPanel)
 		if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
 			Feedback->OnAliceSpeech.Broadcast(FText::FromString(Text), Capture ? 12.f : 2.6f);
 }
 
 FString UAliceVoiceSubsystem::DialogueStatus() const
 {
-	if (bBattleMode) return {};
+	if (Mode != EInput::ChatPanel) return {};
 	if (Capture) return TEXT("正在听  ·  松开 V 发送");
 	if (bBusy) return TEXT("正在识别…");
 	return FPlatformTime::Seconds() < Until ? Message : FString();
 }
 
-void UAliceVoiceSubsystem::Begin(UAesirCompanionChatWidget* Dialogue)
+void UAliceVoiceSubsystem::Begin(EInput Input, UAesirCompanionChatWidget* Dialogue)
 {
-	if (!bActive || Capture || bBusy) return;
-	if (FSlateApplication::IsInitialized() && !FSlateApplication::Get().IsActive()) return;
-	bBattleMode = !Dialogue;
+	if (!bActive) return;
+	if (Input == EInput::Gameplay)
+	{
+		const auto* PC = Cast<AAesirCombatPrototypePlayerController>(GetWorld()->GetFirstPlayerController());
+		auto* Combat = GetWorld()->GetGameInstance()->GetSubsystem<UCompanionCombatSubsystem>();
+		if (PC && PC->GetCompanionPoiseBurstKey() == EKeys::V && Combat && Combat->CanShowPoiseBurst())
+		{
+			// Delay microphone access until a shared V press becomes a hold.
+			if (!AliceVoice::InputEnabled()) Combat->TogglePoiseBurst();
+			else BurstPressedAt = FPlatformTime::Seconds();
+			return;
+		}
+	}
+	StartCapture(Input, Dialogue);
+}
+
+void UAliceVoiceSubsystem::StartCapture(EInput Input, UAesirCompanionChatWidget* Dialogue)
+{
+	if (Capture || bBusy) return;
+	Mode = Input;
 	Panel = Dialogue;
 	if (!IsCurrent()) return;
 	if (!AliceVoice::InputEnabled()) { Notice(TEXT("按键说话已关闭")); return; }
 	auto* Chat = GetWorld()->GetGameInstance()->GetSubsystem<UCompanionChatSubsystem>();
 	if (!Chat || Chat->GetSelectedCompanionId() != TEXT("companion.alice")) return;
-	if (!bBattleMode && Chat->HasPendingMessage()) { Notice(TEXT("请等上一条回复")); return; }
-	StopPlayback();
+	if (Mode != EInput::BattleOrder && Chat->HasPendingMessage())
+	{
+		Notice(Chat->HasUnconfirmedMessage() ? TEXT("打开对话框重试或取消上一条消息") : TEXT("请等上一条回复"));
+		return;
+	}
 #if PLATFORM_WINDOWS
 	auto NewCapture = MakeShared<FAliceCapture>();
-	if (!NewCapture->Device.Open()) { Notice(TEXT("请检查麦克风和权限")); return; }
+#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+	if (AliceVoice::IsSmokeTest())
+	{
+		NewCapture->Device.Samples = AliceWindows::Synthesize(L"艾莉，你今天怎么样");
+	}
+	else
+#endif
+	{
+		if (FSlateApplication::IsInitialized() && !FSlateApplication::Get().IsActive()) return;
+		if (!NewCapture->Device.Open()) { Notice(TEXT("请检查麦克风和权限")); return; }
+	}
 	++Turn;
 	Started = FPlatformTime::Seconds();
 	Capture = MoveTemp(NewCapture);
-	Notice(bBattleMode ? TEXT("正在听  ·  松开 B 指挥") : TEXT("正在听"));
+	Notice(Mode == EInput::BattleOrder ? TEXT("正在听  ·  松开 B 指挥") : TEXT("正在听  ·  松开 V 发送"));
 #else
 	Notice(TEXT("请使用文字对话"));
 #endif
 }
 
-void UAliceVoiceSubsystem::Release()
+void UAliceVoiceSubsystem::Release(EInput Input)
 {
-	if (!Capture) return;
+	if (Input == EInput::Gameplay && BurstPressedAt >= 0.)
+	{
+		const double Held = FPlatformTime::Seconds() - BurstPressedAt;
+		BurstPressedAt = -1.;
+		if (Held < AliceVoice::BurstTapSeconds)
+		{
+			if (auto* Combat = GetWorld()->GetGameInstance()->GetSubsystem<UCompanionCombatSubsystem>())
+				Combat->TogglePoiseBurst();
+		}
+		return;
+	}
+	if (!Capture || Input != Mode) return;
 	if (!IsCurrent() || !AliceVoice::InputEnabled()) { Cancel(); return; }
 #if PLATFORM_WINDOWS
 	Capture->Device.Close();
@@ -161,7 +212,7 @@ void UAliceVoiceSubsystem::Release()
 	bBusy = true;
 	Notice(TEXT("正在识别…"));
 	TWeakObjectPtr<UAliceVoiceSubsystem> Weak(this);
-	Async(EAsyncExecution::ThreadPool, [Weak, Audio = MoveTemp(Audio), Id = Turn, Battle = bBattleMode]() mutable
+	Async(EAsyncExecution::ThreadPool, [Weak, Audio = MoveTemp(Audio), Id = Turn, Battle = Mode == EInput::BattleOrder]() mutable
 	{
 		const auto Result = AliceWindows::Recognize(MoveTemp(Audio), Battle ? AliceVoice::Commands() : std::vector<std::wstring>{});
 		FString Error;
@@ -183,79 +234,67 @@ void UAliceVoiceSubsystem::Transcribed(const FString& Text, const FString& Error
 	Until = 0.;
 	if (!IsCurrent() || !AliceVoice::InputEnabled()) return;
 	if (!Error.IsEmpty()) { Notice(Error); return; }
-	if (bBattleMode)
+	if (Mode == EInput::BattleOrder)
 	{
 		auto* Combat = GetWorld()->GetGameInstance()->GetSubsystem<UCompanionCombatSubsystem>();
-		const FString Reply = Combat->IssueVoiceOrder(Text);
-		Notice(Reply);
-		Speak(Reply, true);
+		Notice(Combat->IssueVoiceOrder(Text));
 		return;
 	}
-	Panel->SubmitVoice(Text);
+	if (Mode == EInput::ChatPanel)
+	{
+		Panel->SubmitVoice(Text);
+		return;
+	}
+
+	const FString Line = NormalizeDialogue(Text);
+	if (Line.IsEmpty()) { Notice(TEXT("没听清，请再说一次")); return; }
+	auto* Chat = GetWorld()->GetGameInstance()->GetSubsystem<UCompanionChatSubsystem>();
+	if (!Chat || Chat->GetSelectedCompanionId() != TEXT("companion.alice")) return;
+	if (Chat->HasPendingMessage()) { Notice(TEXT("请等上一条回复")); return; }
+
+	// The HUD already receives replies. Listen for failures before dispatch, including synchronous rejection.
+	PendingChat = Chat;
+	Chat->OnRequestFailed.AddUniqueDynamic(this, &ThisClass::HandleVoiceFailure);
+	Notice(TEXT("等待艾莉回复…"));
+	if (!Chat->SendChatMessage(Line) && PendingChat.IsValid())
+		HandleVoiceFailure(TEXT("消息未发送，请稍后重试"));
 }
 
-void UAliceVoiceSubsystem::StopPlayback()
+FString UAliceVoiceSubsystem::NormalizeDialogue(const FString& Text)
 {
-	++Playback;
-	if (auto* Output = Playing.Get()) Output->Stop();
-	Playing.Reset();
+	FString Line = Text.TrimStartAndEnd();
+	if (Line.StartsWith(TEXT("/"))) return {};
+	if (Line.StartsWith(TEXT("艾里")) || Line.StartsWith(TEXT("艾丽"))) Line = TEXT("艾莉") + Line.Mid(2);
+	return Line;
+}
+
+void UAliceVoiceSubsystem::HandleVoiceFailure(const FString& Error)
+{
+	StopWatchingRequest();
+	if (auto* Feedback = GetWorld()->GetSubsystem<UAesirCombatFeedbackSubsystem>())
+		Feedback->OnAliceSpeech.Broadcast(FText::FromString(Error), 4.f);
+}
+
+void UAliceVoiceSubsystem::StopWatchingRequest()
+{
+	if (auto* Chat = PendingChat.Get())
+		Chat->OnRequestFailed.RemoveDynamic(this, &ThisClass::HandleVoiceFailure);
+	PendingChat.Reset();
 }
 
 void UAliceVoiceSubsystem::Cancel()
 {
 	++Turn;
-	StopPlayback();
-	if (bBattleMode && (Capture || bBusy) && bActive) Notice(TEXT("指挥已取消"));
+	BurstPressedAt = -1.;
+	// A session reset can precede OnRequestFailed in the same dispatch. Keep watching
+	// the submitted request until the chat queue drains or reports its error.
+	const bool bInterrupted = Capture || bBusy;
 	Capture.Reset();
 	bBusy = false;
+	if (bInterrupted && bActive && Mode != EInput::ChatPanel)
+		Notice(Mode == EInput::BattleOrder ? TEXT("指挥已取消") : TEXT("语音已取消"));
 	Until = 0.;
 	Panel.Reset();
-}
-
-void UAliceVoiceSubsystem::SpeakDialogue(UAesirCompanionChatWidget* Dialogue, const FString& Line)
-{
-	Panel = Dialogue;
-	Speak(Line, false);
-}
-
-void UAliceVoiceSubsystem::Speak(const FString& Line, bool bBattle)
-{
-#if PLATFORM_WINDOWS
-	if (!bActive || bBusy || Capture || Line.IsEmpty() || AliceVoice::Gain() <= 0.f) return;
-	bBattleMode = bBattle;
-	if (!IsCurrent()) return;
-	StopPlayback();
-	TWeakObjectPtr<UAliceVoiceSubsystem> Weak(this);
-	Async(EAsyncExecution::ThreadPool, [Weak, Id = Playback, Text = Line.Left(500)]()
-	{
-		auto PCM = AliceWindows::Synthesize(*Text);
-		TArray<int16> Samples;
-		if (!PCM.empty()) Samples.Append(PCM.data(), static_cast<int32>(PCM.size()));
-		AsyncTask(ENamedThreads::GameThread, [Weak, Id, Samples = MoveTemp(Samples)]() mutable
-		{
-			if (auto* Self = Weak.Get(); Self && Self->Playback == Id && Self->IsCurrent())
-				Self->Play(MoveTemp(Samples));
-		});
-	});
-#endif
-}
-
-void UAliceVoiceSubsystem::Play(TArray<int16>&& PCM)
-{
-	if (PCM.IsEmpty()) { Notice(TEXT("中文朗读不可用")); return; }
-	if (AliceVoice::Gain() <= 0.f) return;
-	auto* Wave = NewObject<USoundWaveProcedural>(this);
-	Wave->SetSampleRate(16000);
-	Wave->NumChannels = 1;
-	Wave->Duration = PCM.Num() / 16000.f;
-	Wave->bLooping = false;
-	Wave->QueueAudio(reinterpret_cast<const uint8*>(PCM.GetData()), PCM.Num() * sizeof(int16));
-	Playing = UGameplayStatics::SpawnSound2D(this, Wave, AliceVoice::Gain());
-#if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
-	if (FParse::Param(FCommandLine::Get(), TEXT("AliceVoiceSmoke")))
-		UE_LOG(LogTemp, Display, TEXT("ALICE_VOICE_OUTPUT pcm=%d playing=%d"), PCM.Num(), Playing.IsValid() && Playing->IsPlaying());
-#endif
-	StopAt = GetWorld()->GetTimeSeconds() + Wave->Duration + .2f;
 }
 
 #if PLATFORM_WINDOWS && WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
@@ -265,63 +304,58 @@ void UAliceVoiceSubsystem::Play(TArray<int16>&& PCM)
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Engine/GameInstance.h"
 
-// Explicit opt-in on the bridge test checkpoint. Exercise a real chat request without opening the microphone.
+#include "UI/AesirCombatHUDWidget.h"
+#include "Components/TextBlock.h"
+
+// Run through the real gameplay key bindings with synthetic input and an isolated save.
 static FAutoConsoleCommandWithWorld AliceVoiceSmokeCommand(
-	TEXT("Aesir.Companion.VoiceSmoke"), TEXT("Run a synthetic Chinese voice turn in an isolated game session."),
+	TEXT("Aesir.Companion.VoiceSmoke"), TEXT("Run a hands-free Chinese voice turn in an isolated game session."),
 	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
 	{
-		if (!World || !World->IsGameWorld() || !FApp::IsUnattended() ||
-			!FParse::Param(FCommandLine::Get(), TEXT("AliceVoiceSmoke")) ||
-			FPlatformMisc::GetEnvironmentVariable(TEXT("AESIR_NPC_SAVE_ID")).IsEmpty()) return;
+		if (!World || !World->IsGameWorld() || !AliceVoice::IsSmokeTest()) return;
 		const TWeakObjectPtr<UWorld> WeakWorld(World);
 		const double Start = FPlatformTime::Seconds();
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-			[WeakWorld, Start, Sent = false, LastKey = -2., FinishedAt = -1.](float) mutable
+			[WeakWorld, Start, PressedAt = -1., Released = false](float) mutable
 			{
 				const double Now = FPlatformTime::Seconds();
 				UWorld* Game = WeakWorld.Get();
-				if (!Game || Now - Start > 55.)
+				auto* PC = Game ? Cast<AAesirCombatPrototypePlayerController>(Game->GetFirstPlayerController()) : nullptr;
+				if (!Game || Now - Start > 55. || (PC && PC->IsCompanionChatOpen()))
 				{
-					UE_LOG(LogTemp, Error, TEXT("ALICE_VOICE_TIMEOUT sent=%d"), Sent);
+					UE_LOG(LogTemp, Error, TEXT("ALICE_VOICE_FAILED pressed=%d released=%d"), PressedAt >= 0., Released);
 					FPlatformMisc::RequestExitWithStatus(false, 1);
 					return false;
 				}
-				auto* PC = Cast<AAesirCombatPrototypePlayerController>(Game->GetFirstPlayerController());
 				auto* Chat = Game->GetGameInstance()->GetSubsystem<UCompanionChatSubsystem>();
-				if (!PC || !Chat || !PC->GetPawn()) return true;
-				if (Sent)
+				auto* Voice = Game->GetSubsystem<UAliceVoiceSubsystem>();
+				if (!PC || !Chat || !Voice || !PC->GetPawn() || PC->IsMoveInputIgnored()) return true;
+				if (PressedAt < 0.)
 				{
-					if (Chat->HasPendingMessage()) return true;
-					if (FinishedAt < 0.) FinishedAt = Now;
-					if (Now - FinishedAt < 5.) return true;
-					PC->CloseCompanionChat();
-					FPlatformMisc::RequestExitWithStatus(false, 0);
-					return false;
-				}
-				if (!PC->IsCompanionChatOpen())
-				{
-					if (Now - LastKey < 1.) return true;
-					LastKey = Now;
-					PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::E, IE_Pressed, 0));
-					PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::E, IE_Released, 0));
+					if (Now - Start < 2.) return true;
+					PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, IE_Pressed, 1.f));
+					PressedAt = Now;
 					return true;
 				}
-				TArray<UUserWidget*> Panels;
-				UWidgetBlueprintLibrary::GetAllWidgetsOfClass(Game, Panels, UAesirCompanionChatWidget::StaticClass(), true);
-				if (Panels.Num() != 1 || Chat->HasPendingMessage()) return true;
-				auto* Widget = CastChecked<UAesirCompanionChatWidget>(Panels[0]);
-				const auto Result = AliceWindows::Recognize(AliceWindows::Synthesize(L"艾莉，你今天怎么样"), {});
-				if (Result.Result != AliceWindows::EResult::Success)
+				if (!Released)
 				{
-					UE_LOG(LogTemp, Error, TEXT("ALICE_VOICE_RECOGNITION_FAILED"));
-					FPlatformMisc::RequestExitWithStatus(false, 1);
-					return false;
+					if (!Voice->IsListening() || Now - PressedAt < .5) return true;
+					PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, IE_Released, 0));
+					Released = true;
+					UE_LOG(LogTemp, Display, TEXT("ALICE_VOICE_RELEASED panel=0"));
+					return true;
 				}
-				Sent = true;
-				Widget->SubmitVoice(FString(Result.Text.c_str()));
-				UE_LOG(LogTemp, Display, TEXT("ALICE_VOICE_SUBMITTED pending=%d"), Chat->HasPendingMessage());
-				return true;
-			}), .2f);
+				if (Voice->IsListening() || Chat->HasPendingMessage() || Now - PressedAt < 1.) return true;
+				TArray<UUserWidget*> HUDs;
+				UWidgetBlueprintLibrary::GetAllWidgetsOfClass(Game, HUDs, UAesirCombatHUDWidget::StaticClass(), true);
+				const auto* Line = HUDs.Num() == 1 ? Cast<UTextBlock>(HUDs[0]->GetWidgetFromName(TEXT("Txt_AliceLine"))) : nullptr;
+				if (!Line || !Line->IsVisible() || Line->GetText().IsEmpty()) return true;
+				const FString Caption = Line->GetText().ToString();
+				if (Caption.Contains(TEXT("正在听")) || Caption.Contains(TEXT("正在识别")) || Caption.Contains(TEXT("等待艾莉回复"))) return true;
+				UE_LOG(LogTemp, Display, TEXT("ALICE_VOICE_CAPTION panel=0 chars=%d"), Caption.Len());
+				FPlatformMisc::RequestExitWithStatus(false, 0);
+				return false;
+			}), .1f);
 	}));
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAliceSpeechRoundTrip, "Aesir.Companion.Voice.MandarinRoundTrip",

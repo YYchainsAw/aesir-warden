@@ -58,7 +58,8 @@ private:
 		Menu,
 		Exploration,
 		Arm,
-		AwaitKeyPress,
+		ReleaseKey,
+		AwaitTap,
 		WaitBeforeBreak,
 		WaitAfterCancel,
 		WaitForHit,
@@ -252,16 +253,20 @@ private:
 				return Finish(TEXT("The default poise-burst key is not V."));
 			}
 			Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, IE_Pressed, 0));
-			SetStage(EStage::AwaitKeyPress);
+			SetStage(EStage::ReleaseKey);
 			return true;
 
-		case EStage::AwaitKeyPress:
+		case EStage::ReleaseKey:
+			Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, IE_Released, 0));
+			SetStage(EStage::AwaitTap);
+			return true;
+
+		case EStage::AwaitTap:
 			ArmedStatus = Combat->GetPoiseBurstStatus();
 			if (ArmedStatus.IsEmpty())
 			{
 				return Elapsed < 3.0 ? true : Finish(TEXT("The V key did not arm the command."));
 			}
-			Controller->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, IE_Released, 0));
 			SetStage(EStage::WaitBeforeBreak);
 			return true;
 

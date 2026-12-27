@@ -98,6 +98,8 @@ private:
 	FTimerHandle ConversationTimer;
 	FRotator ViewBeforeChat = FRotator::ZeroRotator;
 	void ToggleCompanionPoiseBurst();
+	void BeginGameplayVoice();
+	void EndGameplayVoice();
 	void BeginBattleVoice();
 	void EndBattleVoice();
 	void GreetCompanion();

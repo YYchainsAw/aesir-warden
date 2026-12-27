@@ -175,8 +175,10 @@ void AAesirCombatPrototypePlayerController::SetupInputComponent()
 				InputComponent->BindKey(EKeys::B, IE_Pressed, this, &ThisClass::BeginBattleVoice);
 				InputComponent->BindKey(EKeys::B, IE_Released, this, &ThisClass::EndBattleVoice);
 			}
-			InputComponent->BindKey(CompanionPoiseBurstKey, IE_Pressed, this,
-				&AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst);
+			InputComponent->BindKey(EKeys::V, IE_Pressed, this, &ThisClass::BeginGameplayVoice);
+			InputComponent->BindKey(EKeys::V, IE_Released, this, &ThisClass::EndGameplayVoice);
+			if (CompanionPoiseBurstKey != EKeys::V)
+				InputComponent->BindKey(CompanionPoiseBurstKey, IE_Pressed, this, &ThisClass::ToggleCompanionPoiseBurst);
 		}
 	}
 }
@@ -301,16 +303,29 @@ void AAesirCombatPrototypePlayerController::InspectCompanionDiscovery()
 		if (It->InspectDiscovery()) return;
 }
 
+void AAesirCombatPrototypePlayerController::BeginGameplayVoice()
+{
+	if (IsCompanionChatOpen() || !CanOpenGameplayOverlay() || IsMoveInputIgnored() || bOwnsResultInputLocks) return;
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>())
+		Voice->Begin(UAliceVoiceSubsystem::EInput::Gameplay);
+}
+
+void AAesirCombatPrototypePlayerController::EndGameplayVoice()
+{
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>())
+		Voice->Release(UAliceVoiceSubsystem::EInput::Gameplay);
+}
+
 void AAesirCombatPrototypePlayerController::BeginBattleVoice()
 {
 	if (IsCompanionChatOpen() || !CanOpenGameplayOverlay() || IsMoveInputIgnored()) return;
-	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Begin(nullptr);
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Begin(UAliceVoiceSubsystem::EInput::BattleOrder);
 }
 
 void AAesirCombatPrototypePlayerController::EndBattleVoice()
 {
 	if (!IsCompanionChatOpen())
-		if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Release();
+		if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Release(UAliceVoiceSubsystem::EInput::BattleOrder);
 }
 
 void AAesirCombatPrototypePlayerController::ToggleCompanionPoiseBurst()
@@ -575,6 +590,7 @@ void AAesirCombatPrototypePlayerController::UnbindPawnHealth()
 
 void AAesirCombatPrototypePlayerController::OnUnPossess()
 {
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Cancel();
 	SetCompanionChatOpen(false, false);
 	UnbindPawnHealth();
 	Super::OnUnPossess();
@@ -588,6 +604,7 @@ void AAesirCombatPrototypePlayerController::HandlePlayerDeath(AController*, AAct
 
 void AAesirCombatPrototypePlayerController::HandleConversationReset()
 {
+	if (auto* Voice = GetWorld()->GetSubsystem<UAliceVoiceSubsystem>()) Voice->Cancel();
 	// Session polling also discovers GAS death and a terminal match in maps without a phase transition.
 	if (!CanOpenGameplayOverlay())
 	{
