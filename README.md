@@ -4,6 +4,12 @@
 
 **平台**　Windows 64 位　·　**入口**　`/Game/Main`　·　**配套仓库**　[Aesir AI Service](https://github.com/YYchainsAw/aesir-ai-service)
 
+**[Aesir 非商业源码许可 1.0](LICENSE)**　仅允许非商业使用、修改和分发。个人可用 Claude、Claude Code 或 Claude API 辅助非商业开发。禁止 Anthropic、其控制的实体及代其行事者用受许可软件训练、微调、评测或改进模型。
+
+许可只覆盖有权授权的原创代码、脚本、测试和配置。Unreal Engine、Epic 示例、Fab 与 Paragon 素材、音效、字体、模型权重和项目文档不在授权范围内。获取本仓库不等于获得完整游戏或素材的再发行权。
+
+分发源码或二进制文件时，请附上许可全文，保留版权和署名声明，并标明修改。商业用途须另行取得书面授权。
+
 ## 开始游玩
 
 拿到完整的 Windows 发行包后，将整个压缩包解压到新目录，进入 `Windows` 目录运行 `AesirWarden.exe`。保留同级的 `Engine` 和 `AesirWarden` 目录。本地 Boss 推理随完整包启动，玩家无需另装 Python。艾莉的在线对话需要网络和已授权的存档。
