@@ -74,6 +74,15 @@ void AAesirLevelFlowDirector::BeginPlay()
 	}
 
 	InitializationStartedAt = GetWorld()->GetTimeSeconds();
+	// The first game tick may already contain movement and mouse deltas. Only
+	// widget creation needs to wait for possession and Blueprint BeginPlay.
+	if (APlayerController* Local = UGameplayStatics::GetPlayerController(this, 0); Local && Local->IsLocalController())
+	{
+		PlayerControllerRef = Local;
+		PlayerPawnRef = Local->GetPawn();
+		AcquireInputLocks();
+		Local->FlushPressedKeys();
+	}
 	// Initialize on a later frame, after GameMode's spawn/possession and Blueprint BeginPlay work.
 	GetWorldTimerManager().SetTimer(InitializationTimerHandle, this,
 		&AAesirLevelFlowDirector::TryInitializeFlow, 0.1f, true);
@@ -86,6 +95,7 @@ void AAesirLevelFlowDirector::TryInitializeFlow()
 		if (GetWorld()->GetTimeSeconds() - InitializationStartedAt >= InitializationTimeout)
 		{
 			GetWorldTimerManager().ClearTimer(InitializationTimerHandle);
+			ReleaseInputLocks();
 			UE_LOG(LogAesirWarden, Error, TEXT("Level flow: initialization timed out waiting for local player 0 and its pawn."));
 		}
 		return;
@@ -95,6 +105,7 @@ void AAesirLevelFlowDirector::TryInitializeFlow()
 	MainMenuRef = CreateWidget<UUserWidget>(PlayerControllerRef.Get(), MainMenuWidgetClass);
 	if (!IsValid(MainMenuRef))
 	{
+		ReleaseInputLocks();
 		UE_LOG(LogAesirWarden, Error, TEXT("Level flow: failed to create main menu widget."));
 		return;
 	}
@@ -920,6 +931,10 @@ void AAesirLevelFlowDirector::HandleCompanionEncounterClosed()
 
 void AAesirLevelFlowDirector::AcquireInputLocks()
 {
+	if (bOwnsInputLocks && InputLockController.Get() != PlayerControllerRef.Get())
+	{
+		ReleaseInputLocks();
+	}
 	if (!bOwnsInputLocks && IsValid(PlayerControllerRef))
 	{
 		PlayerControllerRef->SetIgnoreMoveInput(true);

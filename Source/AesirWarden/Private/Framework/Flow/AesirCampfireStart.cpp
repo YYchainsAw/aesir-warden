@@ -21,7 +21,11 @@
 #include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerStart.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "LevelSequenceActor.h"
 #include "UObject/ConstructorHelpers.h"
@@ -216,6 +220,11 @@ void AAesirCampfireStart::BeginPlay()
 	OpeningCamera->OnTransitionFailed.AddUObject(this, &AAesirCampfireStart::HandleOpeningCameraFailed);
 	RefreshMenuCamera();
 	Super::BeginPlay();
+	if (IsValid(PlayerPawnRef))
+	{
+		SeatedPawn = PlayerPawnRef;
+		SeatedSpawn = PlayerPawnRef->GetActorTransform();
+	}
 	BridgeUpperStairGap(*this);
 	SetActorTickEnabled(bAnimateFirelight && IsValid(Firelight));
 }
@@ -238,6 +247,39 @@ void AAesirCampfireStart::ApplyGameplayStartMarker()
 	// capsule and the view matched by the opening camera, including on skip.
 }
 
+void AAesirCampfireStart::RestoreSeatedPose()
+{
+	ACharacter* Character = Cast<ACharacter>(PlayerPawnRef.Get());
+	if (!Character || !IsValid(PlayerControllerRef) || PlayerControllerRef->GetPawn() != Character)
+	{
+		return;
+	}
+	// Use the start chosen by GameMode (including PIE), never the tutorial exit landmark.
+	if (const APlayerStart* Start = Cast<APlayerStart>(PlayerControllerRef->StartSpot.Get()))
+	{
+		SeatedSpawn = Start->GetActorTransform();
+	}
+	else if (SeatedPawn.Get() != Character)
+	{
+		SeatedSpawn = Character->GetActorTransform();
+	}
+	SeatedPawn = Character;
+	Character->ConsumeMovementInputVector();
+	if (UCharacterMovementComponent* Movement = Character->GetCharacterMovement())
+	{
+		Movement->StopMovementImmediately();
+	}
+	const FRotator Facing(0.0, SeatedSpawn.Rotator().Yaw, 0.0);
+	const FVector Position = SeatedSpawn.GetLocation();
+	// Leave the natural floor snap alone. TeleportTo checks capsule clearance on uneven ground.
+	if (!Character->GetActorLocation().Equals(Position, 1.0) && !Character->TeleportTo(Position, Facing))
+	{
+		RecordOpeningFailure(TEXT("spawn"), TEXT("The seated spawn is obstructed"));
+	}
+	Character->SetActorRotation(Facing, ETeleportType::TeleportPhysics);
+	PlayerControllerRef->SetControlRotation(Facing);
+}
+
 void AAesirCampfireStart::PrepareMainMenuPresentation()
 {
 	ClearPlayerPresentation();
@@ -247,6 +289,7 @@ void AAesirCampfireStart::PrepareMainMenuPresentation()
 	{
 		return;
 	}
+	RestoreSeatedPose();
 	ACharacter* Character = Cast<ACharacter>(PlayerPawnRef);
 	USkeletalMeshComponent* Mesh = Character ? Character->GetMesh() : nullptr;
 	UAnimInstance* AnimInstance = Mesh ? Mesh->GetAnimInstance() : nullptr;
@@ -343,8 +386,17 @@ bool AAesirCampfireStart::BeginOpeningPresentation()
 	if (bSynchronizedOpening && !OpeningCamera->BeginTransition(PlayerControllerRef.Get(),
 		Cast<ACharacter>(PlayerPawnRef.Get()), AnimInstance, StandUpMontage))
 	{
-		AbortSynchronizedOpening();
-		return false;
+		if (!OpeningCamera->CanRetryFromMenu())
+		{
+			AbortSynchronizedOpening();
+			return false;
+		}
+		// Keep the seated frame and input lock while the spring arm evaluates
+		// the restored control rotation. Retry once on the next monitor tick.
+		RecordOpeningFailure(TEXT("retry"), OpeningCamera->GetLastFailure());
+		AnimInstance->Montage_Pause(StandUpMontage);
+		RestoreSeatedPose();
+		bWaitingForCameraRetry = true;
 	}
 
 	// This is a recovery watchdog, not the normal animation completion signal.
@@ -367,7 +419,7 @@ void AAesirCampfireStart::HandleStandUpEnded(UAnimMontage* Montage, bool bInterr
 	{
 		if (bSynchronizedOpening)
 		{
-			AbortSynchronizedOpening();
+			AbortSynchronizedOpening(TEXT("Stand-up montage interrupted"));
 			return;
 		}
 		UE_LOG(LogAesirWarden, Warning, TEXT("Campfire: stand-up montage was interrupted; restoring locomotion and completing the opening."));
@@ -401,10 +453,31 @@ void AAesirCampfireStart::MonitorStandUp()
 		UE_LOG(LogAesirWarden, Warning, TEXT("Campfire: stand-up lost its player/AnimInstance or timed out; recovering the opening state."));
 		if (bSynchronizedOpening)
 		{
-			AbortSynchronizedOpening();
+			AbortSynchronizedOpening(TEXT("Stand-up lost its player or animation instance, or timed out"));
 			return;
 		}
 		CompleteOpeningPresentation();
+		return;
+	}
+	if (bWaitingForCameraRetry)
+	{
+		bWaitingForCameraRetry = false;
+		UAnimInstance* Anim = PresentationAnimInstance.Get();
+		if (!Anim || !Anim->Montage_IsActive(StandUpMontage) || PlayerControllerRef->GetViewTarget() != MenuCamera)
+		{
+			AbortSynchronizedOpening(TEXT("Opening changed while resetting the camera"));
+			return;
+		}
+		if (!OpeningCamera->BeginTransition(PlayerControllerRef.Get(), Cast<ACharacter>(PlayerPawnRef.Get()), Anim, StandUpMontage))
+		{
+			AbortSynchronizedOpening();
+			return;
+		}
+		Anim->Montage_Resume(StandUpMontage);
+		if (bSkipAfterCameraRetry)
+		{
+			TrySkipOpeningPresentation();
+		}
 	}
 }
 
@@ -415,6 +488,11 @@ void AAesirCampfireStart::FinishOpeningPresentation(bool bSkipped)
 
 bool AAesirCampfireStart::TrySkipOpeningPresentation()
 {
+	if (bWaitingForCameraRetry)
+	{
+		bSkipAfterCameraRetry = true;
+		return true;
+	}
 	if (!bSynchronizedOpening || !OpeningCamera || !OpeningCamera->IsTransitionActive())
 	{
 		return false;
@@ -458,17 +536,35 @@ void AAesirCampfireStart::HandleOpeningCameraFailed()
 	}
 }
 
+void AAesirCampfireStart::RecordOpeningFailure(const TCHAR* Stage, const FString& Reason) const
+{
+	const FString Detail = FString::Printf(TEXT("%s %s pawn=%s control=%s %s"),
+		*FDateTime::UtcNow().ToIso8601(), Stage,
+		IsValid(PlayerPawnRef) ? *PlayerPawnRef->GetActorTransform().ToHumanReadableString() : TEXT("none"),
+		IsValid(PlayerControllerRef) ? *PlayerControllerRef->GetControlRotation().ToString() : TEXT("none"), *Reason);
+#if UE_BUILD_SHIPPING
+	// Shipping strips UE_LOG. Keep only the most recent fault, without account or input data.
+	FFileHelper::SaveStringToFile(Detail, *(FPaths::ProjectLogDir() / TEXT("OpeningFailure.log")),
+		FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+#else
+	UE_LOG(LogAesirWarden, Display, TEXT("Campfire: %s"), *Detail);
+#endif
+}
+
 void AAesirCampfireStart::AbortSynchronizedOpening(const FString& Reason)
 {
 	const FString Failure = Reason.IsEmpty() ? (OpeningCamera ? OpeningCamera->GetLastFailure()
 		: TEXT("camera component unavailable")) : Reason;
 	UE_LOG(LogAesirWarden, Warning, TEXT("Campfire: synchronized camera aborted: %s"),
 		*Failure);
+	RecordOpeningFailure(TEXT("abort"), Failure);
 	AbortOpeningPresentation(NSLOCTEXT("AesirMenu", "OpeningCameraBlocked", "开场演出暂时无法开始，请重试"));
 }
 
 void AAesirCampfireStart::ClearPlayerPresentation()
 {
+	bWaitingForCameraRetry = false;
+	bSkipAfterCameraRetry = false;
 	if (OpeningCamera)
 	{
 		OpeningCamera->CancelTransition(false);

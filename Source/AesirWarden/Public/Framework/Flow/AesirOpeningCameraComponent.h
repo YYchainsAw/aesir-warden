@@ -34,6 +34,8 @@ public:
 
 	/** Preflight both endpoints and the route before taking over the current view. */
 	bool BeginTransition(APlayerController* Controller, ACharacter* Character, UAnimInstance* AnimInstance, UAnimMontage* Montage);
+	/** Only the gameplay endpoint or orbit failed. The authored menu view is still safe. */
+	bool CanRetryFromMenu() const { return bRetryablePreflight; }
 	/** Natural montage completion requests the final pose; an interruption is a failure, not a skip. */
 	void NotifyAnimationFinished(bool bInterrupted);
 	/** Skip safely evaluates every remaining route segment before handing over. */
@@ -123,6 +125,7 @@ private:
 	float EndRotationError = 0.0f;
 	float EndFOVError = 0.0f;
 	FString LastFailure;
+	bool bRetryablePreflight = false;
 	bool bActive = false;
 	bool bCompleted = false;
 	bool bAnimationFinished = false;

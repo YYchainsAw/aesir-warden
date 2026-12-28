@@ -247,6 +247,7 @@ bool UAesirOpeningCameraComponent::BeginTransition(APlayerController* Controller
 	MinimumObservedClearance = TNumericLimits<float>::Max();
 	EndPositionError = EndRotationError = EndFOVError = 0.0f;
 	LastFailure.Reset();
+	bRetryablePreflight = false;
 	if (!bEnabled || !IsValid(Controller) || !IsValid(Character) || Controller->GetPawn() != Character ||
 		!IsValid(AnimInstance) || !IsValid(Montage) || !GetWorld())
 	{
@@ -285,8 +286,13 @@ bool UAesirOpeningCameraComponent::BeginTransition(APlayerController* Controller
 		return false;
 	}
 	UpdatePlayerEnvelope();
-	if (!IsPointSafe(StartView.Location, &LastFailure) || !IsPointSafe(EndView.Location, &LastFailure))
+	if (!IsPointSafe(StartView.Location, &LastFailure))
 	{
+		return false;
+	}
+	if (!IsPointSafe(EndView.Location, &LastFailure))
+	{
+		bRetryablePreflight = true;
 		return false;
 	}
 	const FVector StartOffset = StartView.Location - EnvelopeCenter;
@@ -328,6 +334,7 @@ bool UAesirOpeningCameraComponent::BeginTransition(APlayerController* Controller
 	}
 	if (!bFoundRoute)
 	{
+		bRetryablePreflight = true;
 		LastFailure = TEXT("No safe opening camera orbit; adjust the menu/gameplay camera or campfire placement. ") + LastFailure;
 		return false;
 	}
