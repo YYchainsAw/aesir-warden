@@ -31,6 +31,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerStart.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Misc/ScopeExit.h"
 #include "Slate/SceneViewport.h"
@@ -479,6 +480,40 @@ public:
 			{
 				Fixture->Controller->PlayerCameraManager->UpdateCamera(0.05f);
 			}
+			if (Mode == TEXT("StartupDrift"))
+			{
+				const AActor* Spawn = Fixture->Controller->StartSpot.Get();
+				Test->TestTrue(TEXT("The menu uses the selected spawn location and facing"),
+					Spawn && Character->GetActorTransform().Equals(Spawn->GetActorTransform(), 0.01f));
+				Test->TestTrue(TEXT("The opening starts from neutral camera pitch and the spawn yaw"),
+					Spawn && Fixture->Controller->GetControlRotation().Equals(Spawn->GetActorRotation(), 0.01f));
+				Test->TestTrue(TEXT("The menu discards queued walking input"), Character->GetPendingMovementInputVector().IsNearlyZero());
+				// Advance the arm after the timer-driven menu placement.
+				USpringArmComponent* Arm = Character->FindComponentByClass<USpringArmComponent>();
+				Arm->TickComponent(0.05f, LEVELTICK_All, &Arm->PrimaryComponentTick);
+			}
+			if (Mode == TEXT("RecoverEndpoint") || Mode == TEXT("PersistentEndpoint") || Mode == TEXT("SkipDuringRetry"))
+			{
+				USpringArmComponent* Arm = Character->FindComponentByClass<USpringArmComponent>();
+				Fixture->Controller->SetControlRotation(FRotator(-85.0, 50.0, 0.0));
+				if (Mode == TEXT("PersistentEndpoint")) Arm->TargetArmLength = 30.0f;
+				Arm->TickComponent(0.05f, LEVELTICK_All, &Arm->PrimaryComponentTick);
+				Test->TestTrue(TEXT("An unsafe gameplay endpoint queues one retry"), Director->RequestStartGame());
+				Test->TestTrue(TEXT("The opening waits for camera recovery under input lock"),
+					Director->GetFlowState() == EAesirLevelFlowState::OpeningCinematic && Fixture->Viewport->IgnoreInput());
+				Test->TestTrue(TEXT("No unsafe view is shown"), !OpeningCamera->IsTransitionActive() && OpeningCamera->CanRetryFromMenu());
+				Test->TestTrue(TEXT("The retry resets the gameplay view"), Fixture->Controller->GetControlRotation().Equals(Character->GetActorRotation()));
+				StandUpMontage = ReadObjectProperty<UAnimMontage>(Director, TEXT("StandUpMontage"));
+				if (Mode == TEXT("SkipDuringRetry"))
+				{
+					Test->TestTrue(TEXT("A skip waits for a safe camera"), Director->SkipOpeningCinematic());
+					Test->TestFalse(TEXT("A pending retry cannot bypass clearance checks"), Director->EnterExploration());
+				}
+				if (Mode == TEXT("PersistentEndpoint")) FailureInjectedFrame = Frames;
+				StartLocation = Fixture->Controller->GetViewTarget()->GetActorLocation();
+				bStarted = true;
+				return false;
+			}
 			if (Mode == TEXT("Blocked"))
 			{
 				// A fully enclosed source/target cannot satisfy the path constraint.
@@ -545,7 +580,8 @@ public:
 		{
 			if (Director->GetFlowState() != EAesirLevelFlowState::MainMenu)
 			{
-				if (Director->GetFlowState() == EAesirLevelFlowState::Exploration || Frames - FailureInjectedFrame > 2)
+				const int32 RecoveryFrames = Mode == TEXT("PersistentEndpoint") ? 4 : 2;
+				if (Director->GetFlowState() == EAesirLevelFlowState::Exploration || Frames - FailureInjectedFrame > RecoveryFrames)
 				{
 					Test->AddError(TEXT("An interrupted or obstructed opening did not promptly recover to MainMenu."));
 					return true;
@@ -604,7 +640,7 @@ public:
 		Test->TestTrue(TEXT("The final field of view matches the actual follow camera"), OpeningCamera->GetEndFOVError() <= 0.1f);
 		Test->TestEqual(TEXT("The gameplay view returns to the same player"), Fixture->Controller->GetViewTarget(), static_cast<AActor*>(Character));
 		Test->TestFalse(TEXT("The synchronized opening releases gameplay input"), Fixture->Viewport->IgnoreInput());
-		if (Mode != TEXT("Skip"))
+		if (Mode != TEXT("Skip") && Mode != TEXT("SkipDuringRetry"))
 		{
 			Test->TestTrue(TEXT("The camera actually moves while the player is rising"), MaxTravel > 5.0f);
 		}
@@ -1024,7 +1060,8 @@ IMPLEMENT_COMPLEX_AUTOMATION_TEST(FAesirOpeningCameraFlowTest, "Aesir.Menu.Camer
 void FAesirOpeningCameraFlowTest::GetTests(TArray<FString>& OutBeautifiedNames, TArray<FString>& OutTestCommands) const
 {
 	for (const FString& Mode : { FString(TEXT("NaturalSlow")), FString(TEXT("NaturalFast")), FString(TEXT("Skip")), FString(TEXT("Destroy")),
-		FString(TEXT("Blocked")), FString(TEXT("Interrupted")), FString(TEXT("DynamicBlocked")) })
+		FString(TEXT("Blocked")), FString(TEXT("Interrupted")), FString(TEXT("DynamicBlocked")), FString(TEXT("StartupDrift")),
+		FString(TEXT("RecoverEndpoint")), FString(TEXT("PersistentEndpoint")), FString(TEXT("SkipDuringRetry")) })
 	{
 		OutBeautifiedNames.Add(Mode);
 		OutTestCommands.Add(Mode);
@@ -1046,11 +1083,25 @@ bool FAesirOpeningCameraFlowTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	Director->StandUpPlayRate = Parameters == TEXT("NaturalSlow") ? 0.5f : 1.5f;
-	if (Parameters == TEXT("Blocked") || Parameters == TEXT("Interrupted") || Parameters == TEXT("DynamicBlocked"))
+	if (Parameters == TEXT("Blocked") || Parameters == TEXT("Interrupted") || Parameters == TEXT("DynamicBlocked") ||
+		Parameters == TEXT("PersistentEndpoint"))
 	{
 		AddExpectedError(TEXT("Campfire: synchronized camera aborted:"), EAutomationExpectedErrorFlags::Contains, 1);
 	}
+	if (Parameters == TEXT("StartupDrift"))
+	{
+		APlayerStart* Start = Fixture->World->SpawnActor<APlayerStart>();
+		if (!TestNotNull(TEXT("The selected player start exists"), Start)) return false;
+		Start->SetActorEnableCollision(false);
+		Start->SetActorLocationAndRotation(FVector::ZeroVector, FRotator(0.0, -100.0, 0.0));
+		Fixture->Controller->StartSpot = Start;
+		Character->SetActorLocationAndRotation(FVector(-25.0, -143.0, 11.0), FRotator(0.0, 50.0, 0.0));
+		Fixture->Controller->SetControlRotation(FRotator(-85.0, 50.0, 0.0));
+		Character->AddMovementInput(FVector::ForwardVector);
+	}
 	Director->DispatchBeginPlay();
+	TestTrue(TEXT("Move and look are locked before the first world tick"),
+		Fixture->Controller->IsMoveInputIgnored() && Fixture->Controller->IsLookInputIgnored());
 	AddCommand(new FExerciseOpeningCamera(this, Fixture, Director, Character, Parameters));
 	return true;
 }
@@ -1082,6 +1133,7 @@ bool FAesirOpeningCameraFlowTest::RunTest(const FString& Parameters)
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "GameFramework/PlayerStart.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformMisc.h"
@@ -1251,11 +1303,13 @@ private:
 		const FGeometry& LogoGeometry = Logo->GetCachedGeometry();
 		const FVector2D LogoCenter = RootGeometry.AbsoluteToLocal(
 			LogoGeometry.LocalToAbsolute(LogoGeometry.GetLocalSize() * 0.5f));
+		constexpr double MenuAxis = 0.75;
+		constexpr double LogoCenterY = (120.0 + 259.0 / 2.0) / 1080.0;
 		if (CanvasSize.X <= 0.0f || CanvasSize.Y <= 0.0f ||
-			!FMath::IsNearlyEqual(LogoCenter.X / CanvasSize.X, 0.618034, 0.01) ||
-			!FMath::IsNearlyEqual(LogoCenter.Y / CanvasSize.Y, 0.381966, 0.01))
+			!FMath::IsNearlyEqual(LogoCenter.X / CanvasSize.X, MenuAxis, 0.01) ||
+			!FMath::IsNearlyEqual(LogoCenter.Y / CanvasSize.Y, LogoCenterY, 0.01))
 		{
-			Fail(FString::Printf(TEXT("The rendered logo is not centered on the requested golden-section intersection: canvas=(%.1f, %.1f), logo=(%.1f, %.1f)."),
+			Fail(FString::Printf(TEXT("The rendered logo is off its right-side anchor: canvas=(%.1f, %.1f), logo=(%.1f, %.1f)."),
 				CanvasSize.X, CanvasSize.Y, LogoCenter.X, LogoCenter.Y));
 			return false;
 		}
@@ -1267,15 +1321,16 @@ private:
 		{
 			UButton* Button = Cast<UButton>(Menu->GetWidgetFromName(ButtonNames[Index]));
 			UTextBlock* Label = Cast<UTextBlock>(Menu->GetWidgetFromName(LabelNames[Index]));
-			if (!Button || !Label || Label->GetFont().Size != 55)
+			// SAesirCampfireMenu interpolates the focused label from 27 to 30.
+			if (!Button || !Label || Label->GetFont().Size < 27 || Label->GetFont().Size > 30)
 			{
-				Fail(FString::Printf(TEXT("Action %s is missing or its text is not size 55."), ButtonNames[Index]));
+				Fail(FString::Printf(TEXT("Action %s is missing or its text falls outside 27-30."), ButtonNames[Index]));
 				return false;
 			}
 			const FGeometry& ButtonGeometry = Button->GetCachedGeometry();
 			const FVector2D TopLeft = RootGeometry.AbsoluteToLocal(ButtonGeometry.LocalToAbsolute(FVector2D::ZeroVector));
 			const FVector2D BottomRight = RootGeometry.AbsoluteToLocal(ButtonGeometry.LocalToAbsolute(ButtonGeometry.GetLocalSize()));
-			if (!Button->IsVisible() || !FMath::IsNearlyEqual((TopLeft.X + BottomRight.X) / (2.0 * CanvasSize.X), 0.618034, 0.01) ||
+			if (!Button->IsVisible() || !FMath::IsNearlyEqual((TopLeft.X + BottomRight.X) / (2.0 * CanvasSize.X), MenuAxis, 0.01) ||
 				TopLeft.X < 0.0f || BottomRight.X > CanvasSize.X || BottomRight.Y > CanvasSize.Y ||
 				TopLeft.Y < PreviousBottom || BottomRight.Y <= TopLeft.Y)
 			{
@@ -1296,7 +1351,7 @@ private:
 				}
 			}
 		}
-		UE_LOG(LogAesirWarden, Display, TEXT("START_MENU_PRESENTATION_PASS: rendered logo center=(%.4f, %.4f); four ordered actions share x=0.618, remain on screen, use size 55 text and alpha-capable border brushes."),
+		UE_LOG(LogAesirWarden, Display, TEXT("START_MENU_PRESENTATION_PASS: rendered logo center=(%.4f, %.4f), four ordered actions share the right-side axis."),
 			LogoCenter.X / CanvasSize.X, LogoCenter.Y / CanvasSize.Y);
 		return true;
 	}
@@ -1436,6 +1491,16 @@ private:
 			{
 				return;
 			}
+			const APlayerStart* Spawn = Cast<APlayerStart>(Controller->StartSpot.Get());
+			const APawn* Pawn = Controller->GetPawn();
+			if (!Spawn || !Pawn || !Pawn->GetActorLocation().Equals(Spawn->GetActorLocation(), 2.0) ||
+				!Pawn->GetActorRotation().Equals(FRotator(0, Spawn->GetActorRotation().Yaw, 0), 0.1) ||
+				!Controller->GetControlRotation().Equals(Pawn->GetActorRotation(), 0.1))
+			{
+				Fail(TEXT("The seated pawn or camera drifted away from the selected spawn."));
+				return;
+			}
+			UE_LOG(LogAesirWarden, Display, TEXT("START_MENU_SPAWN_PASS: %s %s"), *Pawn->GetActorLocation().ToString(), *Pawn->GetActorRotation().ToString());
 			if (BossesObserved.IsEmpty())
 			{
 				Fail(TEXT("No loaded BossController was observed; the menu combat gate cannot be verified."));

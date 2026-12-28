@@ -107,6 +107,8 @@ protected:
 private:
 	void RefreshMenuCamera();
 	void UpdateFlameScale();
+	void RestoreSeatedPose();
+	void RecordOpeningFailure(const TCHAR* Stage, const FString& Reason) const;
 	UAnimMontage* PlayPlayerPresentationAnimation(UAnimSequence* Animation, float PlayRate, float BlendInTime);
 	void HandleStandUpEnded(UAnimMontage* Montage, bool bInterrupted);
 	void MonitorStandUp();
@@ -125,6 +127,8 @@ private:
 	TObjectPtr<UAnimSequence> LoadedStandUpAnimation;
 
 	TWeakObjectPtr<UAnimInstance> PresentationAnimInstance;
+	TWeakObjectPtr<APawn> SeatedPawn;
+	FTransform SeatedSpawn;
 	TWeakObjectPtr<USkeletalMeshComponent> PresentationMesh;
 	FTimerHandle StandUpMonitorTimer;
 	double StandUpDeadline = 0.0;
@@ -132,4 +136,6 @@ private:
 	uint8 SavedVisibilityTickOption = 0;
 	bool bSynchronizedOpening = false;
 	bool bSynchronizedCameraCompleted = false;
+	bool bWaitingForCameraRetry = false;
+	bool bSkipAfterCameraRetry = false;
 };
