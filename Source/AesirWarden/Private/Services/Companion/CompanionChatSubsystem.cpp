@@ -593,6 +593,66 @@ void UCompanionChatSubsystem::PumpQueue()
 	SendAgentStep(ActiveStep);
 }
 
+FHttpRequestPtr UCompanionChatSubsystem::CreateVoiceRequest(const TArray<uint8>& Wave,
+	TFunction<void(const FString&, const FString&)> Complete)
+{
+	if (!bBindingReady || !bContextActive || bInvalidating || Binding.CompanionId != TEXT("companion.alice") ||
+		!IsServiceUrl(ServiceBaseUrl) || (bRequireBearer && BearerToken.IsEmpty()) ||
+		Wave.Num() <= 44 || Wave.Num() > 384044)
+		return nullptr;
+
+	const FString Id = NewId();
+	const auto Body = CompanionScoped::BuildScopedBody(Binding, Id);
+	if (!Binding.EncounterId.IsEmpty()) Body->SetStringField(TEXT("encounter_id"), Binding.EncounterId);
+	const auto Timing = MakeShared<FJsonObject>();
+	Timing->SetNumberField(TEXT("capture_age_ms"), 0);
+	Timing->SetNumberField(TEXT("request_age_ms"), 0);
+	Timing->SetNumberField(TEXT("max_snapshot_age_ms"), 20000);
+	Timing->SetNumberField(TEXT("max_request_age_ms"), 20000);
+	Body->SetObjectField(TEXT("timing"), Timing);
+	FString Json;
+	FJsonSerializer::Serialize(Body, TJsonWriterFactory<>::Create(&Json));
+
+	const FString Boundary = TEXT("AesirVoice") + NewId();
+	TArray<uint8> Content;
+	Content.Reserve(Wave.Num() + 2048);
+	auto Append = [&Content](const FString& Value)
+	{
+		const FTCHARToUTF8 Bytes(*Value);
+		Content.Append(reinterpret_cast<const uint8*>(Bytes.Get()), Bytes.Length());
+	};
+	Append(TEXT("--") + Boundary + TEXT("\r\nContent-Disposition: form-data; name=\"metadata\"\r\n\r\n") + Json);
+	Append(TEXT("\r\n--") + Boundary + TEXT("\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"voice.wav\"\r\nContent-Type: audio/wav\r\n\r\n"));
+	Content.Append(Wave);
+	Append(TEXT("\r\n--") + Boundary + TEXT("--\r\n"));
+
+	auto Request = MakeRequest(TEXT("/speech/transcribe"));
+	Request->SetVerb(TEXT("POST"));
+	Request->SetHeader(TEXT("Content-Type"), TEXT("multipart/form-data; boundary=") + Boundary);
+	Request->SetContent(MoveTemp(Content));
+	Request->SetTimeout(20.f);
+	Request->OnProcessRequestComplete().BindWeakLambda(this,
+		[this, Id, Generation = ContextGeneration, Sent = FPlatformTime::Seconds(), Complete = MoveTemp(Complete)]
+		(FHttpRequestPtr, FHttpResponsePtr Response, bool bOk)
+		{
+			const int32 Status = Response ? Response->GetResponseCode() : 0;
+			if (!bBindingReady || Generation != ContextGeneration || Status == 409)
+				return Complete({}, TEXT("对话已切换，请重新说一次"));
+			if (Status == 401 || Status == 403) return Complete({}, TEXT("语音授权已失效，请重新连接艾莉"));
+			if (Status == 429) return Complete({}, TEXT("语音请求已达限额，请稍后再试"));
+			if (Status == 422) return Complete({}, TEXT("没听清，请再说一次"));
+			if (Status == 413) return Complete({}, TEXT("录音过长，请说短一点"));
+			if (!bOk || Status != 200) return Complete({}, TEXT("云端识别暂不可用，可改用文字"));
+			TSharedPtr<FJsonObject> Root;
+			FString Transcript;
+			if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Response->GetContentAsString()), Root) ||
+				!CompanionScoped::ParseTranscript(Root, Binding, Id, (FPlatformTime::Seconds() - Sent) * 1000., Transcript))
+				return Complete({}, TEXT("语音结果已失效，请重新说一次"));
+			Complete(Transcript, {});
+		});
+	return Request;
+}
+
 FHttpRequestPtr UCompanionChatSubsystem::MakeRequest(const FString& Path, const TSharedPtr<FJsonObject>& Body)
 {
 	FHttpRequestPtr Request = FHttpModule::Get().CreateRequest();
@@ -946,6 +1006,9 @@ void UCompanionChatSubsystem::HandleAgentStepResponse(FHttpRequestPtr, FHttpResp
 			}
 		}
 		if (Reply.ReplyText.IsEmpty()) { Reply.ReplyText = bHasDirective ? TEXT("收到。") : TEXT("暂时没有可执行指令。"); }
+#if WITH_DEV_AUTOMATION_TESTS
+		LastPlayerReplyForTest = Reply.ReplyText;
+#endif
 		OnReplyReceived.Broadcast(Reply);
 	}
 	CompleteStep(Step);

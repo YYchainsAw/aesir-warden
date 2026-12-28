@@ -68,6 +68,30 @@ bool ParsePresentation(const TSharedPtr<FJsonObject>& Directive, FCompanionChatR
 }
 }
 
+bool ParseTranscript(const TSharedPtr<FJsonObject>& Root, const FBinding& Binding,
+	const FString& RequestId, double ElapsedMs, FString& OutText)
+{
+	TSharedPtr<FJsonObject> Scope, Timing;
+	int64 ValidForMs = 0;
+	return Root && MatchString(Root, TEXT("protocol_version"), TEXT("0.4")) &&
+		MatchGuid(Root, TEXT("request_id"), RequestId) &&
+		MatchGuid(Root, TEXT("service_instance_id"), Binding.ServiceInstanceId) &&
+		MatchGuid(Root, TEXT("run_id"), Binding.RunId) &&
+		MatchGuid(Root, TEXT("run_binding_id"), Binding.RunBindingId) &&
+		MatchGuid(Root, TEXT("memory_epoch"), Binding.MemoryEpoch) &&
+		MatchGuid(Root, TEXT("session_id"), Binding.RunId) &&
+		(Binding.EncounterId.IsEmpty() ? Null(Root, TEXT("encounter_id")) :
+			MatchGuid(Root, TEXT("encounter_id"), Binding.EncounterId)) &&
+		Null(Root, TEXT("used_snapshot_id")) && Object(Root, TEXT("scope"), Scope) &&
+		MatchString(Scope, TEXT("game_id"), Binding.GameId) &&
+		MatchGuid(Scope, TEXT("player_id"), Binding.PlayerId) &&
+		MatchGuid(Scope, TEXT("save_id"), Binding.SaveId) &&
+		MatchString(Scope, TEXT("companion_id"), Binding.CompanionId) &&
+		Object(Root, TEXT("timing"), Timing) && Integer(Timing, TEXT("valid_for_ms"), ValidForMs) &&
+		ElapsedMs >= 0 && ElapsedMs < ValidForMs && ValidForMs <= 20000 &&
+		String(Root, TEXT("transcribed_text"), OutText) && !OutText.TrimStartAndEnd().IsEmpty() && OutText.Len() <= 500;
+}
+
 bool ParseContext(
 	const TSharedPtr<FJsonObject>& Root, const FString& ExpectedSaveId,
 	const FString& ExpectedCompanionId, const FString& ExpectedGameId,

@@ -245,7 +245,7 @@ void UAesirSettingsMenuWidget::BuildDefaultSettingsTree(UWidgetTree* Tree)
 		if (!AudioPage || Tree->FindWidget(TEXT("Chk_VoiceInput"))) return;
 		RowLabel(AudioPage, TEXT("Txt_VoiceInputLabel"), LOCTEXT("VoiceInput", "按键说话"), 112.f);
 		Place(AudioPage, Check(TEXT("Chk_VoiceInput")), FVector2D(350.f, 124.f), FVector2D(36.f, 36.f));
-		Place(AudioPage, Text(TEXT("Txt_VoiceKeys"), LOCTEXT("VoiceKeys", "按住 V 对话   ·   按住 B 指挥"), 20), FVector2D(402.f, 120.f), FVector2D(360.f, 46.f));
+		Place(AudioPage, Text(TEXT("Txt_VoiceKeys"), LOCTEXT("VoiceKeys", "V 云端对话   ·   B 本地指挥"), 20), FVector2D(402.f, 120.f), FVector2D(360.f, 46.f));
 	};
 	// Authored settings blueprints already have a root. Extend their audio page in place.
 	if (Tree->RootWidget)

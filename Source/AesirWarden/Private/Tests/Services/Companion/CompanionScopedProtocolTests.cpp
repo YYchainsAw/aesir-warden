@@ -74,6 +74,34 @@ bool Validate(const TSharedPtr<FJsonObject>& Root, double Now = 100.5)
 }
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAliceTranscriptTest,
+	"Aesir.Companion.Voice.ScopedTranscript", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAliceTranscriptTest::RunTest(const FString&)
+{
+	using namespace CompanionScopedTests;
+	auto Root = AgentResponse();
+	auto Session = Binding();
+	Root->SetField(TEXT("used_snapshot_id"), MakeShared<FJsonValueNull>());
+	Root->SetStringField(TEXT("transcribed_text"), TEXT("艾莉，你好。"));
+	FString Line;
+	auto Accept = [&]() { return CompanionScoped::ParseTranscript(Root, Session, RequestId, 100., Line); };
+	TestTrue(TEXT("Same player and run"), Accept());
+	TestEqual(TEXT("Transcript"), Line, FString(TEXT("艾莉，你好。")));
+	TestFalse(TEXT("Expired"), CompanionScoped::ParseTranscript(Root, Session, RequestId, 2000., Line));
+	TestFalse(TEXT("Another turn"), CompanionScoped::ParseTranscript(Root, Session, OtherId, 100., Line));
+	Session.EncounterId = OtherId;
+	TestFalse(TEXT("Encounter changed"), Accept());
+	Root->SetStringField(TEXT("encounter_id"), OtherId);
+	TestTrue(TEXT("Same encounter"), Accept());
+	Session.SaveId = OtherId;
+	TestFalse(TEXT("Save changed"), Accept());
+	Session.SaveId = Binding().SaveId;
+	Session.PlayerId = OtherId;
+	TestFalse(TEXT("Player changed"), Accept());
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAliceDialoguePresentationTest,
 	"Aesir.Companion.ScopedProtocol.AliceDialogue", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

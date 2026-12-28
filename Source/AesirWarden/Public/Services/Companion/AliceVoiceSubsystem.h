@@ -3,13 +3,14 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "HttpFwd.h"
 #include "AliceVoiceSubsystem.generated.h"
 
 class UAesirCompanionChatWidget;
 class UCompanionChatSubsystem;
 struct FAliceCapture;
 
-/** One push-to-talk turn per world. Only text crosses into the authenticated chat session. */
+/** One push-to-talk turn per world. V uses scoped cloud recognition. B stays local. */
 UCLASS()
 class AESIRWARDEN_API UAliceVoiceSubsystem : public UTickableWorldSubsystem
 {
@@ -37,6 +38,7 @@ private:
 	bool IsCurrent() const;
 	TWeakObjectPtr<UAesirCompanionChatWidget> Panel;
 	TWeakObjectPtr<UCompanionChatSubsystem> PendingChat;
+	FHttpRequestPtr VoiceRequest;
 	TSharedPtr<FAliceCapture> Capture;
 	FString Message;
 	uint64 Turn = 0;
