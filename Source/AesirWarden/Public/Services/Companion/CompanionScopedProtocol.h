@@ -25,6 +25,9 @@ struct FBinding
 	int64 EncounterRevision = 0;
 };
 
+bool ParseTranscript(const TSharedPtr<FJsonObject>& Root, const FBinding& Binding,
+	const FString& RequestId, double ElapsedMs, FString& OutText);
+
 bool ParseContext(
 	const TSharedPtr<FJsonObject>& Root,
 	const FString& ExpectedSaveId,

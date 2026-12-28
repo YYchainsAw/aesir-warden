@@ -297,7 +297,7 @@ void UAesirCompanionChatWidget::NativeTick(const FGeometry& Geometry, float Delt
 	{
 		if (ChatInput->GetIsReadOnly() && (!Voice || !Voice->IsListening())) ChatInput->SetIsReadOnly(false);
 		ChatInput->SetHintText(FText::FromString(Settings && !Settings->IsVoiceInputEnabled() ?
-			TEXT("对艾莉说…") : TEXT("输入文字或按住 V 说话…")));
+			TEXT("对艾莉说…") : TEXT("输入文字或按住 V 云端识别…")));
 	}
 	if (RetryButton) RetryButton->SetVisibility(Chat->HasUnconfirmedMessage() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
 	if (CancelButton) CancelButton->SetVisibility(Chat->HasPendingMessage() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);

@@ -105,12 +105,18 @@ struct FTranscript
 	std::wstring Text;
 };
 
+inline bool HasSignal(const FAudio& Audio, short Threshold)
+{
+	size_t Audible = 0;
+	for (short Value : Audio)
+		if ((Value > Threshold || Value < -Threshold) && ++Audible >= Rate / 100) return true;
+	return false;
+}
+
 inline FTranscript Recognize(FAudio Audio, const std::vector<std::wstring>& Commands)
 {
-	if (Audio.size() < Rate / 5 || Audio.size() > Rate * 12) return {EResult::Unclear, {}};
-	size_t Audible = 0;
-	for (short Value : Audio) if (Value > 300 || Value < -300) ++Audible;
-	if (Audible < Rate / 100) return {EResult::Unclear, {}};
+	if (Audio.size() < Rate / 5 || Audio.size() > Rate * 12 || !HasSignal(Audio, 300))
+		return {EResult::Unclear, {}};
 	FApartment Com;
 	if (!Com.Ready()) return {};
 	auto Token = ChineseToken(false);

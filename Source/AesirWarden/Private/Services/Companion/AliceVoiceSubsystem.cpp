@@ -2,6 +2,8 @@
 #include "Services/Companion/AliceVoiceSubsystem.h"
 
 #include "Async/Async.h"
+#include "Audio.h"
+#include "Interfaces/IHttpRequest.h"
 #include "Combat/AesirCombatFeedbackSubsystem.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/AesirCombatPrototypePlayerController.h"
@@ -130,7 +132,7 @@ void UAliceVoiceSubsystem::Notice(const FString& Text)
 FString UAliceVoiceSubsystem::DialogueStatus() const
 {
 	if (Mode != EInput::ChatPanel) return {};
-	if (Capture) return TEXT("正在听  ·  松开 V 发送");
+	if (Capture) return TEXT("正在听  ·  松开 V 云端识别");
 	if (bBusy) return TEXT("正在识别…");
 	return FPlatformTime::Seconds() < Until ? Message : FString();
 }
@@ -168,6 +170,7 @@ void UAliceVoiceSubsystem::StartCapture(EInput Input, UAesirCompanionChatWidget*
 		return;
 	}
 #if PLATFORM_WINDOWS
+	if (Mode != EInput::BattleOrder) Chat->PrepareCombatSession();
 	auto NewCapture = MakeShared<FAliceCapture>();
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 	if (AliceVoice::IsSmokeTest())
@@ -183,7 +186,7 @@ void UAliceVoiceSubsystem::StartCapture(EInput Input, UAesirCompanionChatWidget*
 	++Turn;
 	Started = FPlatformTime::Seconds();
 	Capture = MoveTemp(NewCapture);
-	Notice(Mode == EInput::BattleOrder ? TEXT("正在听  ·  松开 B 指挥") : TEXT("正在听  ·  松开 V 发送"));
+	Notice(Mode == EInput::BattleOrder ? TEXT("正在听  ·  松开 B 指挥") : TEXT("正在听  ·  松开 V 云端识别"));
 #else
 	Notice(TEXT("请使用文字对话"));
 #endif
@@ -209,12 +212,43 @@ void UAliceVoiceSubsystem::Release(EInput Input)
 	auto Audio = MoveTemp(Capture->Device.Samples);
 	Capture.Reset();
 	if (Audio.size() < AliceWindows::Rate / 5) { Notice(TEXT("请按住说话")); return; }
+	// Do not spend a cloud turn on a muted device. Keep the threshold low for quiet microphones.
+	if (Input != EInput::BattleOrder && !AliceWindows::HasSignal(Audio, 32))
+	{
+		Notice(TEXT("没有听到声音，请检查麦克风"));
+		return;
+	}
 	bBusy = true;
 	Notice(TEXT("正在识别…"));
 	TWeakObjectPtr<UAliceVoiceSubsystem> Weak(this);
-	Async(EAsyncExecution::ThreadPool, [Weak, Audio = MoveTemp(Audio), Id = Turn, Battle = Mode == EInput::BattleOrder]() mutable
+	if (Mode != EInput::BattleOrder)
 	{
-		const auto Result = AliceWindows::Recognize(MoveTemp(Audio), Battle ? AliceVoice::Commands() : std::vector<std::wstring>{});
+		auto* Chat = GetWorld()->GetGameInstance()->GetSubsystem<UCompanionChatSubsystem>();
+		TArray<uint8> Wave;
+		SerializeWaveFile(Wave, reinterpret_cast<const uint8*>(Audio.data()),
+			static_cast<int32>(Audio.size() * sizeof(short)), 1, AliceWindows::Rate);
+		if (Chat)
+			VoiceRequest = Chat->CreateVoiceRequest(Wave, [Weak, Id = Turn](const FString& Line, const FString& Error)
+			{
+				if (auto* Self = Weak.Get(); Self && Self->Turn == Id && Self->bBusy)
+				{
+					Self->VoiceRequest.Reset();
+					Self->Transcribed(Line, Error);
+				}
+			});
+		const FHttpRequestPtr Request = VoiceRequest;
+		if (!Request) Transcribed({}, TEXT("艾莉尚未连接，请稍后再试"));
+		else if (!Request->ProcessRequest() && VoiceRequest == Request)
+		{
+			Request->OnProcessRequestComplete().Unbind();
+			VoiceRequest.Reset();
+			Transcribed({}, TEXT("语音发送失败，请检查网络"));
+		}
+		return;
+	}
+	Async(EAsyncExecution::ThreadPool, [Weak, Audio = MoveTemp(Audio), Id = Turn]() mutable
+	{
+		const auto Result = AliceWindows::Recognize(MoveTemp(Audio), AliceVoice::Commands());
 		FString Error;
 		if (Result.Result == AliceWindows::EResult::Missing) Error = TEXT("请安装中文语音识别");
 		else if (Result.Result == AliceWindows::EResult::Failed) Error = TEXT("语音识别不可用");
@@ -252,6 +286,9 @@ void UAliceVoiceSubsystem::Transcribed(const FString& Text, const FString& Error
 	if (!Chat || Chat->GetSelectedCompanionId() != TEXT("companion.alice")) return;
 	if (Chat->HasPendingMessage()) { Notice(TEXT("请等上一条回复")); return; }
 
+#if PLATFORM_WINDOWS && WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+	if (AliceVoice::IsSmokeTest()) UE_LOG(LogTemp, Display, TEXT("ALICE_CLOUD_TRANSCRIBED chars=%d"), Line.Len());
+#endif
 	// The HUD already receives replies. Listen for failures before dispatch, including synchronous rejection.
 	PendingChat = Chat;
 	Chat->OnRequestFailed.AddUniqueDynamic(this, &ThisClass::HandleVoiceFailure);
@@ -289,6 +326,12 @@ void UAliceVoiceSubsystem::Cancel()
 	// A session reset can precede OnRequestFailed in the same dispatch. Keep watching
 	// the submitted request until the chat queue drains or reports its error.
 	const bool bInterrupted = Capture || bBusy;
+	if (VoiceRequest)
+	{
+		VoiceRequest->OnProcessRequestComplete().Unbind();
+		VoiceRequest->CancelRequest();
+		VoiceRequest.Reset();
+	}
 	Capture.Reset();
 	bBusy = false;
 	if (bInterrupted && bActive && Mode != EInput::ChatPanel)
@@ -316,7 +359,7 @@ static FAutoConsoleCommandWithWorld AliceVoiceSmokeCommand(
 		const TWeakObjectPtr<UWorld> WeakWorld(World);
 		const double Start = FPlatformTime::Seconds();
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
-			[WeakWorld, Start, PressedAt = -1., Released = false](float) mutable
+			[WeakWorld, Start, PressedAt = -1., Released = false, Pages = 0, Remaining = FString(), LastPage = FString()](float) mutable
 			{
 				const double Now = FPlatformTime::Seconds();
 				UWorld* Game = WeakWorld.Get();
@@ -333,6 +376,7 @@ static FAutoConsoleCommandWithWorld AliceVoiceSmokeCommand(
 				if (PressedAt < 0.)
 				{
 					if (Now - Start < 2.) return true;
+					Chat->LastPlayerReplyForTest.Reset();
 					PC->InputKey(FInputKeyEventArgs(nullptr, INPUTDEVICEID_NONE, EKeys::V, IE_Pressed, 1.f));
 					PressedAt = Now;
 					return true;
@@ -351,8 +395,16 @@ static FAutoConsoleCommandWithWorld AliceVoiceSmokeCommand(
 				const auto* Line = HUDs.Num() == 1 ? Cast<UTextBlock>(HUDs[0]->GetWidgetFromName(TEXT("Txt_AliceLine"))) : nullptr;
 				if (!Line || !Line->IsVisible() || Line->GetText().IsEmpty()) return true;
 				const FString Caption = Line->GetText().ToString();
-				if (Caption.Contains(TEXT("正在听")) || Caption.Contains(TEXT("正在识别")) || Caption.Contains(TEXT("等待艾莉回复"))) return true;
-				UE_LOG(LogTemp, Display, TEXT("ALICE_VOICE_CAPTION panel=0 chars=%d"), Caption.Len());
+				// The HUD paginates long replies at natural pauses. Require every page in order.
+				if (Chat->LastPlayerReplyForTest.IsEmpty() || Caption == LastPage) return true;
+				if (Pages == 0)
+					Remaining = Chat->LastPlayerReplyForTest.Replace(TEXT("\r"), TEXT(" ")).Replace(TEXT("\n"), TEXT(" ")).TrimStartAndEnd();
+				if (!Remaining.RemoveFromStart(Caption, ESearchCase::CaseSensitive)) return true;
+				LastPage = Caption;
+				Remaining.TrimStartInline();
+				++Pages;
+				if (!Remaining.IsEmpty()) return true;
+				UE_LOG(LogTemp, Display, TEXT("ALICE_VOICE_CAPTION panel=0 chars=%d pages=%d"), Chat->LastPlayerReplyForTest.Len(), Pages);
 				FPlatformMisc::RequestExitWithStatus(false, 0);
 				return false;
 			}), .1f);
@@ -366,13 +418,15 @@ bool FAliceSpeechRoundTrip::RunTest(const FString&)
 	using namespace AliceWindows;
 	const auto Grammar = AliceVoice::Commands();
 	TestTrue(TEXT("Empty capture is ignored"), Recognize({}, {}).Result == EResult::Unclear);
+	TestFalse(TEXT("Muted devices do not upload"), HasSignal(FAudio(Rate), 32));
 	TestTrue(TEXT("Silence cannot trigger a command"), Recognize(FAudio(Rate), Grammar).Result == EResult::Unclear);
 	const auto Sample = Synthesize(L"艾莉，你今天怎么样");
 	if (Sample.empty()) { AddWarning(TEXT("Chinese SAPI voice missing. Skipping speech round trip.")); return true; }
 	TestTrue(TEXT("Chinese voice produces PCM"), Sample.size() > Rate / 2);
-	const auto Dictation = Recognize(Sample, {});
-	if (Dictation.Result == EResult::Missing) { AddWarning(TEXT("Chinese SAPI recognizer missing.")); return true; }
-	TestTrue(TEXT("Free speech produces a transcript"), Dictation.Result == EResult::Success && !Dictation.Text.empty());
+	TArray<uint8> Wave;
+	SerializeWaveFile(Wave, reinterpret_cast<const uint8*>(Sample.data()), static_cast<int32>(Sample.size() * 2), 1, Rate);
+	TestEqual(TEXT("PCM16 WAV length"), Wave.Num(), 44 + static_cast<int32>(Sample.size() * 2));
+	if (Recognize(Sample, Grammar).Result == EResult::Missing) { AddWarning(TEXT("Chinese SAPI recognizer missing.")); return true; }
 	TestTrue(TEXT("Casual speech cannot fire an order"), Recognize(Sample, Grammar).Result != EResult::Success);
 	for (const auto* Phrase : {L"攻击他", L"掩护我", L"跟我来", L"准备爆发", L"取消爆发"})
 	{

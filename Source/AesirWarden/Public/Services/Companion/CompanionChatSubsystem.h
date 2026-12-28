@@ -118,12 +118,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Aesir|Companion Chat")
 	bool SendChatMessage(const FString& Text);
 
+	/** Caller owns dispatch and cancellation. Uses the same authenticated session as typed chat. */
+	FHttpRequestPtr CreateVoiceRequest(const TArray<uint8>& Wave, TFunction<void(const FString&, const FString&)> Complete);
+
 	/** Local setup only. The identifier is never submitted as dialogue. */
 	bool LinkLocalSave(const FString& SaveId);
 	FString GetChatStatus() const;
 	bool HasPendingMessage() const;
 	bool HasUnconfirmedMessage() const;
 #if WITH_DEV_AUTOMATION_TESTS
+	FString LastPlayerReplyForTest;
 	bool HasConfirmedHeartbeatForTest(const FString& RunId) const
 	{
 		return bBindingReady && Binding.RunId == RunId && LastHeartbeatRun == RunId;

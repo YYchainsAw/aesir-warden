@@ -40,6 +40,7 @@ def main() -> None:
         "AESIR_INTENT_BACKEND": "rule",
         "AESIR_COMPANION_BACKEND": "mock",
         "AESIR_ASR_BACKEND": "mock",
+        "AESIR_ASR_MOCK_TEXT": "艾莉，你今天怎么样",
         "AESIR_SCOPE_REQUEST_QUOTA_PER_MINUTE": "600",
     })
     for key in ("MEMORY_ROOT", "RELATIONSHIP_ROOT", "RECEIPTS_DIR", "DIALOGUE_SIGNALS_DIR", "AGENT_STEPS_DIR", "EVENT_SIGNALS_DIR", "REQUEST_TRACES_DIR"):
